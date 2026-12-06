@@ -257,7 +257,7 @@ class WorkspaceScheduler:
 
             trainer = get_self_trainer(db=self.db, settings_mgr=self.settings_mgr, hub=self.hub)
             st = trainer.status()
-            if not st.get("running") and not st.get("goal_met_today"):
+            if not st.get("running") and not st.get("goal_met_today") and st.get("status") != "paused":
                 await trainer.start_daily_session(force=False)
         except Exception:
             pass

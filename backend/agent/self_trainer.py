@@ -37,10 +37,36 @@ DEFAULT_STUDY_TOPICS: tuple[str, ...] = (
 
 
 def _learned_repos_root(settings: SoonySettings) -> Path:
-    base = Path(settings.outputs_dir or r"D:\Soony\data\outputs").resolve(strict=False).parent
+    default_out = os.path.normcase(os.path.normpath(r"D:\Soony\data\outputs"))
+    env_data = (os.environ.get("SOONY_DATA_DIR") or "").strip()
+    raw_out = (getattr(settings, "outputs_dir", "") or "").strip()
+    norm_out = os.path.normcase(os.path.normpath(raw_out)) if raw_out else ""
+    if env_data and (not norm_out or norm_out == default_out):
+        base = Path(env_data).resolve(strict=False)
+    else:
+        base = Path(raw_out or r"D:\Soony\data\outputs").resolve(strict=False).parent
     root = base / "learned_repos"
     root.mkdir(parents=True, exist_ok=True)
     return root
+
+
+def _is_db_usable(db: SoonyDB | None) -> bool:
+    """Returns True only if db has an open, responsive SQLite connection."""
+    if db is None:
+        return False
+    conn = getattr(db, "_conn", None)
+    if conn is None:
+        return False
+    lock = getattr(db, "_lock", None)
+    try:
+        if lock is not None:
+            with lock:
+                conn.execute("SELECT 1")
+        else:
+            conn.execute("SELECT 1")
+        return True
+    except Exception:
+        return False
 
 
 def _synthesize_directive_from_repo(
@@ -425,8 +451,12 @@ def get_self_trainer(
     if _TRAINER_INSTANCE is None:
         _TRAINER_INSTANCE = SelfTrainer(db=db, settings_mgr=settings_mgr, hub=hub)
     else:
-        if db is not None and _TRAINER_INSTANCE.db is None:
-            _TRAINER_INSTANCE.db = db
+        if db is not None:
+            cur_db = _TRAINER_INSTANCE.db
+            cur_path = getattr(cur_db, "_db_path", None) or getattr(cur_db, "db_path", None)
+            new_path = getattr(db, "_db_path", None) or getattr(db, "db_path", None)
+            if not _is_db_usable(cur_db) or (cur_path and new_path and str(cur_path) != str(new_path)):
+                _TRAINER_INSTANCE.db = db
         if settings_mgr is not None:
             _TRAINER_INSTANCE.settings_mgr = settings_mgr
         if hub is not None and _TRAINER_INSTANCE.hub is None:
