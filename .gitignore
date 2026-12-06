@@ -39,6 +39,7 @@ data/backups/
 # Scratch / IDE & Binary Release Zips
 .vscode/
 .swarm/
+.swarm-worktrees/
 *.tmp
 verify_final_output.txt
 releases/*.zip

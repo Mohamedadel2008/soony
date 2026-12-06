@@ -24,7 +24,7 @@ if (-not (git config user.email)) {
 if (Test-Path "data\settings.json") {
     git rm -r --cached --ignore-unmatch "data/settings.json" | Out-Null
 }
-git rm -r --cached --ignore-unmatch ".swarm" | Out-Null
+git rm -r --cached --ignore-unmatch ".swarm" ".swarm-worktrees" | Out-Null
 
 # Compute next non-colliding version tag (never overwrite existing tags/releases)
 $existingTags = @(git tag -l "v*")
@@ -108,7 +108,7 @@ if ($staged) {
     Write-Output "NO_NEW_CHANGES_TO_COMMIT"
 }
 
-$filesToZip = @(git ls-files | Where-Object { $_ -and $_ -notlike ".swarm/*" -and $_ -ne ".swarm" -and (Test-Path $_) })
+$filesToZip = @(git ls-files | Where-Object { $_ -and $_ -notlike ".swarm*" -and (Test-Path $_ -PathType Leaf) })
 if ($filesToZip.Count -gt 0) {
     if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
     Compress-Archive -Path $filesToZip -DestinationPath $zipPath -Force
