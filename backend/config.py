@@ -66,7 +66,7 @@ def get_assets_dir() -> Path:
 
 
 def get_app_version() -> str:
-    """Reads the application version from VERSION (else frontend/package.json, fallback '1.4.8')."""
+    """Reads the application version from VERSION (else frontend/package.json, fallback '1.4.9')."""
     version_candidates: list[Path] = [
         get_repo_root() / "VERSION",
         get_project_root() / "VERSION",
@@ -105,7 +105,7 @@ def get_app_version() -> str:
         except Exception:
             continue
 
-    return "1.4.8"
+    return "1.4.9"
 
 
 def _platform_app_data_dir() -> Path:

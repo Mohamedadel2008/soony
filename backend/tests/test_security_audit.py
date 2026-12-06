@@ -80,7 +80,9 @@ def test_health_is_public_and_leaks_zero_secrets(monkeypatch: pytest.MonkeyPatch
             res = client.get("/health")
             assert res.status_code == 200
             body = res.json()
-            assert body.get("version") == "1.4.8"
+            from config import get_app_version as _cfg_ver
+
+            assert body.get("version") == _cfg_ver()
             assert "phase" in body and "within_budget" in body
 
             serialized = json.dumps(body, ensure_ascii=False)
@@ -489,9 +491,11 @@ def test_dynamic_config_helpers_and_zero_runtime_hardcoded_paths() -> None:
         get_repo_root,
     )
 
-    assert get_app_version() == "1.4.8"
+    repo_root = get_repo_root()
+    expected_ver = (repo_root / "VERSION").read_text(encoding="utf-8").strip()
+    assert get_app_version() == expected_ver
     assert get_project_root().is_dir()
-    assert get_repo_root().is_dir()
+    assert repo_root.is_dir()
     assert get_assets_dir().is_dir()
     data_dir = get_data_dir()
     out_dir = get_outputs_dir()
@@ -499,8 +503,6 @@ def test_dynamic_config_helpers_and_zero_runtime_hardcoded_paths() -> None:
     assert data_dir.is_dir() and out_dir.is_dir()
     assert out_dir.parent == data_dir
     assert models_dir.parent == data_dir
-
-    repo_root = get_repo_root()
     bad_hits: list[str] = []
     pattern = re.compile(r"D:[\\/]+Soony", re.IGNORECASE)
     skip_dirs = {".venv", "build", "dist", "__pycache__", ".pytest_cache", "tests", "node_modules"}

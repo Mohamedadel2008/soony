@@ -417,10 +417,60 @@ def _build_live_tts_instruction(text: str, settings: SoonySettings) -> str:
     )
 
 
+def _ordered_gemini_tts_models() -> tuple[str, ...]:
+    """Orders dedicated Gemini TTS models for natural Cairo warmth, speed, and quota reliability."""
+    return (
+        "gemini-2.5-flash-preview-tts",
+        "gemini-3.1-flash-tts-preview",
+        "gemini-3.8-flash-tts",
+        "gemini-3.8-flash-lite-tts",
+        "gemini-2.5-pro-preview-tts",
+    )
+
+
 def _build_gemini_tts_prompt(text: str, settings: SoonySettings) -> str:
-    """Returns clean verbatim text for gemini-*-tts models so instructions are never spoken aloud."""
+    """Returns clean verbatim text for gemini-*-tts callers without leaking inline prose instructions."""
     _ = settings
     return (text or "").strip()
+
+
+def _build_gemini_director_prompt(text: str, settings: SoonySettings) -> str:
+    """Builds a leak-proof # DIRECTOR'S NOTES prompt restoring Soony's velvety soft Cairo female voice."""
+    clean = (text or "").strip()
+    if not clean:
+        return ""
+    gender = getattr(settings, "voice_gender", "female")
+    style_desc = _style_prompt_prefix(settings)
+    mood = _detect_speech_mood(clean)
+    lang = detect_speech_language(clean)
+    if lang != "ar":
+        speaker = (
+            "Young adult woman, natural everyday warmth and fluid cadence"
+            if gender != "male"
+            else "Young adult man, clear warm conversational voice"
+        )
+        notes = (
+            "# DIRECTOR'S NOTES\n"
+            f"Voice: {speaker} ({style_desc}).\n"
+            f"Delivery: {mood}. Speak cleanly in native {lang} with confident studio presence.\n\n"
+            "#### TRANSCRIPT\n"
+        )
+        return f"{notes}{clean}"
+    if gender == "male":
+        notes = (
+            "# DIRECTOR'S NOTES\n"
+            "Voice: Young Cairo Egyptian man — natural warm conversational voice, clear presence.\n"
+            f"Dialect: Everyday Egyptian Arabic (Cairo), {mood}.\n\n"
+            "#### TRANSCRIPT\n"
+        )
+        return f"{notes}{clean}"
+    notes = (
+        "# DIRECTOR'S NOTES\n"
+        f"Voice: Young Cairo Egyptian woman — {style_desc}, silky gentle feminine warmth with confident clarity.\n"
+        f"Dialect: Natural everyday spoken Egyptian Arabic (Cairo Masri), hard Cairo ج, melodic intonation, {mood}. Never flat or robotic.\n\n"
+        "#### TRANSCRIPT\n"
+    )
+    return f"{notes}{clean}"
 
 
 def _resolve_tts_voice(settings: SoonySettings, text: str = "") -> tuple[str, str, str]:
@@ -507,25 +557,25 @@ def trim_silence_and_fade(pcm: np.ndarray, sample_rate: int) -> np.ndarray:
     return pcm
 
 
-def normalize_tts_loudness(pcm: np.ndarray, target_rms: float = 0.16) -> np.ndarray:
-    """Brings quiet synthesized output up cleanly without hard clipping."""
+def normalize_tts_loudness(pcm: np.ndarray, target_rms: float = 0.22) -> np.ndarray:
+    """Brings quiet synthesized output up cleanly to strong presence without hard clipping."""
     if pcm.size == 0:
         return pcm
     rms = float(np.sqrt(float(np.mean(pcm * pcm)) + 1e-12))
     if rms < 0.008:
         return pcm
-    gain = min(2.4, max(0.75, target_rms / rms))
+    gain = min(3.2, max(0.85, target_rms / rms))
     scaled = pcm * gain
     peak = float(np.max(np.abs(scaled)))
-    if peak > 0.94:
-        scaled = np.tanh(scaled * 0.95) * 0.94
+    if peak > 0.90:
+        scaled = np.tanh(scaled * 0.98) * 0.94
     return scaled.astype(np.float32)
 
 
-def polish_vocal_pcm(pcm: np.ndarray, sample_rate: int = 24000, warmth: float = 0.14) -> np.ndarray:
-    """Applies delicate high-frequency silkiness so voices feel soft, gentle, warm, and crisp."""
+def polish_vocal_pcm(pcm: np.ndarray, sample_rate: int = 24000, warmth: float = 0.10) -> np.ndarray:
+    """Applies delicate high-frequency silkiness so voices feel soft, gentle, warm, crisp, and strong."""
     if pcm.size < 8 or warmth <= 0.0:
-        return pcm
+        return normalize_tts_loudness(pcm)
     arr = pcm.astype(np.float32, copy=True)
     # 1-sample gentle smoothing blend softens harsh digital sibilance while preserving clarity
     smooth = np.empty_like(arr)
@@ -825,7 +875,7 @@ class TTSEngine:
     def _cue_cache_key(self, phrase: str, settings: SoonySettings) -> str:
         g_v, e_v, p_v = _resolve_tts_voice(settings, text=phrase)
         v_style = getattr(settings, "voice_style", "soft-lively")
-        raw = f"v4|{phrase}|{settings.tts_engine}|{getattr(settings, 'voice_gender', 'female')}|{v_style}|{g_v}|{e_v}|{p_v}"
+        raw = f"v5|{phrase}|{settings.tts_engine}|{getattr(settings, 'voice_gender', 'female')}|{v_style}|{g_v}|{e_v}|{p_v}"
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
     async def warm_wake_cue(self, settings: SoonySettings) -> None:
@@ -875,7 +925,7 @@ class TTSEngine:
 
             if settings.tts_engine in {"auto", "gemini"} and settings.gemini_api_key.strip():
                 now = time.monotonic()
-                if any(self._model_cooldowns.get(m, 0.0) <= now for m in GEMINI_TTS_MODELS):
+                if any(self._model_cooldowns.get(m, 0.0) <= now for m in _ordered_gemini_tts_models()):
                     try:
                         audio_bytes, mime = await self._synthesize_gemini_audio(
                             _format_egyptian_tts_text(phrase, for_engine="gemini") if is_ar else phrase,
@@ -1019,10 +1069,11 @@ class TTSEngine:
                         return False
                     self.hub.log("warn", "audio", f"تعذر النطق بصوت Piper المحلي: {exc}")
 
-        # 2. Dedicated verbatim Gemini TTS models FIRST (never conversational Live models that may speak instructions)
+        # 2. Dedicated Gemini TTS models FIRST (natural Cairo Leda + # DIRECTOR'S NOTES with zero leaked speech)
         if engine in {"auto", "gemini"} and settings.gemini_api_key.strip():
             now = time.monotonic()
-            has_ready_gemini = any(self._model_cooldowns.get(m, 0.0) <= now for m in GEMINI_TTS_MODELS)
+            tts_order = _ordered_gemini_tts_models()
+            has_ready_gemini = any(self._model_cooldowns.get(m, 0.0) <= now for m in tts_order)
             if has_ready_gemini and not self._is_aborted(gen_token):
                 gemini_text = (
                     _format_egyptian_tts_text(spoken_text, for_engine="gemini")
@@ -1040,7 +1091,23 @@ class TTSEngine:
                 except Exception as exc:
                     if self._is_aborted(gen_token):
                         return False
-                    self.hub.log("warn", "audio", f"تحويل سريع لصوت Salma المصري: {exc}")
+                    self.hub.log("warn", "audio", f"محاولة البديل الصوتي لـ Gemini: {exc}")
+
+            # 2b. Native Audio Live WebSocket backup before Edge Salma (strictly scrubbed text, zero leaks)
+            has_ready_live = any(self._model_cooldowns.get(m, 0.0) <= now for m in GEMINI_LIVE_TTS_MODELS)
+            if has_ready_live and not self._is_aborted(gen_token):
+                try:
+                    ok = await self._speak_streamed_live_gemini(
+                        spoken_text,
+                        settings,
+                        gen_token=gen_token,
+                    )
+                    if ok or self._is_aborted(gen_token):
+                        return ok
+                except Exception as exc:
+                    if self._is_aborted(gen_token):
+                        return False
+                    _log.debug("Gemini Live backup unavailable (%s); falling back to Edge Salma", exc)
 
         if self._is_aborted(gen_token):
             return False
@@ -1300,8 +1367,20 @@ class TTSEngine:
             return False, next_pending, stream_started, player_fut
         pcm_chunk = raw_pcm_chunk_to_float32(combined, strip_wav_header=False)
         if pcm_chunk.size > 0 and not self._is_aborted(gen_token):
-            gain = min(2.2, self._volume * 1.15)
-            pcm_chunk = np.clip(pcm_chunk * gain, -1.0, 1.0)
+            # Adaptive vocal warmth + strong presence boost so delicate voices stay crisp and loud
+            active = pcm_chunk[np.abs(pcm_chunk) > 0.008]
+            chunk_rms = float(np.sqrt(float(np.mean(active * active)) + 1e-12)) if active.size >= 32 else 0.16
+            target_level = 0.22 * self._volume
+            dyn_gain = target_level / max(0.08, chunk_rms)
+            gain = min(2.55 * self._volume, max(1.30 * self._volume, dyn_gain))
+            boosted = np.tanh(pcm_chunk * gain * 0.96) * 0.94
+            if boosted.size >= 8:
+                smooth = np.empty_like(boosted)
+                smooth[0] = boosted[0]
+                smooth[1:] = 0.5 * boosted[1:] + 0.5 * boosted[:-1]
+                pcm_chunk = ((0.92 * boosted) + (0.08 * smooth)).astype(np.float32)
+            else:
+                pcm_chunk = boosted.astype(np.float32)
             if not stream_started:
                 prebuf.append(pcm_chunk)
                 if sum(len(x) for x in prebuf) >= int(sr_box[0] * 0.06):
@@ -1551,17 +1630,13 @@ class TTSEngine:
         now = time.monotonic()
         last_err: Exception | None = None
 
-        for model_name in GEMINI_TTS_MODELS:
+        for model_name in _ordered_gemini_tts_models():
             if self._is_aborted(gen_token):
                 return False
             if self._model_cooldowns.get(model_name, 0.0) > now:
                 continue
 
-            prompt_text = (
-                _build_gemini_tts_prompt(text, settings)
-                if "tts" in model_name.lower()
-                else text
-            )
+            prompt_text = _build_gemini_director_prompt(text, settings)
 
             audio_q: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=256)
             self._register_queue(audio_q)
@@ -1585,7 +1660,7 @@ class TTSEngine:
                             ),
                         ),
                     ),
-                    timeout=20.0,
+                    timeout=28.0,
                 )
                 first_chunk = True
                 async for ch in stream:
@@ -1693,17 +1768,13 @@ class TTSEngine:
         now = time.monotonic()
         last_err: Exception | None = None
 
-        for model_name in GEMINI_TTS_MODELS:
+        for model_name in _ordered_gemini_tts_models():
             if self._stop_flag.is_set():
                 return b"", ""
             if self._model_cooldowns.get(model_name, 0.0) > now:
                 continue
 
-            prompt_text = (
-                _build_gemini_tts_prompt(text, settings)
-                if "tts" in model_name.lower()
-                else text
-            )
+            prompt_text = _build_gemini_director_prompt(text, settings)
             try:
                 resp = await asyncio.wait_for(
                     client.aio.models.generate_content(
@@ -1720,7 +1791,7 @@ class TTSEngine:
                             ),
                         ),
                     ),
-                    timeout=11.0,
+                    timeout=24.0,
                 )
                 candidates = getattr(resp, "candidates", None) or []
                 if not candidates:

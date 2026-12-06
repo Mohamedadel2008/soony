@@ -724,3 +724,33 @@ def test_wake_confirmation_gate_rejects_background_arabic_speech(
     assert vm._handle_wake_candidate(deque(ring), "ar", cfg) is True
     assert len(called) == 1
     db.close()
+
+
+def test_restored_soft_powerful_cairo_voice_config_and_loudness() -> None:
+    from audio.tts import (
+        _build_gemini_director_prompt,
+        _build_gemini_tts_prompt,
+        _ordered_gemini_tts_models,
+        normalize_tts_loudness,
+        polish_vocal_pcm,
+    )
+
+    ordered = _ordered_gemini_tts_models()
+    assert ordered[0] == "gemini-2.5-flash-preview-tts"
+    assert ordered[1] == "gemini-3.1-flash-tts-preview"
+    assert ordered.index("gemini-3.8-flash-lite-tts") > ordered.index("gemini-3.1-flash-tts-preview")
+
+    cfg = SoonySettings(gemini_tts_voice="Leda", voice_gender="female", voice_style="soft-lively")
+    assert _build_gemini_tts_prompt("أهلاً يا حبي!", cfg) == "أهلاً يا حبي!"
+    director = _build_gemini_director_prompt("أهلاً يا حبي، أنا سوني!", cfg)
+    assert "# DIRECTOR'S NOTES" in director
+    assert "Cairo Egyptian woman" in director
+    assert "#### TRANSCRIPT\nأهلاً يا حبي، أنا سوني!" in director
+
+    quiet = (0.11 * np.sin(2 * np.pi * 280 * np.linspace(0, 0.3, 7200))).astype(np.float32)
+    leveled = normalize_tts_loudness(quiet)
+    rms_out = float(np.sqrt(float(np.mean(leveled * leveled))))
+    assert rms_out >= 0.20
+    polished = polish_vocal_pcm(quiet, sample_rate=24000)
+    assert float(np.max(np.abs(polished))) <= 0.96
+
