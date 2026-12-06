@@ -8,6 +8,7 @@ import { HomeView } from "../src/components/HomeView";
 import { LogsHealthView } from "../src/components/LogsHealthView";
 import { MemoryMapView } from "../src/components/MemoryMapView";
 import { SettingsView } from "../src/components/SettingsView";
+import { VoiceAudioSection } from "../src/components/settings/VoiceAudioSection";
 import { SoonyCharacterGuide } from "../src/components/SoonyCharacterGuide";
 
 function Bomb({ shouldThrow }: { shouldThrow: boolean }) {
@@ -352,5 +353,113 @@ describe("Additional screens, ErrorBoundary & Electron IPC contract", () => {
     );
     fireEvent.click(screen.getByText("ربط GitHub وحساباتي"));
     expect(onNavigateTab).toHaveBeenCalledWith("settings");
+  });
+
+  it("VoiceAudioSection renders rate/pitch sliders and gender-filtered Gemini voices", async () => {
+    const onUpdateSettings = vi.fn().mockResolvedValue(undefined);
+    const origFetch = globalThis.fetch;
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        voice: "Leda",
+        style: "soft-lively",
+        rate: "-3%",
+        pitch: "-2Hz",
+        engine: "auto",
+      }),
+    } as any);
+    globalThis.fetch = fetchMock;
+
+    try {
+      const baseSettings = {
+        theme: "superdesign-void",
+        wake_word: "سوني",
+        wake_cue_text: "معاك يا حبي",
+        voice_gender: "female",
+        voice_style: "soft-lively",
+        tts_engine: "auto",
+        gemini_tts_voice: "Leda",
+        tts_rate: "-3%",
+        tts_pitch: "-2Hz",
+        mic_gain: 1.6,
+        wake_sensitivity: 0.78,
+        tts_volume: 100,
+        continuous_window_sec: 10,
+      } as any;
+
+      const { rerender } = render(
+        <VoiceAudioSection
+          settings={baseSettings}
+          micLevel={0.1}
+          audioDevices={{ input_name: "Mic", output_name: "Spk" }}
+          cardCls=""
+          inputCls=""
+          onUpdateSettings={onUpdateSettings}
+          onRefresh={vi.fn().mockResolvedValue(undefined)}
+        />
+      );
+
+      const rateSlider = screen.getByLabelText("سرعة النطق") as HTMLInputElement;
+      const pitchSlider = screen.getByLabelText("درجة دفء وطبقة الصوت") as HTMLInputElement;
+      expect(rateSlider).toHaveValue("-3");
+      expect(pitchSlider).toHaveValue("-2");
+      expect(screen.getByText("سرعة النطق").parentElement).toHaveTextContent("-3%");
+      expect(screen.getByText("درجة دفء وطبقة الصوت").parentElement).toHaveTextContent("-2Hz");
+
+      fireEvent.change(rateSlider, { target: { value: "-5" } });
+      expect(onUpdateSettings).toHaveBeenCalledWith({ tts_rate: "-5%" });
+
+      fireEvent.change(pitchSlider, { target: { value: "3" } });
+      expect(onUpdateSettings).toHaveBeenCalledWith({ tts_pitch: "+3Hz" });
+
+      const voiceSelect = screen.getByLabelText("نبرة صوت سوني") as HTMLSelectElement;
+      const femaleVals = Array.from(voiceSelect.options).map((o) => o.value);
+      expect(femaleVals).toContain("Leda");
+      expect(femaleVals).toContain("Sulafat");
+      expect(femaleVals).not.toContain("Kore");
+      expect(femaleVals).not.toContain("Erinome");
+      expect(femaleVals).not.toContain("Puck");
+
+      fireEvent.click(screen.getByText("جرّب صوت سوني دلوقتي"));
+      await waitFor(() => {
+        expect(screen.getByText(/Leda · soft-lively · -3% · -2Hz/)).toBeInTheDocument();
+      });
+      const testVoiceCall = fetchMock.mock.calls.find(([u]) => String(u).includes("/audio/test-voice"));
+      expect(testVoiceCall).toBeTruthy();
+      expect(JSON.parse(String((testVoiceCall?.[1] as RequestInit)?.body))).toMatchObject({
+        voice_gender: "female",
+        gemini_tts_voice: "Leda",
+        tts_rate: "-3%",
+        tts_pitch: "-2Hz",
+      });
+
+      rerender(
+        <VoiceAudioSection
+          settings={{
+            ...baseSettings,
+            voice_gender: "male",
+            gemini_tts_voice: "Kore",
+            tts_rate: "+0%",
+            tts_pitch: "+0Hz",
+          }}
+          micLevel={0.1}
+          audioDevices={{ input_name: "Mic", output_name: "Spk" }}
+          cardCls=""
+          inputCls=""
+          onUpdateSettings={onUpdateSettings}
+          onRefresh={vi.fn().mockResolvedValue(undefined)}
+        />
+      );
+
+      expect(screen.getByLabelText("جنس وشخصية الصوت")).toHaveValue("male");
+      const maleSelect = screen.getByLabelText("نبرة صوت سوني") as HTMLSelectElement;
+      const maleVals = Array.from(maleSelect.options).map((o) => o.value);
+      expect(maleSelect).toHaveValue("Kore");
+      expect(maleVals).toEqual(["Kore", "Erinome", "Puck"]);
+      expect(maleVals).not.toContain("Leda");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

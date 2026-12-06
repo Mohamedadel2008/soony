@@ -306,7 +306,15 @@ def test_egyptian_female_defaults_and_hybrid_wake_enrollment(tmp_path: Path) -> 
     assert cfg.voice_gender == "female"
     assert cfg.gemini_tts_voice == "Leda"
     assert cfg.voice_style == "soft-lively"
-    assert GEMINI_TTS_MODELS[0] == "gemini-3.8-flash-tts"
+    assert cfg.tts_rate == "-3%"
+    assert cfg.tts_pitch == "-2Hz"
+    assert cfg.tts_profile_ver == 2
+    assert GEMINI_TTS_MODELS[:4] == (
+        "gemini-3.8-flash-lite-tts",
+        "gemini-3.1-flash-tts-preview",
+        "gemini-2.5-flash-preview-tts",
+        "gemini-3.8-flash-tts",
+    )
     assert 0.70 <= cfg.wake_sensitivity <= 0.85
     assert cfg.wake_cue_text == "معاك يا حبي"
     assert all("أؤمرني" not in v and "اوؤمرني" not in v for v in cfg.wake_cue_variants)
@@ -738,11 +746,15 @@ def test_restored_soft_powerful_cairo_voice_config_and_loudness() -> None:
     )
 
     ordered = _ordered_gemini_tts_models()
-    assert ordered[0] == "gemini-2.5-flash-preview-tts"
-    assert ordered[1] == "gemini-3.1-flash-tts-preview"
-    assert ordered.index("gemini-3.8-flash-lite-tts") > ordered.index("gemini-3.1-flash-tts-preview")
+    assert ordered[:4] == (
+        "gemini-3.8-flash-lite-tts",
+        "gemini-3.1-flash-tts-preview",
+        "gemini-2.5-flash-preview-tts",
+        "gemini-3.8-flash-tts",
+    )
 
     cfg = SoonySettings(gemini_tts_voice="Leda", voice_gender="female", voice_style="soft-lively")
+    assert cfg.tts_rate == "-3%" and cfg.tts_pitch == "-2Hz" and cfg.tts_profile_ver == 2
     live_dir = _build_live_tts_instruction("أهلاً يا حبي، عامل إيه النهاردة؟", cfg)
     assert "Cairo" in live_dir
     assert "CRITICAL VOICE RULES" not in live_dir and "triple quotes" not in live_dir
@@ -755,10 +767,179 @@ def test_restored_soft_powerful_cairo_voice_config_and_loudness() -> None:
     assert "Cairo Egyptian woman" in director
     assert "#### TRANSCRIPT\nأهلاً يا حبي، أنا سوني!" in director
 
-    quiet = (0.11 * np.sin(2 * np.pi * 280 * np.linspace(0, 0.3, 7200))).astype(np.float32)
+    sr = 24000
+    quiet = (0.11 * np.sin(2 * np.pi * 280 * np.linspace(0, 0.3, int(sr * 0.3)))).astype(np.float32)
     leveled = normalize_tts_loudness(quiet)
     rms_out = float(np.sqrt(float(np.mean(leveled * leveled))))
-    assert rms_out >= 0.20
-    polished = polish_vocal_pcm(quiet, sample_rate=24000)
+    assert 0.15 <= rms_out <= 0.20
+
+    # Active-speech RMS targeting ignores surrounding silence and preserves dynamic crest factor
+    t_speech = np.linspace(0, 0.30, int(sr * 0.30), endpoint=False)
+    env = np.where((t_speech >= 0.12) & (t_speech <= 0.15), 2.4, 1.0)
+    speech_burst = (0.10 * env * np.sin(2 * np.pi * 260 * t_speech)).astype(np.float32)
+    padded_burst = np.concatenate([np.zeros(int(sr * 0.25), dtype=np.float32), speech_burst, np.zeros(int(sr * 0.25), dtype=np.float32)])
+    active_in = padded_burst[np.abs(padded_burst) > 0.01]
+    crest_in = float(np.max(np.abs(padded_burst)) / np.sqrt(float(np.mean(active_in * active_in))))
+    leveled_burst = normalize_tts_loudness(padded_burst)
+    active_out = leveled_burst[np.abs(leveled_burst) > 0.01]
+    active_rms_out = float(np.sqrt(float(np.mean(active_out * active_out))))
+    overall_rms_out = float(np.sqrt(float(np.mean(leveled_burst * leveled_burst))))
+    crest_out = float(np.max(np.abs(leveled_burst)) / active_rms_out)
+    assert overall_rms_out < 0.13
+    assert 0.16 <= active_rms_out <= 0.185
+    assert abs(crest_out - crest_in) < 0.15
+    assert float(np.max(np.abs(normalize_tts_loudness(padded_burst * 8.0)))) <= 0.96
+
+    # polish_vocal_pcm boosts warmth band (150-350Hz) relative to nasal (1.6-3.4kHz) & sibilance (4.5-9kHz)
+    t_eq = np.linspace(0, 0.40, int(sr * 0.40), endpoint=False)
+    flat_tones = (
+        0.12 * np.sin(2 * np.pi * 240.0 * t_eq)
+        + 0.12 * np.sin(2 * np.pi * 2300.0 * t_eq)
+        + 0.12 * np.sin(2 * np.pi * 6500.0 * t_eq)
+    ).astype(np.float32)
+    polished = polish_vocal_pcm(flat_tones, sample_rate=sr)
+    assert polished.dtype == np.float32 and np.all(np.isfinite(polished))
     assert float(np.max(np.abs(polished))) <= 0.96
+    freqs = np.fft.rfftfreq(polished.size, 1.0 / sr)
+    mag_sq = np.abs(np.fft.rfft(polished)) ** 2
+    warm_p = float(np.sum(mag_sq[(freqs >= 150.0) & (freqs <= 350.0)]))
+    nasal_p = float(np.sum(mag_sq[(freqs >= 1600.0) & (freqs <= 3400.0)]))
+    sib_p = float(np.sum(mag_sq[(freqs >= 4500.0) & (freqs <= 9000.0)]))
+    assert warm_p > nasal_p * 2.5
+    assert warm_p > sib_p * 3.0
+
+
+def test_tts_priority_order_and_legacy_rate_pitch_migration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import asyncio
+    from audio.tts import TTSEngine
+
+    v1_dir = tmp_path / "v1_legacy"
+    v1_dir.mkdir()
+    (v1_dir / "settings.json").write_text(
+        '{"voice_gender": "female", "tts_rate": "+2%", "tts_pitch": "+2Hz"}',
+        encoding="utf-8",
+    )
+    migrated = SettingsManager(data_dir=v1_dir).current
+    assert migrated.tts_rate == "-3%" and migrated.tts_pitch == "-2Hz" and migrated.tts_profile_ver == 2
+
+    v1_old_default = tmp_path / "v1_old_default"
+    v1_old_default.mkdir()
+    (v1_old_default / "settings.json").write_text(
+        '{"voice_gender": "female", "tts_rate": "+4%", "tts_pitch": "+5Hz", "tts_profile_ver": 1}',
+        encoding="utf-8",
+    )
+    migrated_old = SettingsManager(data_dir=v1_old_default).current
+    assert migrated_old.tts_rate == "-3%" and migrated_old.tts_pitch == "-2Hz" and migrated_old.tts_profile_ver == 2
+
+    v2_custom = tmp_path / "v2_custom"
+    v2_custom.mkdir()
+    (v2_custom / "settings.json").write_text(
+        '{"voice_gender": "female", "tts_rate": "+4%", "tts_pitch": "+5Hz", "tts_profile_ver": 2}',
+        encoding="utf-8",
+    )
+    preserved = SettingsManager(data_dir=v2_custom).current
+    assert preserved.tts_rate == "+4%" and preserved.tts_pitch == "+5Hz" and preserved.tts_profile_ver == 2
+
+    v2_edited = tmp_path / "v2_edited"
+    v2_edited.mkdir()
+    (v2_edited / "settings.json").write_text(
+        '{"voice_gender": "female", "tts_rate": "-6%", "tts_pitch": "+3Hz", "tts_profile_ver": 2}',
+        encoding="utf-8",
+    )
+    preserved_edited = SettingsManager(data_dir=v2_edited).current
+    assert preserved_edited.tts_rate == "-6%" and preserved_edited.tts_pitch == "+3Hz" and preserved_edited.tts_profile_ver == 2
+
+    hub = EventHub(log_dir=tmp_path / "logs")
+    tts = TTSEngine(hub=hub, cache_dir=tmp_path / "tts_cache")
+    calls: list[str] = []
+
+    async def fake_tts_stream(_text, _settings, **_kw):
+        calls.append("tts")
+        return True
+
+    async def fake_live_stream(_text, _settings, **_kw):
+        calls.append("live")
+        return True
+
+    monkeypatch.setattr(tts, "_speak_streamed_gemini", fake_tts_stream)
+    monkeypatch.setattr(tts, "_speak_streamed_live_gemini", fake_live_stream)
+    cfg = SoonySettings(gemini_api_key="AIzaDummyKeyForUnitTest", tts_engine="gemini")
+    ok = asyncio.run(tts._speak_single_segment("أهلاً يا محمد!", cfg))
+    assert ok is True
+    assert calls == ["tts"]
+
+    calls.clear()
+
+    async def fail_tts_stream(_text, _settings, **_kw):
+        calls.append("tts_fail")
+        raise RuntimeError("tts busy")
+
+    monkeypatch.setattr(tts, "_speak_streamed_gemini", fail_tts_stream)
+    ok_backup = asyncio.run(tts._speak_single_segment("أهلاً يا محمد!", cfg))
+    assert ok_backup is True
+    assert calls == ["tts_fail", "live"]
+    hub.close()
+
+
+def test_tts_prosody_untruncated_splits_mood_and_edge_questions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from audio.tts import _detect_speech_mood
+
+    long_story = "\n".join(
+        [
+            "الجملة الأولى دي طويلة كفاية علشان ما تتدمجش.",
+            "الجملة التانية بتكمل الحكاية بهدوء شديد!",
+            "الجملة التالتة بتسأل تحب نكمل دلوقتي؟",
+            "الجملة الرابعة فيها تفاصيل واضحة عن الشغل.",
+            "الجملة الخامسة بتوضح الخطوات واحدة واحدة.",
+            "الجملة السادسة بتأكد إن الملفات كلها جاهزة.",
+            "الجملة السابعة بتقول إن الصوت بقى دافي ورايق.",
+            "الجملة الثامنة لسه مكملة من غير أي قطع.",
+            "الجملة التاسعة والأخيرة وصلت كاملة تماماً.",
+        ]
+    )
+    sentences = split_tts_sentences(long_story)
+    assert len(sentences) == 9
+    assert "التاسعة" in sentences[-1]
+
+    # Single '!' or 'أهلاً' stays intimate/calm instead of announcer-enthusiastic
+    greeting_mood = _detect_speech_mood("أهلاً يا محمد!")
+    assert "enthusiastic" not in greeting_mood and "intimate" in greeting_mood
+
+    calm_over_bang = _detect_speech_mood("أهلاً! متقلقش، أنا معاك براحة واحدة واحدة!")
+    assert "calm" in calm_over_bang and "enthusiastic" not in calm_over_bang
+
+    question_over_bang = _detect_speech_mood("أهلاً يا سيدي! تحب نبدأ بإيه دلوقتي؟")
+    assert "curious" in question_over_bang and "enthusiastic" not in question_over_bang
+
+    # _synthesize_edge_mp3 preserves both '?' and '؟' without flattening them to '.'
+    captured: list[dict[str, str]] = []
+
+    class FakeCommunicate:
+        def __init__(self, text: str, voice: str, rate: str, pitch: str) -> None:
+            captured.append({"text": text, "voice": voice, "rate": rate, "pitch": pitch})
+
+        async def stream(self):
+            yield {"type": "audio", "data": b"FAKE_EDGE_MP3"}
+
+    monkeypatch.setattr("audio.tts.edge_tts.Communicate", FakeCommunicate)
+    hub = EventHub(log_dir=tmp_path / "edge_q_logs")
+    tts = TTSEngine(hub=hub, cache_dir=tmp_path / "edge_q_cache")
+    mp3_out = asyncio.run(
+        tts._synthesize_edge_mp3(
+            "إزيك يا محمد؟؟ Ready to start?!",
+            voice="ar-EG-SalmaNeural",
+            rate="-3%",
+            pitch="-2Hz",
+        )
+    )
+    assert mp3_out == b"FAKE_EDGE_MP3"
+    assert len(captured) == 1
+    assert "؟" in captured[0]["text"] and "?" in captured[0]["text"]
+    assert "؟؟" not in captured[0]["text"] and "??" not in captured[0]["text"]
+    hub.close()
+
 

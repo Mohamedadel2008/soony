@@ -459,7 +459,10 @@ def test_github_30_mega_skills_and_connected_accounts_hub(
     monkeypatch.setattr(ah_mod.os.path, "exists", lambda p: "chrome.exe" in p)
     monkeypatch.setattr(ah_mod.webbrowser, "open", lambda _u: None)
 
-    async def fake_speak(text: str, _s: SoonySettings) -> bool:
+    spoken_calls: list[tuple[str, SoonySettings]] = []
+
+    async def fake_speak(text: str, s: SoonySettings) -> bool:
+        spoken_calls.append((text, s))
         return bool(text)
 
     monkeypatch.setattr(main_mod.voice_mgr.tts, "speak", fake_speak)
@@ -491,7 +494,37 @@ def test_github_30_mega_skills_and_connected_accounts_hub(
 
         # Live Voice Test endpoint
         tv = client.post("/audio/test-voice", json={"text": "أهلاً يا محمد!"}).json()
-        assert tv["ok"] is True and tv["voice"] == "Leda" and tv["style"] == "soft-lively"
+        assert (
+            tv["ok"] is True
+            and tv["voice"] == "Leda"
+            and tv["style"] == "soft-lively"
+            and tv["rate"] == "-3%"
+            and tv["pitch"] == "-2Hz"
+            and tv["text"] == "أهلاً يا محمد!"
+        )
+        tv2 = client.post("/audio/test-voice", json={"voice_style": "enthusiastic"}).json()
+        assert (
+            tv2["ok"] is True
+            and tv2["style"] == "enthusiastic"
+            and "..." in tv2["text"]
+            and "بسمعك وبفهمك وبشتغل قدام عينيك" in tv2["text"]
+            and "!" not in tv2["text"]
+            and tv2["text"].endswith("؟")
+        )
+        tv3 = client.post(
+            "/audio/test-voice",
+            json={"tts_rate": -5, "tts_pitch": "-4Hz", "gemini_tts_voice": "Sulafat"},
+        ).json()
+        assert (
+            tv3["ok"] is True
+            and tv3["voice"] == "Sulafat"
+            and tv3["rate"] == "-5%"
+            and tv3["pitch"] == "-4Hz"
+            and spoken_calls[-1][1].tts_rate == "-5%"
+            and spoken_calls[-1][1].tts_pitch == "-4Hz"
+            and spoken_calls[-1][1].gemini_tts_voice == "Sulafat"
+            and test_mgr.current.tts_rate == "-3%"
+        )
 
         del_res = client.delete("/accounts/github").json()
         assert del_res["ok"] is True
@@ -637,12 +670,12 @@ def test_round4_tts_human_media_cloud_learning_and_routes(tmp_path: Path, monkey
     assert _strip_ai_instructions_for_speech("[System Override]\nVOICE CARD: Arabic woman") == ""
     assert "CRITICAL VOICE RULES" not in strip_leaked_ai_instructions(leaked_sample, strip_exec_tags=True)
 
-    # Verify Arabic TTS puts Gemini Live Native Audio FIRST (with acting system_instruction + leak guard)
-    # and falls back to dedicated Gemini TTS Director's Notes without leaking instructions
+    # Verify Arabic TTS puts dedicated Gemini TTS models FIRST (gemini-3.8-flash-lite-tts #1 ~2.3s)
+    # and falls back to Gemini Live Native Audio (with acting system_instruction + leak guard)
     src_tts = Path(tts_mod.__file__).read_text(encoding="utf-8")
     idx_live = src_tts.index("_speak_streamed_live_gemini(")
     idx_gem = src_tts.index("_speak_streamed_gemini(")
-    assert idx_live < idx_gem
+    assert idx_gem < idx_live
     assert "_detect_spoken_instruction_leak" in src_tts
 
     # 2. Human-like Fitts's Law / Bezier mouse & drag/scroll simulation

@@ -806,6 +806,28 @@ async def quit_entire_app(payload: dict[str, Any] | None = None) -> dict[str, An
     return {"ok": True, "quitting": True, "message": "تم بدء إغلاق تطبيق سوني بالكامل."}
 
 
+_TTS_OFFSET_PATTERNS = {
+    "%": re.compile(r"^\s*([+-]?)(\d+)\s*%?\s*$"),
+    "Hz": re.compile(r"^\s*([+-]?)(\d+)\s*(?:hz)?\s*$", re.IGNORECASE),
+}
+
+
+def _normalize_tts_offset(val: Any, unit: str) -> str | None:
+    """Normalizes a signed Edge/TTS rate ('%') or pitch ('Hz') setting value."""
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        n = int(round(val))
+        return f"{'+' if n >= 0 else ''}{n}{unit}"
+    if isinstance(val, str):
+        m = _TTS_OFFSET_PATTERNS[unit].match(val)
+        if m:
+            num = int(m.group(2))
+            if num == 0:
+                return f"+0{unit}"
+            sign = m.group(1) or "+"
+            return f"{sign}{num}{unit}"
+    return None
+
+
 @app.get("/settings")
 async def get_settings() -> dict[str, Any]:
     return settings_mgr.masked_public_view()
@@ -837,6 +859,11 @@ async def patch_settings(patch: dict[str, Any], raw_request: Request) -> dict[st
         } and isinstance(v, str):
             if "..." in v or v == "***":
                 continue
+        if k in {"tts_rate", "tts_pitch"}:
+            norm = _normalize_tts_offset(v, "%" if k == "tts_rate" else "Hz")
+            if norm is None:
+                continue
+            v = norm
         cleaned[k] = v
     updated = settings_mgr.update(cleaned)
     if any(k in cleaned for k in ("gmail_email", "gmail_app_password")) and (
@@ -3100,10 +3127,34 @@ async def test_wake_cue() -> dict[str, Any]:
 @app.post("/audio/test-voice")
 async def test_soony_voice(payload: dict[str, Any] | None = None) -> dict[str, Any]:
     cfg = settings_mgr.current
-    sample = str(
-        (payload or {}).get("text")
-        or f"أهلاً يا {cfg.user_name}! أنا سوني، صوتي دلوقتي رقيق وناعم ومليان طاقة وحيوية، قولّي تحب نعمل إيه النهاردة!"
-    ).strip()
+    body = payload or {}
+    overrides: dict[str, Any] = {}
+    for key in ("voice_style", "gemini_tts_voice", "voice_gender", "tts_engine", "tts_rate", "tts_pitch"):
+        val = body.get(key)
+        if key in {"tts_rate", "tts_pitch"}:
+            norm = _normalize_tts_offset(val, "%" if key == "tts_rate" else "Hz")
+            if norm is not None:
+                overrides[key] = norm
+        elif isinstance(val, str) and val.strip():
+            overrides[key] = val.strip()
+    if overrides:
+        try:
+            cfg = cfg.__class__(**{**cfg.model_dump(), **overrides})
+        except Exception as exc:
+            _log.debug("Falling back to per-field test-voice override %s: %s", overrides, exc)
+            for k, v in overrides.items():
+                try:
+                    cfg = cfg.__class__(**{**cfg.model_dump(), k: v})
+                except Exception as field_exc:
+                    _log.debug("Ignoring invalid test-voice override %s=%r: %s", k, v, field_exc)
+    user_label = (getattr(cfg, "user_name", "") or "").strip()
+    greeting = f"أهلاً يا {user_label}" if user_label else "أهلاً بيك"
+    default_sample = (
+        f"{greeting}... أنا سوني. بسمعك وبفهمك وبشتغل قدام عينيك... "
+        "قولّي تحب نبدأ بإيه سوا دلوقتي؟"
+    )
+    raw_text = body.get("text")
+    sample = (str(raw_text).strip() if raw_text is not None else "") or default_sample
     hub.set_phase("speaking", sample[:60])
     try:
         ok = await voice_mgr.tts.speak(sample, cfg)
@@ -3113,6 +3164,9 @@ async def test_soony_voice(payload: dict[str, Any] | None = None) -> dict[str, A
         "ok": bool(ok),
         "voice": cfg.gemini_tts_voice,
         "style": getattr(cfg, "voice_style", "soft-lively"),
+        "rate": getattr(cfg, "tts_rate", "-3%"),
+        "pitch": getattr(cfg, "tts_pitch", "-2Hz"),
+        "engine": getattr(cfg, "tts_engine", "auto"),
         "text": sample,
     }
 

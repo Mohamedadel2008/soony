@@ -24,3 +24,6 @@ description: Core correctness, media/file validation, cache invalidation, and bu
 
 6. **Detailed changelog on every commit & GitHub Release:**
    - Every commit and every GitHub Release uploaded via `scripts/release.py` must clearly document **what was added (`ما تم إضافته`) and what was modified/fixed (`ما تم تعديله`)** plus the list of touched files (`--details` / `--notes-file`), written strictly as UTF-8 without BOM (`\n` line endings).
+
+7. **Immediate commit, build & push on verified completion:**
+   - The user prefers completed, verified changes to be committed, rebuilt (backend + Electron unpacked/NSIS installer), and pushed immediately to GitHub (`scripts/release.py` with cumulative incremental version tag, never `--force`) without holding edits locally.

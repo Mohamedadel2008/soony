@@ -16,6 +16,37 @@ interface Props {
   onShowToast?: (msg: string) => void;
 }
 
+const FEMALE_GEMINI_VOICES: { value: string; label: string }[] = [
+  { value: "Leda", label: "Leda — بنت قاهرية رقيقة وناعمة بدفء مصري طبيعي (افتراضي ★)" },
+  { value: "Sulafat", label: "Sulafat — بنت قاهرية دافية وإنسانية أوي بنبرة متغيرة" },
+  { value: "Laomedeia", label: "Laomedeia — بنت رايقة، ناعمة، وبنبرة حوار طبيعية جداً" },
+  { value: "Vindemiatrix", label: "Vindemiatrix — بنت رقيقة وهادية بدفء وحنان" },
+  { value: "Autonoe", label: "Autonoe — بنت حيوية، مبتسمة، وعفوية قريبة من القلب" },
+  { value: "Despina", label: "Despina — بنت عذبة، واضحة، وسلسة في المصري والإنجليزي" },
+  { value: "Pulcherrima", label: "Pulcherrima — بنت ناعمة وراقية في الكلام" },
+  { value: "Zephyr", label: "Zephyr — بنت مشرقة وسريعة البديهة" },
+  { value: "Aoede", label: "Aoede — بنت معبرة وواثقة" },
+];
+
+const MALE_GEMINI_VOICES: { value: string; label: string }[] = [
+  { value: "Kore", label: "Kore — صوت شاب متزن وواضح (افتراضي ★)" },
+  { value: "Erinome", label: "Erinome — صوت دافئ وهادئ بحوار طبيعي" },
+  { value: "Puck", label: "Puck — صوت شبابي حيوي وعفوي" },
+];
+
+function parseSignedOffset(raw: string | undefined, fallback: number, min: number, max: number): number {
+  if (!raw) return fallback;
+  const m = raw.trim().match(/^([+-]?\d+)/);
+  if (!m) return fallback;
+  const parsed = parseInt(m[1], 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, parsed));
+}
+
+function formatSignedOffset(value: number, unit: "%" | "Hz"): string {
+  return `${value >= 0 ? "+" : ""}${value}${unit}`;
+}
+
 export function VoiceAudioSection({
   settings,
   micLevel,
@@ -43,6 +74,15 @@ export function VoiceAudioSection({
     (1.0 - Math.min(0.95, Math.max(0.2, settings.wake_sensitivity || 0.72))) * 75 + 12
   );
   const micPct = Math.min(100, Math.round(micLevel * 100));
+  const isMale = settings.voice_gender === "male";
+  const voiceOptions = isMale ? MALE_GEMINI_VOICES : FEMALE_GEMINI_VOICES;
+  const activeGeminiVoice = voiceOptions.some((v) => v.value === settings.gemini_tts_voice)
+    ? (settings.gemini_tts_voice as string)
+    : voiceOptions[0].value;
+  const rateVal = parseSignedOffset(settings.tts_rate, -3, -10, 10);
+  const pitchVal = parseSignedOffset(settings.tts_pitch, -2, -10, 10);
+  const activeRateStr = formatSignedOffset(rateVal, "%");
+  const activePitchStr = formatSignedOffset(pitchVal, "Hz");
 
   const safePatch = (patch: Partial<SoonySettings>) => {
     void Promise.resolve(onUpdateSettings(patch)).catch((err) => {
@@ -69,13 +109,28 @@ export function VoiceAudioSection({
     setTestingVoice(true);
     setVoiceTestMsg("سوني بتتكلم دلوقتي...");
     try {
-      const d = await apiJson<{ ok?: boolean; voice?: string; style?: string }>("/audio/test-voice", {
+      const d = await apiJson<{
+        ok?: boolean;
+        voice?: string;
+        style?: string;
+        rate?: string;
+        pitch?: string;
+        engine?: string;
+      }>("/audio/test-voice", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify({
+          voice_gender: settings.voice_gender || "female",
+          tts_engine: settings.tts_engine || "auto",
+          gemini_tts_voice: activeGeminiVoice,
+          voice_style: settings.voice_style || "soft-lively",
+          tts_rate: activeRateStr,
+          tts_pitch: activePitchStr,
+        }),
       });
       if (d?.ok) {
-        setVoiceTestMsg(`✓ شغال (${d.voice || ""} · ${d.style || ""})`);
+        const meta = [d.voice, d.style, d.rate, d.pitch].filter(Boolean).join(" · ");
+        setVoiceTestMsg(`✓ شغال (${meta})`);
       } else {
         setVoiceTestMsg("تعذر تشغيل عينة الصوت");
         onShowToast?.("تعذر تشغيل عينة الصوت — تحقق من إعدادات الصوت ومفتاح Gemini");
@@ -345,9 +400,15 @@ export function VoiceAudioSection({
             onChange={(e) => safePatch({ tts_engine: e.target.value as SoonySettings["tts_engine"] })}
             className={`w-full px-3 py-2 rounded-xl border ${inputCls}`}
           >
-            <option value="auto">تلقائي ذكي (Gemini بنت مصرية ← Salma ← Piper أوفلاين)</option>
+            <option value="auto">
+              {isMale
+                ? "تلقائي ذكي (Gemini شاب مصري ← Shakir ← Piper أوفلاين)"
+                : "تلقائي ذكي (Gemini بنت مصرية ← Salma ← Piper أوفلاين)"}
+            </option>
             <option value="gemini">Gemini Natural (أفضل نطق مصري طبيعي)</option>
-            <option value="edge">Microsoft Edge (ar-EG-SalmaNeural)</option>
+            <option value="edge">
+              {isMale ? "Microsoft Edge (ar-EG-ShakirNeural)" : "Microsoft Edge (ar-EG-SalmaNeural)"}
+            </option>
             <option value="piper">Piper Arabic Open-Source (محلي بدون نت)</option>
           </select>
         </div>
@@ -355,20 +416,15 @@ export function VoiceAudioSection({
           <label className="block font-semibold mb-1">نبرة الصوت الطبيعي (Gemini TTS):</label>
           <select
             aria-label="نبرة صوت سوني"
-            value={settings.gemini_tts_voice || "Leda"}
+            value={activeGeminiVoice}
             onChange={(e) => safePatch({ gemini_tts_voice: e.target.value })}
             className={`w-full px-3 py-2 rounded-xl border ${inputCls}`}
           >
-            <option value="Leda">Leda — صوت بنت رقيقة ناعمة وحماسيّة بنطق مصري طبيعي (افتراضي ★)</option>
-            <option value="Sulafat">Sulafat — بنت قاهرية دافية وإنسانية</option>
-            <option value="Autonoe">Autonoe — حيوية ومبتسمة وعفوية جداً</option>
-            <option value="Laomedeia">Laomedeia — رايقة ولطيفة بحوار طبيعي</option>
-            <option value="Despina">Despina — صوت عذب وسلس في العربي والإنجليزي</option>
-            <option value="Pulcherrima">Pulcherrima — ناعمة وهادية في الكلام</option>
-            <option value="Vindemiatrix">Vindemiatrix — رقيقة ومتزنة بدفء</option>
-            <option value="Zephyr">Zephyr — مشرقة وسريعة البديهة</option>
-            <option value="Aoede">Aoede — معبّرة وواثقة</option>
-            <option value="Kore">Kore — متزنة رسمية</option>
+            {voiceOptions.map((voice) => (
+              <option key={voice.value} value={voice.value}>
+                {voice.label}
+              </option>
+            ))}
           </select>
         </div>
         <div>
@@ -379,7 +435,7 @@ export function VoiceAudioSection({
             onChange={(e) => safePatch({ voice_style: e.target.value as SoonySettings["voice_style"] })}
             className={`w-full px-3 py-2 rounded-xl border ${inputCls}`}
           >
-            <option value="soft-lively">رقيق ناعم وحيوي متفاعل (افتراضي ★)</option>
+            <option value="soft-lively">رقيق ناعم ودافئ قاهري (افتراضي ★)</option>
             <option value="enthusiastic">حماسي ونشيط ومبهج</option>
             <option value="calm-soft">هادي ناعم ومريح</option>
             <option value="natural">طبيعي عفوي بدون تكلف</option>
@@ -387,11 +443,67 @@ export function VoiceAudioSection({
         </div>
       </div>
 
+      {/* Speech Rate & Pitch Warmth Sliders */}
+      <div className="p-3.5 rounded-xl glass-subtle border border-current/10 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+        <div>
+          <label className="flex justify-between font-semibold mb-1">
+            <span>سرعة النطق</span>
+            <span className="font-mono text-accent" dir="ltr">
+              {activeRateStr}
+            </span>
+          </label>
+          <input
+            type="range"
+            min="-10"
+            max="10"
+            step="1"
+            aria-label="سرعة النطق"
+            value={rateVal}
+            onChange={(e) => safePatch({ tts_rate: formatSignedOffset(parseInt(e.target.value, 10), "%") })}
+            style={sliderBg(((rateVal + 10) / 20) * 100)}
+            className="w-full soony-range"
+          />
+          <div className="flex justify-between text-[10px] opacity-65 mt-1">
+            <span>أهدأ وأبطأ</span>
+            <span>
+              متوازن دافئ (<span dir="ltr">-3%</span>)
+            </span>
+            <span>أسرع</span>
+          </div>
+        </div>
+        <div>
+          <label className="flex justify-between font-semibold mb-1">
+            <span>درجة دفء وطبقة الصوت</span>
+            <span className="font-mono text-accent" dir="ltr">
+              {activePitchStr}
+            </span>
+          </label>
+          <input
+            type="range"
+            min="-10"
+            max="10"
+            step="1"
+            aria-label="درجة دفء وطبقة الصوت"
+            value={pitchVal}
+            onChange={(e) => safePatch({ tts_pitch: formatSignedOffset(parseInt(e.target.value, 10), "Hz") })}
+            style={sliderBg(((pitchVal + 10) / 20) * 100)}
+            className="w-full soony-range"
+          />
+          <div className="flex justify-between text-[10px] opacity-65 mt-1">
+            <span>أعمق وأدفأ</span>
+            <span>
+              مخملي قاهري (<span dir="ltr">-2Hz</span>)
+            </span>
+            <span>أرفع</span>
+          </div>
+        </div>
+      </div>
+
       {/* Instant Live Voice Test Bar */}
       <div className="p-3 rounded-xl glass-subtle border border-accent/25 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2">
           <Volume2 className="w-4 h-4 text-accent" aria-hidden="true" />
-          <span className="font-bold">تجربة صوت سوني المصري الرقيق الحيوي دلوقتي</span>
+          <span className="font-bold">تجربة صوت سوني القاهري الدافئ دلوقتي</span>
           {voiceTestMsg && <span className="text-[11px] opacity-80">{voiceTestMsg}</span>}
         </div>
         <button

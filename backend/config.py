@@ -66,7 +66,7 @@ def get_assets_dir() -> Path:
 
 
 def get_app_version() -> str:
-    """Reads the application version from VERSION (else frontend/package.json, fallback '1.4.10')."""
+    """Reads the application version from VERSION (else frontend/package.json, fallback '1.4.11')."""
     version_candidates: list[Path] = [
         get_repo_root() / "VERSION",
         get_project_root() / "VERSION",
@@ -105,7 +105,7 @@ def get_app_version() -> str:
         except Exception:
             continue
 
-    return "1.4.10"
+    return "1.4.11"
 
 
 def _platform_app_data_dir() -> Path:
@@ -251,8 +251,9 @@ class SoonySettings(BaseModel):
     gemini_tts_voice: str = "Leda"
     piper_voice_id: str = "arabic-female"
     tts_voice: str = "ar-EG-SalmaNeural"
-    tts_rate: str = "+2%"
-    tts_pitch: str = "+2Hz"
+    tts_rate: str = "-3%"
+    tts_pitch: str = "-2Hz"
+    tts_profile_ver: int = 2
     voice_reply_enabled: bool = True
     continuous_window_sec: int = 10
     barge_in_enabled: bool = True
@@ -398,6 +399,18 @@ class SettingsManager:
                     changed = True
                 if isinstance(raw.get("wake_variants"), list) and "صوني" in raw["wake_variants"]:
                     raw["wake_variants"] = [v for v in raw["wake_variants"] if v != "صوني"]
+                    changed = True
+                try:
+                    tts_profile_ver = int(raw.get("tts_profile_ver") or 1)
+                except (TypeError, ValueError):
+                    tts_profile_ver = 1
+                if tts_profile_ver < 2:
+                    if raw.get("voice_gender", "female") != "male":
+                        if raw.get("tts_rate") in {"", "+0%", "+2%", "+4%"}:
+                            raw["tts_rate"] = "-3%"
+                        if raw.get("tts_pitch") in {"", "+0Hz", "+2Hz", "+5Hz"}:
+                            raw["tts_pitch"] = "-2Hz"
+                    raw["tts_profile_ver"] = 2
                     changed = True
                 if "background_mode" not in raw:
                     raw["background_mode"] = True

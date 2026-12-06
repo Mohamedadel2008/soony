@@ -98,7 +98,10 @@ export function SettingsView({
     "accounts",
     "حسابات ربط حساباتي جيميل gmail جيت هاب github تليجرام telegram ديسكورد discord سلاك slack نوشن notion يوتيوب youtube درايف واتساب whatsapp تويتر لينكدإن فيسبوك انستجرام كانفا canva api"
   );
-  const showVoice = showSection("voice", "صوت مايك ميكروفون نداء حساسية معاك اختصار كيبورد");
+  const showVoice = showSection(
+    "voice",
+    "صوت مايك ميكروفون نداء حساسية معاك اختصار كيبورد أسلوب اسلوب تفاعل رقيق نبرة سرعة النطق طبقة الصوت درجة دفء دافئ ناعم قاهري مخملي leda sulafat laomedeia vindemiatrix autonoe despina pulcherrima zephyr aoede kore erinome puck salma edge gemini piper جرّب تجربة"
+  );
   const showPrivacy = showSection("privacy", "خصوصية حظر بنوك باسورد مجلدات وكيل تحكم كامل تلقائي");
   const showAbout = showSection("about", "حول التطبيق اصدار تحديث مفتوح المصدر ترخيص تفعيل كود license ip حماية mo7amed3dl");
   const showCloudAndLearning = showSection(
