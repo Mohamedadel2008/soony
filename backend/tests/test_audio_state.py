@@ -1,0 +1,726 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from audio.manager import VoiceManager, is_stop_command, should_trigger_voice_agent
+from agent.cua import ComputerUseAgent, _detect_simple_app_open
+from agent.safety import SafetyGate
+from audio.stt import preprocess_speech_audio
+from audio.tts import TTSEngine, clean_text_for_tts, raw_pcm_chunk_to_float32, split_tts_sentences
+from audio.wake_word import matches_wake_phrase
+from config import SettingsManager, SoonySettings
+from logging_hub import EventHub
+from router.llm_router import LLMRouter
+from storage.db import SoonyDB
+
+
+def test_adaptive_noise_floor_prevents_ambient_hang(tmp_path: Path) -> None:
+    mgr = SettingsManager(data_dir=tmp_path)
+    mgr.update({"mic_gain": 1.0})
+    hub = EventHub()
+    db = SoonyDB(tmp_path / "t.db")
+    vm = VoiceManager(mgr, hub, db, LLMRouter(hub))
+    vm._noise_floor = 0.045
+    # Push 15 frames of steady 0.045 ambient noise -> should NOT falsely trigger recording
+    for _ in range(15):
+        vm._frame_queue.put(np.full(480, 0.045, dtype=np.float32))
+    clip = vm._record_utterance(start_timeout_sec=0.25, silence_tail_sec=0.2, max_record_sec=2.0)
+    assert clip is None
+    db.close()
+
+
+def test_quiet_room_low_rms_still_captures_speech(tmp_path: Path) -> None:
+    mgr = SettingsManager(data_dir=tmp_path)
+    mgr.update({"mic_gain": 1.6})
+    hub = EventHub()
+    db = SoonyDB(tmp_path / "q.db")
+    vm = VoiceManager(mgr, hub, db, LLMRouter(hub))
+    vm._noise_floor = 0.002
+    # Simulate quiet desk-distance speech (~0.009 raw -> ~0.0144 scaled) + brief pause tail
+    t = np.linspace(0, 0.03, 480, endpoint=False)
+    voice_frame = (0.012 * np.sin(2 * np.pi * 240 * t)).astype(np.float32)
+    for _ in range(18):
+        vm._frame_queue.put(voice_frame)
+    for _ in range(24):
+        vm._frame_queue.put(np.zeros(480, dtype=np.float32))
+    clip = vm._record_utterance(start_timeout_sec=1.0, silence_tail_sec=0.25, max_record_sec=3.0)
+    assert clip is not None
+    assert clip.size >= 16 * 480
+    db.close()
+
+
+def test_wake_word_variants_and_rejections() -> None:
+    variants = SoonySettings().wake_variants
+    assert matches_wake_phrase("hey soony", variants) is True
+    assert matches_wake_phrase("sony", variants) is True
+    assert matches_wake_phrase("sunny what time is it", variants) is False
+    assert matches_wake_phrase("sue me", variants) is False
+    assert matches_wake_phrase("show me the news", variants) is False
+    assert matches_wake_phrase("يا سوني افتحي الورد", variants) is True
+    assert matches_wake_phrase("hello random conversation", variants) is False
+
+
+def test_audio_preprocess_agc_and_wav_decode() -> None:
+    silent = np.zeros(8000, dtype=np.float32)
+    _, has_speech = preprocess_speech_audio(silent, sample_rate=16000)
+    assert has_speech is False
+
+    # Quiet 300Hz sine simulating distant speech -> should boost cleanly (up to 7.5x gain)
+    t = np.linspace(0, 0.5, 8000, endpoint=False)
+    quiet_voice = (0.04 * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+    boosted, ok = preprocess_speech_audio(quiet_voice, sample_rate=16000)
+    assert ok is True
+    assert float(np.max(np.abs(boosted))) >= 0.28
+
+    mid_voice = (0.12 * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+    norm_voice, ok2 = preprocess_speech_audio(mid_voice, sample_rate=16000)
+    assert ok2 is True
+    assert 0.65 <= float(np.max(np.abs(norm_voice))) <= 0.75
+
+    noisy_voice, ok_noisy = preprocess_speech_audio(mid_voice, sample_rate=16000, noisy_room=True)
+    assert ok_noisy is True
+    assert noisy_voice.size == mid_voice.size
+
+    # L16 PCM raw decode check
+    pcm_raw = (np.ones(100, dtype=np.int16) * 1000).tobytes()
+    decoded, sr = TTSEngine.decode_audio_bytes(pcm_raw, "audio/L16;codec=pcm;rate=24000")
+    assert sr == 24000
+    assert decoded.shape == (100, 1)
+
+    chunk_f32 = raw_pcm_chunk_to_float32(pcm_raw)
+    assert chunk_f32.shape == (100, 1)
+    with_hdr = b"RIFF" + b"\x00" * 40 + pcm_raw
+    stripped_f32 = raw_pcm_chunk_to_float32(with_hdr, strip_wav_header=True)
+    assert stripped_f32.shape == (100, 1)
+
+
+def test_tts_markdown_cleanup_and_stop_phrases() -> None:
+    raw = "**أهلاً** `print(1)` شوف [الموقع](https://example.com) ```python\nx=1\n```"
+    cleaned = clean_text_for_tts(raw)
+    assert "**" not in cleaned
+    assert "https://" not in cleaned
+    assert "كود برمجي" in cleaned
+
+    assert is_stop_command("خلاص") is True
+    assert is_stop_command("stop") is True
+    assert is_stop_command("اكتبلي تقرير") is False
+
+    chunks = split_tts_sentences("أهلاً بيك يا باشمهندس. الدنيا كلها تمام دلوقتي! تحب نبدأ في إيه؟")
+    assert len(chunks) == 2
+    assert "باشمهندس" in chunks[0]
+
+
+def test_settings_masking_and_persistence(tmp_path: Path) -> None:
+    mgr = SettingsManager(data_dir=tmp_path)
+    mgr.update({"gemini_api_key": "AIzaSyTestSecretKey123456"})
+    masked = mgr.masked_public_view()
+    assert masked["gemini_api_key_configured"] is True
+    assert "TestSecretKey" not in masked["gemini_api_key"]
+    assert masked["gemini_api_key"].startswith("AIza")
+
+    # Reload from disk
+    mgr2 = SettingsManager(data_dir=tmp_path)
+    assert mgr2.current.gemini_api_key == "AIzaSyTestSecretKey123456"
+
+
+@pytest.mark.asyncio
+async def test_stt_offline_vosk_fallback_when_online_unavailable(monkeypatch) -> None:
+    import sys
+    from types import ModuleType
+    from audio.stt import STTEngine
+
+    hub = EventHub()
+    sentinel_model = object()
+    stt = STTEngine(hub=hub, local_model_provider=lambda: sentinel_model)
+
+    class FakeRecognizer:
+        def __init__(self, model, sr: int) -> None:
+            assert model is sentinel_model
+            assert sr == 16000
+
+        def AcceptWaveform(self, data: bytes) -> bool:
+            assert len(data) > 0
+            return True
+
+        def FinalResult(self) -> str:
+            return '{"text": "open settings"}'
+
+    fake_vosk = ModuleType("vosk")
+    setattr(fake_vosk, "KaldiRecognizer", FakeRecognizer)
+    monkeypatch.setitem(sys.modules, "vosk", fake_vosk)
+
+    t = np.linspace(0, 0.5, 8000, endpoint=False)
+    speech = (0.05 * np.sin(2 * np.pi * 240 * t)).astype(np.float32)
+    cfg = SoonySettings(gemini_api_key="", groq_api_key="")
+    monkeypatch.setattr(stt, "_transcribe_faster_whisper", lambda *_a, **_kw: "")
+    out = await stt.transcribe(speech, cfg, sample_rate=16000)
+    assert out == "open settings"
+
+    # When offline Whisper returns Egyptian Arabic + English code-switching, prefer Whisper over English Vosk
+    monkeypatch.setattr(stt, "_transcribe_faster_whisper", lambda *_a, **_kw: "سوني افتح word")
+    assert await stt.transcribe(speech, cfg, sample_rate=16000) == "سوني افتح word"
+
+
+@pytest.mark.asyncio
+async def test_voice_agent_intent_triggers_on_natural_egyptian(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert should_trigger_voice_agent("تعرف تفتح لي word") is True
+    assert should_trigger_voice_agent("افتحي إكسيل واكتبي جدول") is True
+    assert should_trigger_voice_agent("نظّم الملفات في سطح المكتب") is True
+    assert should_trigger_voice_agent("تعرف تعمل ايه أنت؟") is False
+    assert should_trigger_voice_agent("سامعني ولا مش سامعني؟") is False
+
+    assert _detect_simple_app_open("تعرف تفتح لي word") == "word"
+    assert _detect_simple_app_open("افتحي إكسيل واكتبي جدول") is None
+
+    hub = EventHub()
+    agent = ComputerUseAgent(hub=hub, router=LLMRouter(hub), safety=SafetyGate(hub))
+    steps = await agent._plan_steps("تعرف تفتح لي word", SoonySettings(gemini_api_key=""))
+    assert len(steps) == 1
+    assert steps[0]["action"] == "open_or_fallback_app"
+    assert steps[0]["params"]["app"] == "word"
+
+    # Stopping/cancelling voice turn should also immediately cancel active agent execution
+    agent._running = True
+    vm = VoiceManager(
+        SettingsManager(data_dir=tmp_path),
+        hub,
+        SoonyDB(tmp_path / "stop_agent.db"),
+        LLMRouter(hub),
+        agent=agent,
+    )
+    vm.cancel_current_turn()
+    assert agent._cancel.is_set() is True
+
+    # Direct intent dispatch must execute local/CUA command instead of passing through to plain chat LLM
+    async def _fake_execute_goal(goal: str, _cfg: SoonySettings) -> dict[str, object]:
+        return {"ok": True, "steps": [f"تم فتح التطبيق بنجاح: {goal}"]}
+
+    monkeypatch.setattr(agent, "execute_goal", _fake_execute_goal)
+    direct = await vm.dispatch_direct_intent("تعرف تفتح لي word", SoonySettings(gemini_api_key=""))
+    assert direct is not None
+    assert direct[1] == "soony-agent"
+    assert "word" in direct[0].lower()
+
+    # Regression: TTSEngine._play_pcm and play_wake_cue_sync must NEVER crash with NameError('settings')
+    tts = TTSEngine(cache_dir=tmp_path, hub=hub)
+    monkeypatch.setattr(
+        "audio.tts.sd.OutputStream",
+        lambda **_kw: type("_S", (), {"__enter__": lambda s: s, "__exit__": lambda *a: False, "write": lambda s, b: None})(),
+    )
+    tts.play_wake_cue_sync(tts_volume=90)
+    assert tts._play_pcm(np.zeros((200, 1), dtype=np.float32), 24000, allow_barge_in=False) is True
+
+    # Rotating non-repeating wake cues + lip envelope + standalone 'سوني' wake word
+    from audio.tts import _compute_lip_shapes
+
+    cues = ["معاك يا حبيبي", "يلا", "جاهز للشغل", "أطلب يا ملك الملوك"]
+    picked = [tts.pick_wake_cue(cues) for _ in range(8)]
+    assert all(p in cues for p in picked)
+    assert all(picked[i] != picked[i - 1] for i in range(1, len(picked)))
+
+    lip_silent = _compute_lip_shapes(np.zeros((480, 1), dtype=np.float32))
+    assert lip_silent["level"] == 0.0
+    t_sp = np.linspace(0, 0.03, 480, endpoint=False)
+    lip_active = _compute_lip_shapes((0.15 * np.sin(2 * np.pi * 220 * t_sp)).astype(np.float32).reshape(-1, 1))
+    assert lip_active["level"] > 0.2 and lip_active["open"] > 0.2
+
+    assert matches_wake_phrase("سوني", SoonySettings().wake_variants) is True
+    assert matches_wake_phrase("سوني افتح باور شيل", SoonySettings().wake_variants) is True
+    assert matches_wake_phrase("soon we will start", SoonySettings().wake_variants) is False
+    assert SoonySettings().continuous_window_sec == 10
+    vm.db.close()
+
+
+def test_silero_vad_onnx_aec_and_piper_keys(tmp_path: Path) -> None:
+    from audio.tts import PIPER_ARABIC_VOICES
+    from audio.vad import SileroVadONNX, compute_aec_human_speech, subtract_speaker_echo
+
+    hub = EventHub()
+    vad = SileroVadONNX(hub=hub, sample_rate=16000)
+    assert vad.is_ready is True
+
+    silence = np.zeros(512, dtype=np.float32)
+    assert vad.speech_prob(silence) < 0.35
+    vad.reset()
+
+    # Sample-level NLMS delay-aligned echo subtraction cancels shifted speaker playback
+    t = np.linspace(0, 0.25, 4000, endpoint=False)
+    speaker_pcm = (0.25 * np.sin(2 * np.pi * 340 * t)).astype(np.float32)
+    lag = 320
+    mic_echo_only = (0.72 * speaker_pcm[lag : lag + 480]).astype(np.float32)
+    residual = subtract_speaker_echo(mic_echo_only, speaker_pcm)
+    assert float(np.sqrt(np.mean(residual ** 2))) < 0.01
+
+    # AEC blocks loud speaker echo leakage when human isn't speaking louder than coupling floor
+    assert compute_aec_human_speech(
+        mic_rms=0.04,
+        speaker_ref_rms=0.09,
+        vad_prob=0.8,
+        vad_ready=True,
+        noisy_room=False,
+    ) is False
+    # AEC catches true human interruption when user speaks over loudspeaker output
+    assert compute_aec_human_speech(
+        mic_rms=0.11,
+        speaker_ref_rms=0.09,
+        vad_prob=0.72,
+        vad_ready=True,
+        noisy_room=False,
+    ) is True
+
+    assert "arabic-kareem" in PIPER_ARABIC_VOICES
+    assert "arabic-male" in PIPER_ARABIC_VOICES
+    tts = TTSEngine(cache_dir=tmp_path, hub=hub)
+    # Test speaker reference envelope + PCM tracking
+    tts._record_speaker_ref(np.full((480, 1), 0.18, dtype=np.float32), 16000)
+    assert tts.recent_speaker_rms(0.5) >= 0.17
+    assert tts.recent_speaker_pcm(480).size == 480
+
+
+def test_egyptian_female_defaults_and_hybrid_wake_enrollment(tmp_path: Path) -> None:
+    from audio.manager import is_camera_vision_query, should_trigger_voice_agent
+    from audio.openwakeword_detector import OpenWakeWordDetector
+    from audio.tts import (
+        GEMINI_TTS_MODELS,
+        _build_gemini_tts_prompt,
+        _build_live_tts_instruction,
+        _detect_speech_mood,
+        _format_egyptian_tts_text,
+        _resolve_tts_voice,
+        clean_text_for_tts,
+        detect_speech_language,
+        extract_sfx_tags,
+        polish_vocal_pcm,
+        synthesize_sfx_pcm,
+    )
+    from audio.wake_word import _matches_grammar_wake
+
+    cfg = SoonySettings()
+    assert cfg.avatar_model_url == ""
+    assert cfg.voice_gender == "female"
+    assert cfg.gemini_tts_voice == "Leda"
+    assert cfg.voice_style == "soft-lively"
+    assert GEMINI_TTS_MODELS[0] == "gemini-3.8-flash-tts"
+    assert 0.70 <= cfg.wake_sensitivity <= 0.85
+    assert cfg.wake_cue_text == "معاك يا حبي"
+    assert all("أؤمرني" not in v and "اوؤمرني" not in v for v in cfg.wake_cue_variants)
+    assert "صوني" not in cfg.wake_variants
+    g_v, e_v, p_v = _resolve_tts_voice(cfg)
+    assert g_v == "Leda" and e_v == "ar-EG-SalmaNeural" and p_v == "arabic-female"
+    assert _resolve_tts_voice(cfg, text="Bonjour mon ami")[1] == "fr-FR-DeniseNeural"
+    assert detect_speech_language("Bonjour tout le monde, merci!") == "fr"
+    assert detect_speech_language("Hola amigos gracias") == "es"
+    assert detect_speech_language("こんにちは") == "ja"
+    assert detect_speech_language("إزيك يا بطل") == "ar"
+
+    cleaned_sfx = clean_text_for_tts("أهلاً صوني [sfx:sparkle] يلا بينا!")
+    assert "صوني" not in cleaned_sfx and "sfx" not in cleaned_sfx and "سوني" in cleaned_sfx
+    plain_txt, tags = extract_sfx_tags("نكتة حلوة [sfx:laugh] [sfx:tada]")
+    assert plain_txt == "نكتة حلوة" and tags == ["laugh", "tada"]
+    for sfx_name in ("pop", "sparkle", "tada", "laugh"):
+        sfx_arr = synthesize_sfx_pcm(sfx_name)
+        assert sfx_arr.dtype == np.float32 and sfx_arr.size > 500 and np.all(np.isfinite(sfx_arr))
+
+    assert "enthusiastic" in _detect_speech_mood("يلا بينا نبدأ تحفة!")
+    assert "curious" in _detect_speech_mood("تحب نفتح كروم؟")
+    live_instr = _build_live_tts_instruction("تحب نبدأ؟", cfg)
+    assert "Cairo Egyptian" in live_instr and "monotone" in live_instr
+    g_prompt = _build_gemini_tts_prompt("أهلاً يا محمد!", cfg)
+    assert g_prompt == "أهلاً يا محمد!"
+    assert "Audio performance direction" not in g_prompt
+    assert "Cairo" not in g_prompt
+    raw_tone = (0.4 * np.sin(2 * np.pi * 440 * np.linspace(0, 0.2, 4800))).astype(np.float32)
+    polished = polish_vocal_pcm(raw_tone, sample_rate=24000)
+    assert polished.dtype == np.float32 and np.all(np.isfinite(polished)) and float(np.max(np.abs(polished))) <= 0.96
+
+    edge_txt = _format_egyptian_tts_text("أيوة معاك قدامك دلوقتي عشان النهارده", for_engine="edge")
+    assert "مَعَاكْ" in edge_txt and "دِلْوَقْتِي" in edge_txt
+
+    # Phonetic Kaldi grammar matching + strict non-wake rejection
+    assert _matches_grammar_wake("sony") is True
+    assert _matches_grammar_wake("su ni") is True
+    assert _matches_grammar_wake("so knee") is True
+    assert _matches_grammar_wake("[unk]") is False
+    assert _matches_grammar_wake("open google chrome") is False
+
+    # Weak / distant whispered speech capture check (~0.0018 raw -> boosted cleanly)
+    t_w = np.linspace(0, 0.5, 8000, endpoint=False)
+    distant_whisper = (0.0022 * np.sin(2 * np.pi * 280 * t_w)).astype(np.float32)
+    lifted_whisper, ok_whisper = preprocess_speech_audio(distant_whisper, sample_rate=16000)
+    assert ok_whisper is True
+    assert float(np.max(np.abs(lifted_whisper))) >= 0.08
+
+    # Hybrid wake detector enroll + cosine Log-Mel acoustic recognition (including quiet 0.004 amplitude)
+    hub = EventHub()
+    oww = OpenWakeWordDetector(models_dir=tmp_path, hub=hub)
+    t = np.linspace(0, 0.75, int(16000 * 0.75), endpoint=False)
+    sample = (0.3 * np.sin(2 * np.pi * 220 * t) + 0.15 * np.sin(2 * np.pi * 660 * t)).astype(np.float32)
+    enr = oww.enroll_audio(sample, sample_rate=16000)
+    assert enr["ok"] is True and oww.is_ready is True and oww.template_count == 1
+
+    # Feed chunked int16 audio matching enrolled voiceprint
+    triggered = False
+    pcm16 = (np.clip(sample, -1.0, 1.0) * 32767.0).astype(np.int16)
+    for i in range(0, len(pcm16), 480):
+        if oww.feed_int16(pcm16[i : i + 480].tobytes(), ["سوني"], sensitivity=0.88):
+            triggered = True
+            break
+    assert triggered is True
+
+    # Quiet quiet-scale matching (simulating distant voice before full saturation)
+    quiet_pcm16 = (np.clip(sample * 0.025, -1.0, 1.0) * 32767.0).astype(np.int16)
+    oww.reset()
+    quiet_trig = False
+    for i in range(0, len(quiet_pcm16), 480):
+        if oww.feed_int16(quiet_pcm16[i : i + 480].tobytes(), ["سوني"], sensitivity=0.88):
+            quiet_trig = True
+            break
+    assert quiet_trig is True
+
+    # Unrelated white noise should NOT trigger enrolled wake detector
+    noise = (np.random.default_rng(11).normal(0, 0.25, len(sample))).astype(np.float32)
+    noise16 = (np.clip(noise, -1.0, 1.0) * 32767.0).astype(np.int16)
+    noise_trig = False
+    for i in range(0, len(noise16), 480):
+        if oww.feed_int16(noise16[i : i + 480].tobytes(), ["سوني"], sensitivity=0.82):
+            noise_trig = True
+            break
+    assert noise_trig is False
+
+    # Camera vs universal open/download intent detection
+    assert is_camera_vision_query("بصي في الكاميرا شايفة إيه قدامك") is True
+    assert is_camera_vision_query("شايفاني؟ إيه اللي في إيدي؟") is True
+    assert is_camera_vision_query("do you see me") is True
+    assert should_trigger_voice_agent("بصي في الكاميرا شايفة إيه") is False
+    assert should_trigger_voice_agent("افتحي واتساب") is True
+    assert should_trigger_voice_agent("نزلي برنامج VLC") is True
+    assert should_trigger_voice_agent("حركي الماوس ودوسي هنا") is True
+    assert should_trigger_voice_agent("سوني قدمي نفسك") is False
+
+
+@pytest.mark.asyncio
+async def test_bilingual_intro_human_mouse_and_honest_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent.human_input import bezier_mouse_path
+    from audio.tts import split_bilingual_segments
+    from router.llm_router import (
+        SOONY_INTRO_AR,
+        SOONY_INTRO_EN,
+        enforce_honest_execution_claims,
+        extract_exec_goal_tag,
+        is_self_introduction_request,
+    )
+
+    hub = EventHub()
+    vm = VoiceManager(
+        SettingsManager(data_dir=tmp_path),
+        hub,
+        SoonyDB(tmp_path / "intro.db"),
+        LLMRouter(hub),
+        agent=ComputerUseAgent(hub=hub, router=LLMRouter(hub), safety=SafetyGate(hub)),
+    )
+    assert is_self_introduction_request("سوني قدمي نفسك") is True
+    res = await vm.dispatch_direct_intent("سوني قدمي نفسك", SoonySettings())
+    assert res is not None
+    text, provider, *_ = res
+    assert provider == "soony-presentation"
+    assert text.startswith("Hey everyone… how's it going?")
+    assert SOONY_INTRO_EN in text and SOONY_INTRO_AR in text
+
+    segs = split_bilingual_segments(text)
+    assert len(segs) == 2
+    assert segs[0][0] == "en" and "I'm Soony" in segs[0][1]
+    assert segs[1][0] == "ar" and "أنا سوني." in segs[1][1]
+
+    path = bezier_mouse_path(100, 120, 880, 620, steps=24, seed=42)
+    assert len(path) == 24
+    assert path[-1] == (880, 620)
+    assert any(120 < x < 860 and 140 < y < 600 for x, y in path[1:-1])
+
+    cleaned, goal = extract_exec_goal_tag('تمام هبدأ <<EXEC_GOAL>>{"goal": "افتح كروم"}<</EXEC_GOAL>>')
+    assert cleaned == "تمام هبدأ" and goal == "افتح كروم"
+
+    honest = enforce_honest_execution_claims("خلاص فتحتلك كروم أهو!", prompt="افتحي كروم", agent_ran=False)
+    assert "فتحتلك كروم أهو" not in honest
+
+    monkeypatch.setattr("agent.cua._detect_generic_open_goal", lambda _g: "nonexistent_app_xyz")
+    async def _fail_open(_action: str, _params: dict, _settings: SoonySettings) -> str:
+        return "ملقيتش «nonexistent_app_xyz» متثبت على الجهاز حالياً."
+
+    assert vm.agent is not None
+    monkeypatch.setattr(vm.agent, "_run_single_step", _fail_open)
+    fail_res = await vm.agent.execute_goal("افتحي nonexistent_app_xyz", SoonySettings())
+    assert fail_res["ok"] is False
+
+    # Topic change must release pending_clarification cleanly instead of hijacking unrelated chats
+    from agent.reasoning import PendingClarification, resolve_clarification_reply
+
+    pend = PendingClarification(
+        id="c-1",
+        original_goal="افتحي xyz",
+        kind="missing_app_free",
+        question="معندكش xyz",
+        options=[{"id": "install_app", "label": "نزل xyz", "resolved_goal": "نزل xyz"}],
+    )
+    vm.agent.pending_clarification = pend
+    assert resolve_clarification_reply(pend, "انتي اصلك ايه؟")["action"] == "none"
+    vm.db.close()
+
+
+@pytest.mark.asyncio
+async def test_stop_speaking_aborts_bilingual_intro_before_segment_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    import time
+    from router.llm_router import build_soony_bilingual_intro
+
+    hub = EventHub()
+    tts = TTSEngine(cache_dir=tmp_path, hub=hub)
+    cfg = SoonySettings(tts_engine="edge", gemini_api_key="")
+    synthesized_chunks: list[str] = []
+
+    async def fake_synth_edge(chunk_text: str, settings: SoonySettings, gen_token: int | None = None):
+        synthesized_chunks.append(chunk_text)
+        sr = 24000
+        # 0.30s PCM -> 10 chunks of 30ms inside _play_pcm
+        pcm = (np.ones((int(sr * 0.30), 1), dtype=np.float32) * 0.1)
+        return pcm, sr
+
+    writes = 0
+    stop_elapsed_ms: list[float] = []
+    stop_recorded = threading.Event()
+
+    class FakeStream:
+        def __init__(self, **_kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def write(self, block):
+            nonlocal writes
+            writes += 1
+            if writes == 2:
+                t0 = time.perf_counter()
+                tts.stop_speaking()
+                stop_elapsed_ms.append((time.perf_counter() - t0) * 1000.0)
+                stop_recorded.set()
+
+    monkeypatch.setattr(tts, "_synthesize_edge_pcm", fake_synth_edge)
+    monkeypatch.setattr("audio.tts.sd.OutputStream", lambda **kw: FakeStream(**kw))
+    monkeypatch.setattr("audio.tts.sd.stop", lambda: None)
+
+    intro_text = build_soony_bilingual_intro()
+    ok = await tts.speak(intro_text, cfg)
+    assert ok is False
+    assert tts.is_speaking is False
+    assert stop_recorded.wait(timeout=1.0)
+    assert stop_elapsed_ms and stop_elapsed_ms[0] < 100.0
+    # Segment 1 (English) aborted mid-stream (2 chunks out of 10); Arabic segment 2 must never be synthesized
+    assert writes == 2
+    assert len(synthesized_chunks) >= 1
+    assert "Hey everyone" in synthesized_chunks[0]
+    assert not any("\u0600" <= ch <= "\u06ff" for ch in "".join(synthesized_chunks))
+
+    # _play_pcm must NOT clear _stop_flag once stop_speaking() was requested
+    assert tts._play_pcm(np.zeros((480, 1), dtype=np.float32), 24000, allow_barge_in=False) is False
+
+
+@pytest.mark.asyncio
+async def test_stop_commands_via_chat_voice_and_multilingual_agent_triggers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    import main as main_mod
+    from agent.cua import _detect_download_or_install_goal, _detect_generic_open_goal
+
+    assert is_stop_command("وقفي يا سوني") is True
+    assert is_stop_command("stop talking") is True
+    assert is_stop_command("cancel now") is True
+    assert is_stop_command("arrête") is True
+    assert is_stop_command("open chrome") is False
+
+    # Multilingual CUA/voice agent triggers (EN/FR/ES/DE/TR)
+    assert should_trigger_voice_agent("open chrome") is True
+    assert should_trigger_voice_agent("ouvre word") is True
+    assert should_trigger_voice_agent("abre calculadora") is True
+    assert should_trigger_voice_agent("öffne notepad") is True
+    assert should_trigger_voice_agent("hesap makinesini aç") is True
+    assert should_trigger_voice_agent("what can you do?") is False
+    assert should_trigger_voice_agent("qui es-tu ?") is False
+
+    assert _detect_simple_app_open("open chrome") == "chrome"
+    assert _detect_simple_app_open("ouvre word") == "word"
+    assert _detect_simple_app_open("öffne notepad") == "notepad"
+    assert _detect_generic_open_goal("abre calculadora") == "calculator"
+    assert _detect_download_or_install_goal("install VLC") == ("install_app", "VLC")
+
+    hub = EventHub(log_dir=tmp_path / "logs")
+    mgr = SettingsManager(data_dir=tmp_path)
+    db = SoonyDB(tmp_path / "stop_voice_chat.db")
+    router = LLMRouter(hub)
+    agent = ComputerUseAgent(hub=hub, router=router, safety=SafetyGate(hub))
+    vm = VoiceManager(mgr, hub, db, router, agent=agent)
+
+    # 1. Voice direct intent stop command cancels active turn & running agent
+    agent._running = True
+    vm.tts._speaking.set()
+    monkeypatch.setattr("audio.tts.sd.stop", lambda: None)
+    direct = await vm.dispatch_direct_intent("وقفي يا سوني", mgr.current)
+    assert direct is not None
+    assert direct[1] == "soony-system" and direct[2] == "stopped"
+    assert agent._cancel.is_set() is True
+    assert vm.tts.is_speaking is False
+
+    # 2. Voice turn pipeline stops immediately when transcript is a stop command
+    vm._cancel_turn.clear()
+    agent._cancel.clear()
+    agent._running = True
+    monkeypatch.setattr(
+        vm.stt,
+        "transcribe",
+        lambda *_a, **_kw: asyncio.sleep(0, result="stop talking"),
+    )
+    monkeypatch.setattr(
+        "audio.manager.check_screen_privacy",
+        lambda *_a, **_kw: SimpleNamespace(allowed=False, reason="ok", active_process="", window_title=""),
+    )
+    t = np.linspace(0, 0.6, int(16000 * 0.6), endpoint=False)
+    clip = (0.02 * np.sin(2 * np.pi * 240 * t)).astype(np.float32)
+    cont = await vm._process_voice_turn_async(clip, is_retry_hint=False)
+    assert cont is False
+    assert agent._cancel.is_set() is True
+
+    # 3. /chat stop command cancels active playback/agent without hitting LLM
+    monkeypatch.setenv("SOONY_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(main_mod, "settings_mgr", mgr)
+    monkeypatch.setattr(main_mod, "hub", hub)
+    monkeypatch.setattr(main_mod, "db", db)
+    monkeypatch.setattr(main_mod, "voice_mgr", vm)
+    monkeypatch.setattr(main_mod, "cua_agent", agent)
+    monkeypatch.setattr(vm, "start", lambda loop: None)
+    monkeypatch.setattr(vm, "stop", lambda: None)
+    monkeypatch.setattr(main_mod.scheduler, "start", lambda: None)
+    monkeypatch.setattr(main_mod.scheduler, "stop", lambda: None)
+
+    async def fail_if_called(*_a, **_kw):
+        raise AssertionError("router.generate must not be called for stop command")
+
+    monkeypatch.setattr(main_mod.router, "generate", fail_if_called)
+    with TestClient(main_mod.app) as client:
+        r_ar = client.post("/chat", json={"prompt": "خلاص وقفي", "disable_screen": True})
+        assert r_ar.status_code == 200
+        d_ar = r_ar.json()
+        assert d_ar.get("stopped") is True
+        assert d_ar["message"]["model_used"] == "stopped"
+        assert "وقفت" in d_ar["message"]["content"]
+
+        r_en = client.post("/chat", json={"prompt": "stop talking", "disable_screen": True})
+        assert r_en.status_code == 200
+        d_en = r_en.json()
+        assert d_en.get("stopped") is True
+        assert "Stopped" in d_en["message"]["content"]
+
+    db.close()
+
+
+@pytest.mark.asyncio
+async def test_arabic_only_wake_cues_and_valid_speech_gates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from audio.manager import is_valid_spoken_transcript
+    from audio.tts import DEFAULT_WAKE_CUES, ENGLISH_WAKE_CUES, detect_speech_language
+    from audio.wake_word import detect_wake_language
+
+    assert detect_wake_language("سوني") == "ar"
+    assert detect_wake_language("يا سوني") == "ar"
+    assert detect_wake_language("sony") == "ar"
+    assert detect_wake_language("hey soony") == "en"
+    assert detect_wake_language("hello sunny") == "en"
+
+    hub = EventHub()
+    tts = TTSEngine(cache_dir=tmp_path, hub=hub)
+    mixed_variants = ["Hey, I'm here.", "معاك يا حبي", "جاهزة للشغل!", "What's up?"]
+    for _ in range(10):
+        ar_cue = tts.pick_wake_cue(mixed_variants, lang="ar")
+        assert detect_speech_language(ar_cue) == "ar"
+    en_cue = tts.pick_wake_cue(mixed_variants, lang="en")
+    assert en_cue in mixed_variants or en_cue in ENGLISH_WAKE_CUES
+    assert detect_speech_language(en_cue) != "ar"
+
+    cfg = SoonySettings(gemini_api_key="", tts_engine="edge", wake_cue_variants=list(DEFAULT_WAKE_CUES[:2]))
+    assert tts._cue_cache_key("معاك يا حبي", cfg) != ""
+    stale_poison = tmp_path / "cue_deadbeef1234.wav"
+    stale_poison.write_bytes(b"RIFF0000")
+    v3_key = tts._cue_cache_key("معاك يا حبي", cfg)
+    too_long_wav = tmp_path / f"cue_{v3_key}.wav"
+    tts._write_wav(too_long_wav, np.zeros((24000 * 10, 1), dtype=np.float32), 24000)
+
+    async def fake_edge_mp3(text: str, **_kw) -> bytes:
+        return b"FAKE_MP3"
+
+    monkeypatch.setattr(tts, "_synthesize_edge_mp3", fake_edge_mp3)
+    monkeypatch.setattr(
+        TTSEngine,
+        "decode_audio_bytes",
+        staticmethod(lambda *_a, **_kw: (np.ones((24000, 1), dtype=np.float32) * 0.1, 24000)),
+    )
+    await tts.warm_wake_cue(cfg)
+    assert not stale_poison.exists()
+    assert "معاك يا حبي" in tts._cue_cache
+    assert 0.15 <= len(tts._cue_cache["معاك يا حبي"][0]) / 24000.0 <= 4.5
+
+    assert is_valid_spoken_transcript("") is False
+    assert is_valid_spoken_transcript("[SILENT]") is False
+    assert is_valid_spoken_transcript("[NOISE]") is False
+    assert is_valid_spoken_transcript("[unk]") is False
+    assert is_valid_spoken_transcript("...") is False
+    assert is_valid_spoken_transcript("امم") is False
+    assert is_valid_spoken_transcript("ااا") is False
+    assert is_valid_spoken_transcript("uh") is False
+    assert is_valid_spoken_transcript("thank you for watching") is False
+    assert is_valid_spoken_transcript("افتحي كروم") is True
+    assert is_valid_spoken_transcript("hello soony") is True
+
+
+def test_wake_confirmation_gate_rejects_background_arabic_speech(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import time
+    from collections import deque
+
+    db = SoonyDB(tmp_path / "wake_gate.db")
+    hub = EventHub(log_dir=tmp_path / "logs")
+    mgr = SettingsManager(data_dir=tmp_path)
+    vm = VoiceManager(mgr, hub, db, LLMRouter(hub))
+    cfg = mgr.current
+
+    called: list[str] = []
+    monkeypatch.setattr(vm, "_safe_run_conversation_session", lambda wake_lang="ar": called.append(wake_lang))
+    monkeypatch.setattr(vm.stt, "is_whisper_ready", lambda *_a, **_kw: True)
+    vm.stt._whisper_model = object()
+
+    t_w = np.linspace(0, 0.03, 480, endpoint=False)
+    speech_chunk = (0.08 * np.sin(2 * np.pi * 220 * t_w)).astype(np.float32)
+    ring = deque([speech_chunk.copy() for _ in range(32)], maxlen=45)
+
+    for fake_bg in ("يا رسول الله اليكم", "ولا يتمنوه أبداً", "سوف تتعلم بشكل مفتحة"):
+        monkeypatch.setattr(vm, "_run_whisper_wake_check_sync", lambda *_a, txt=fake_bg, **_kw: txt)
+        assert vm._handle_wake_candidate(deque(ring), "ar", cfg) is False
+        assert vm._false_wake_cooldown_until > time.monotonic() - 0.5
+        assert len(called) == 0
+
+    monkeypatch.setattr(vm, "_run_whisper_wake_check_sync", lambda *_a, **_kw: "يا سوني قولي الساعة كام")
+    assert vm._handle_wake_candidate(deque(ring), "ar", cfg) is True
+    assert len(called) == 1
+    db.close()

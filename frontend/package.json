@@ -1,0 +1,75 @@
+{
+  "name": "soony-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Soony (سوني) - Open-Source Windows Desktop AI Assistant",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev:vite": "vite --port 5179 --strictPort",
+    "dev:electron": "wait-on http://127.0.0.1:5179 && electron .",
+    "dev": "concurrently -k \"npm run dev:vite\" \"npm run dev:electron\"",
+    "build": "vite build",
+    "test": "vitest run",
+    "pack:dir": "vite build && electron-builder --win dir",
+    "preview": "vite preview --port 5179"
+  },
+  "build": {
+    "appId": "com.soony.assistant",
+    "productName": "Soony",
+    "directories": {
+      "output": "../release-app"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../backend/dist/soony-backend",
+        "to": "backend"
+      }
+    ],
+    "win": {
+      "icon": "assets/soony-icon.ico",
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    }
+  },
+  "dependencies": {
+    "@pixiv/three-vrm": "^3.6.0",
+    "@types/three": "^0.187.0",
+    "lucide-react": "^0.460.0",
+    "mermaid": "^12.4.0",
+    "ogl": "^1.0.11",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.3",
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.3",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.1.0",
+    "electron": "^40.10.2",
+    "electron-builder": "^26.18.0",
+    "jsdom": "^25.0.1",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.15",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.9",
+    "wait-on": "^8.0.1"
+  }
+}

@@ -1,0 +1,1849 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import queue
+import random
+import re
+import subprocess
+import sys
+import threading
+import time
+import wave
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+import edge_tts
+import httpx
+import miniaudio
+import numpy as np
+import sounddevice as sd
+from google import genai
+from google.genai import types
+
+from config import SoonySettings
+from logging_hub import EventHub
+
+GEMINI_LIVE_TTS_MODELS: tuple[str, ...] = (
+    "gemini-3.1-flash-live-preview",
+    "gemini-3.8-live",
+    "gemini-4-live",
+    "gemini-2.5-flash-native-audio-preview-12-2025",
+    "gemini-2.5-flash-native-audio-latest",
+)
+
+GEMINI_TTS_MODELS: tuple[str, ...] = (
+    "gemini-3.8-flash-tts",
+    "gemini-2.5-flash-preview-tts",
+    "gemini-3.8-flash-lite-tts",
+    "gemini-3.1-flash-tts-preview",
+    "gemini-2.5-pro-preview-tts",
+)
+
+GEMINI_TTS_VOICES: tuple[tuple[str, str], ...] = (
+    ("Leda", "بنت قاهرية رقيقة وناعمة وحماسية متفاعلة أوي (الأجمل — افتراضي)"),
+    ("Sulafat", "بنت مصرية دافية وإنسانية أوي بنبرة متغيرة"),
+    ("Autonoe", "بنت حيوية، مبتسمة، وعفوية قريبة من القلب"),
+    ("Laomedeia", "بنت رايقة، ناعمة، وبنبرة حوار طبيعية جداً"),
+    ("Despina", "بنت عذبة، واضحة، وسلسة في المصري والإنجليزي"),
+    ("Vindemiatrix", "بنت رقيقة وهادية بدفء وحنان"),
+    ("Pulcherrima", "بنت ناعمة وراقية في الكلام"),
+    ("Zephyr", "بنت مشرقة وسريعة البديهة"),
+    ("Aoede", "بنت معبرة وواثقة"),
+)
+
+PIPER_ARABIC_VOICES: dict[str, dict[str, str]] = {
+    "arabic-female": {
+        "label": "صوت عربي أنثوي محلي (Piper ONNX)",
+        "onnx_url": "https://huggingface.co/vadimbelsky/arabic-emirati-female-piper/resolve/main/arabic-emirati-female-model.onnx",
+        "json_url": "https://huggingface.co/vadimbelsky/arabic-emirati-female-piper/resolve/main/arabic-emirati-female-model.onnx.json",
+        "filename": "arabic-emirati-female-model.onnx",
+    },
+    "arabic-kareem": {
+        "label": "صوت عربي رجالي محلي (Piper Kareem ONNX)",
+        "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx",
+        "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx.json",
+        "filename": "ar_JO-kareem-medium.onnx",
+    },
+    "arabic-male": {
+        "label": "صوت عربي رجالي محلي (Piper Kareem ONNX)",
+        "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx",
+        "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx.json",
+        "filename": "ar_JO-kareem-medium.onnx",
+    },
+}
+
+DEFAULT_WAKE_CUES: tuple[str, ...] = (
+    "معاك يا حبي",
+    "أيوه، معاك يا حبي",
+    "عيوني ليك يا حبي",
+    "جاهزة للشغل!",
+    "يلا بينا!",
+    "سامعاك، قولي يا حبي",
+)
+
+ENGLISH_WAKE_CUES: tuple[str, ...] = (
+    "Hey! I'm here.",
+    "Yes, I'm listening!",
+    "Ready when you are!",
+)
+
+# Colloquial Cairo vocalization dictionary for Microsoft Edge / local Piper offline fallback
+_EDGE_EGYPTIAN_GLOSSARY: tuple[tuple[str, str], ...] = (
+    (r"\bأيوة\b|\bايوه\b|\bأيوه\b", "أَيْوَه"),
+    (r"\bمعاك\b", "مَعَاكْ"),
+    (r"\bقدامك\b", "قُدَّامَكْ"),
+    (r"\bالنهارده\b|\bالنهاردة\b", "النَّهَارْدَة"),
+    (r"\bدلوقتي\b", "دِلْوَقْتِي"),
+    (r"\bعشان\b", "عَشَانْ"),
+    (r"\bباشمهندس\b|\bبشمهندس\b", "بَشْمُهَنْدِسْ"),
+    (r"\bجاهزة\b", "جَاهْزَة"),
+    (r"\bنخلص\b", "نِخَلَّصْ"),
+    (r"\bاللي\b", "اللِّي"),
+    (r"\bسوني\b", "سُوني"),
+    (r"\bكده\b|\bكدا\b", "كِدَه"),
+    (r"\bعيوني\b", "عُيُونِي"),
+    (r"\bأؤمرني\b|\bاؤمرني\b", "أُؤْمُرْنِي"),
+    (r"\bسامعاك\b", "سَامْعَاكْ"),
+    (r"\bعايزة\b", "عَايْزَة"),
+    (r"\bعايز\b", "عَايِزْ"),
+    (r"\bتعمل\b", "تِعْمِلْ"),
+    (r"\bنعمل\b", "نِعْمِلْ"),
+    (r"\bحاضر\b", "حَاضِرْ"),
+    (r"\bفتحتلك\b", "فَتَحْتِلَكْ"),
+    (r"\bنزلتلك\b", "نَزِّلْتِلَكْ"),
+    (r"\bعملتلك\b", "عَمَلْتِلَكْ"),
+    (r"\bتحب\b", "تِحِبْ"),
+    (r"\bأهو\b", "أَهُو"),
+    (r"\bبجد\b", "بِجَدْ"),
+    (r"\bطبعاً\b|\bطبعا\b", "طَبْعاً"),
+    (r"\bكويس\b", "كْوَيِّسْ"),
+    (r"\bماشي\b", "مَاشِي"),
+    (r"\bحاجة\b", "حَاجَة"),
+    (r"\bحاجات\b", "حَاجَاتْ"),
+    (r"\bشوية\b", "شْوَيَّة"),
+    (r"\bكمان\b", "كَمَانْ"),
+    (r"\bخالص\b", "خَالِصْ"),
+    (r"\bعادي\b", "عَادِي"),
+    (r"\bأحلى\b", "أَحْلَى"),
+    (r"\bأكتر\b", "أَكْتَرْ"),
+    (r"\bممكن\b", "مُمْكِنْ"),
+    (r"\bتقدر\b", "تِقْدَرْ"),
+    (r"\bتقدري\b", "تِقْدَرِي"),
+    (r"\bهعملك\b", "هَعْمِلَّكْ"),
+    (r"\bخلصت\b", "خَلَّصْتْ"),
+    (r"\bيعني\b", "يَعْنِي"),
+    (r"\bوالله\b", "وَاللّٰه"),
+    (r"\bتمام\b", "تَمَامْ"),
+    (r"\bبصي\b", "بُصِّي"),
+    (r"\bبص\b", "بُصْ"),
+    (r"\bأهلاً\b|\bاهلا\b", "أَهْلاً"),
+    (r"\bخليني\b", "خَلِّينِي"),
+    (r"\bأحكيلكم\b|\bاحكيلكم\b", "أَحْكِيلْكُمْ"),
+    (r"\bطالب\b", "طَالِبْ"),
+    (r"\bفاهم\b", "فَاهِمْ"),
+    (r"\bشاطر\b", "شَاطِرْ"),
+    (r"\bكتير\b", "كِتِيرْ"),
+    (r"\bعليه\b", "عَلَيْهْ"),
+    (r"\bيقول\b", "يِقُولْ"),
+    (r"\bبكرة\b", "بُكْرَة"),
+    (r"\bامبارح\b", "إِمْبَارِحْ"),
+    (r"\bاللابتوب\b", "اللَّابْتُوبْ"),
+    (r"\bصحي\b|\bصحى\b", "صِحِي"),
+    (r"\bجاهز\b", "جَاهِزْ"),
+    (r"\bمترتبة\b", "مِتْرَتِّبَة"),
+    (r"\bشايل هم\b", "شَايِلْ هَمْ"),
+    (r"\bسوا\b", "سَوَا"),
+    (r"\bمعاه\b", "مَعَاهْ"),
+    (r"\bمعاكم\b", "مَعَاكُمْ"),
+    (r"\bمبعزق\b", "مِبَعْزَقْ"),
+    (r"\bلسه\b", "لِسَّه"),
+    (r"\bإزيك\b|\bازيك\b", "إِزَّيَّكْ"),
+    (r"\bعاملة إيه\b|\bعامله ايه\b", "عَامْلَة إِيهْ"),
+    (r"\bإيه\b", "إِيهْ"),
+    (r"\bقولي\b", "قُولِي"),
+    (r"\bحبي\b", "حُبِّي"),
+)
+
+
+_SFX_TAG_RE = re.compile(r"\[sfx:([a-z0-9_-]+)\]", flags=re.I)
+
+_EDGE_WORLD_VOICES: dict[str, tuple[str, str]] = {
+    "ar": ("ar-EG-SalmaNeural", "ar-EG-ShakirNeural"),
+    "en": ("en-US-EmmaMultilingualNeural", "en-US-AndrewNeural"),
+    "fr": ("fr-FR-DeniseNeural", "fr-FR-HenriNeural"),
+    "es": ("es-ES-ElviraNeural", "es-ES-AlvaroNeural"),
+    "de": ("de-DE-KatjaNeural", "de-DE-ConradNeural"),
+    "tr": ("tr-TR-EmelNeural", "tr-TR-AhmetNeural"),
+    "it": ("it-IT-ElsaNeural", "it-IT-DiegoNeural"),
+    "pt": ("pt-BR-FranciscaNeural", "pt-BR-AntonioNeural"),
+    "ja": ("ja-JP-NanamiNeural", "ja-JP-KeitaNeural"),
+    "ko": ("ko-KR-SunHiNeural", "ko-KR-InJoonNeural"),
+    "zh": ("zh-CN-XiaoxiaoNeural", "zh-CN-YunxiNeural"),
+    "ru": ("ru-RU-SvetlanaNeural", "ru-RU-DmitryNeural"),
+}
+
+
+def detect_speech_language(text: str) -> str:
+    """Detects primary spoken language code so Soony speaks natively across world languages."""
+    t = (text or "").strip()
+    if not t:
+        return "ar"
+    if re.search(r"[\u0600-\u06FF]", t):
+        return "ar"
+    if re.search(r"[\u3040-\u30FF]", t):
+        return "ja"
+    if re.search(r"[\uAC00-\uD7AF]", t):
+        return "ko"
+    if re.search(r"[\u4E00-\u9FFF]", t):
+        return "zh"
+    if re.search(r"[\u0400-\u04FF]", t):
+        return "ru"
+    low = f" {t.lower()} "
+    if any(c in t for c in "çğşıİöüÇĞŞÖÜ") or any(w in low for w in (" merhaba ", " teşekkür", " nasılsın", " evet ")):
+        return "tr"
+    if any(w in low for w in (" bonjour ", " merci ", " je suis ", " comment ", " c'est ", " avec ", " pour ", " très ")):
+        return "fr"
+    if any(w in low for w in (" hola ", " gracias ", " buenos ", " cómo ", " estás ", " muy ", " porque ", " quiero ")):
+        return "es"
+    if any(w in low for w in (" hallo ", " danke ", " ich bin ", " wie geht", " nicht ", " und ", " gut ")):
+        return "de"
+    if any(w in low for w in (" ciao ", " grazie ", " come stai", " buongiorno", " sono ")):
+        return "it"
+    if any(w in low for w in (" olá ", " obrigado", " tudo bem", " você ")):
+        return "pt"
+    return "en"
+
+
+def extract_sfx_tags(text: str) -> tuple[str, list[str]]:
+    """Extracts inline [sfx:name] markers for studio playback without letting TTS speak them."""
+    found = [m.group(1).lower() for m in _SFX_TAG_RE.finditer(text or "")]
+    stripped = _SFX_TAG_RE.sub(" ", text or "")
+    return re.sub(r"\s+", " ", stripped).strip(), found
+
+
+def synthesize_sfx_pcm(kind: str, sample_rate: int = 24000) -> np.ndarray:
+    """Synthesizes gentle studio UI/humor sound effects (chime, sparkle, pop, tada, laugh, boing)."""
+    k = (kind or "sparkle").strip().lower()
+    sr = sample_rate
+    segs: list[np.ndarray] = []
+
+    def _tone(f0: float, f1: float, dur: float, amp: float = 0.22) -> np.ndarray:
+        n = max(64, int(sr * dur))
+        t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+        freqs = np.linspace(f0, f1, n, dtype=np.float32)
+        phase = 2.0 * np.pi * np.cumsum(freqs) / float(sr)
+        env = np.hanning(n).astype(np.float32)
+        return (amp * np.sin(phase) * env).astype(np.float32)
+
+    if k in {"pop", "bubble"}:
+        segs.append(_tone(340.0, 920.0, 0.085, 0.24))
+    elif k in {"tada", "win", "celebrate"}:
+        for freq, d in ((523.25, 0.08), (659.25, 0.08), (783.99, 0.10), (1046.5, 0.18)):
+            segs.append(_tone(freq, freq, d, 0.20))
+    elif k in {"laugh", "joke", "hehe", "comedy"}:
+        for f0, f1 in ((620.0, 760.0), (690.0, 860.0), (760.0, 960.0)):
+            segs.append(_tone(f0, f1, 0.075, 0.19))
+            segs.append(np.zeros(int(sr * 0.025), dtype=np.float32))
+    elif k == "boing":
+        segs.append(_tone(260.0, 780.0, 0.16, 0.22))
+    elif k == "thinking":
+        segs.append(_tone(440.0, 440.0, 0.07, 0.14))
+        segs.append(_tone(587.33, 587.33, 0.09, 0.14))
+    else:  # chime / sparkle default
+        for freq in (880.0, 1174.66, 1567.98):
+            segs.append(_tone(freq, freq * 1.01, 0.075, 0.16))
+
+    joined = np.concatenate(segs) if segs else _tone(660.0, 880.0, 0.1, 0.18)
+    return joined.reshape(-1, 1).astype(np.float32)
+
+
+_LEAKED_META_TAG_RE = re.compile(
+    r"\[(?:ACTIVE\s+TURN\s+LOCK[^\]]*|System\s+Override[^\]]*|Active\s+Window:[^\]]*|"
+    r"SILENT|NOISE|INAUDIBLE|UNINTELLIGIBLE|UNCLEAR|STATIC|MUSIC|APPLAUSE|LAUGHTER|BREATHING|COUGH|BLANK_AUDIO|UNK|"
+    r"صمت|ضوضاء|غير\s+واضح|غير\s+مسموع|موسيقى|همهمة|نفس|أجب\s+بالعامية[^\]]*)\]",
+    flags=re.I,
+)
+_GENERIC_META_BRACKET_RE = re.compile(r"\[(?!sfx:)[^\]\n]{2,140}\](?!\()")
+_LEAKED_AI_LINE_RE = re.compile(
+    r"(?im)^[ \t]*(?:CRITICAL\s+VOICE\s+RULES|VOICE\s+CARD|Audio\s+performance\s+direction(?:\s*\([^)]*\))?|"
+    r"SYSTEM\s+INSTRUCTIONS?|STRICT\s+ACTIVE\s+TURN\s+LANGUAGE\s+MIRRORING|IDENTITY\s+RULE|TRUTH\s+RULE)\s*:.*$"
+)
+_LEAKED_AI_RULE_LINE_RE = re.compile(
+    r"(?im)^[ \t]*(?:\d+\.\s*)?(?:Read\s+aloud\s+ONLY\b|Speak\s+in\s+100%\s+authentic\b|"
+    r"Delivery\s+mood\s*:|You\s+are\s+a\s+charming\s+young\s+Cairo\b|"
+    r"You\s+are\s+a\s+native\s+Cairo\b|You\s+are\s+Soony,\s+a\s+young\s+woman\b|"
+    r"Speak\s+aloud\s+verbatim\s*:?).*$"
+)
+_LEAKED_AI_INLINE_RE = re.compile(
+    r"(?i)(?:CRITICAL\s+VOICE\s+RULES\s*:.*?(?=\n\n|$)|"
+    r"VOICE\s+CARD\s*:.*?(?=\n\n|$)|"
+    r"Audio\s+performance\s+direction(?:\s*\([^)]*\))?\s*:[^\n]*|"
+    r"SYSTEM\s+INSTRUCTIONS?\s*:[^\n]*|"
+    r"Read\s+aloud\s+ONLY[^\n.?!]*[.?!]?|"
+    r"You\s+are\s+a\s+charming\s+young\s+Cairo[^\n.?!]*[.?!]?|"
+    r"Speak\s+aloud\s+verbatim\s*:?)"
+)
+
+
+def _strip_ai_instructions_for_speech(text: str) -> str:
+    """Removes any leaked system/prompt/meta instructions or <<EXEC_GOAL>> tags before speech synthesis."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"<<EXEC_GOAL>>[\s\S]*?<</EXEC_GOAL>>", " ", text, flags=re.I)
+    cleaned = re.sub(r"<<EXEC_GOAL>>[^\n]*", " ", cleaned, flags=re.I)
+    cleaned = cleaned.replace("<</EXEC_GOAL>>", " ")
+    cleaned = _LEAKED_META_TAG_RE.sub(" ", cleaned)
+    cleaned = _GENERIC_META_BRACKET_RE.sub(" ", cleaned)
+    cleaned = _LEAKED_AI_LINE_RE.sub(" ", cleaned)
+    cleaned = _LEAKED_AI_RULE_LINE_RE.sub(" ", cleaned)
+    cleaned = _LEAKED_AI_INLINE_RE.sub(" ", cleaned)
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in cleaned.splitlines()]
+    out = "\n".join(ln for ln in lines if ln).strip()
+    if not out or not re.search(r"[\w\u0600-\u06FF]", out):
+        return ""
+    return out
+
+
+def clean_text_for_tts(text: str) -> str:
+    """Strips leaked instructions, markdown syntax, [sfx:...] cues, emojis, and URLs so TTS sounds clean and natural."""
+    cleaned = _SFX_TAG_RE.sub(" ", text or "")
+    cleaned = _strip_ai_instructions_for_speech(cleaned)
+    if not cleaned:
+        return ""
+    cleaned = re.sub(r"```[\s\S]*?```", " كود برمجي ", cleaned)
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+    cleaned = re.sub(r"https?://\S+", "", cleaned)
+    cleaned = re.sub(r"[*_`#>-]+", " ", cleaned)
+    cleaned = re.sub(r"\bصوني\b", "سوني", cleaned)
+    # Strip decorative symbols/emojis that cause neural TTS pauses or strange noises
+    cleaned = re.sub(r"[\U00010000-\U0010ffff\u2600-\u27bf]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned or not re.search(r"[\w\u0600-\u06FF]", cleaned):
+        return ""
+    return cleaned
+
+
+def _format_egyptian_tts_text(text: str, *, for_engine: str = "gemini") -> str:
+    """Keeps natural plain text for Gemini Audio, and vocalizes Cairo Arabic for Edge/Piper without altering other languages."""
+    stripped = text.strip()
+    if for_engine == "gemini" or detect_speech_language(stripped) != "ar":
+        return stripped
+    out = stripped
+    for pattern, rep in _EDGE_EGYPTIAN_GLOSSARY:
+        out = re.sub(pattern, rep, out)
+    return out
+
+
+def _detect_speech_mood(text: str) -> str:
+    """Selects dynamic emotional vocal guidance so intonation varies naturally with sentence meaning."""
+    t = text.strip()
+    low = t.lower()
+    if any(k in t for k in ("معلش", "آسفة", "للأسف", "تعذر", "مقدرتش", "خطأ", "فشل")) or any(
+        k in low for k in ("sorry", "unfortunately", "failed", "error")
+    ):
+        return "empathetic, silky soft, sweet, reassuring gentle pitch with tender caring warmth"
+    if any(k in t for k in ("ههه", "هزار", "يا سيدي", "دمك خفيف", "نكتة", "ضحك")) or "haha" in low:
+        return "playful, smiling, cheeky Egyptian humor with sparkling cheerful lightness and lively warmth"
+    if any(k in t for k in ("!", "الله", "تحفة", "جامدة", "ممتاز", "يلا بينا", "تمام أوي", "أهلاً", "واو", "روعة", "مبروك", "حبي")) or any(
+        k in low for k in ("awesome", "great", "amazing", "welcome", "hello")
+    ):
+        return "bright, smiling, delightfully enthusiastic, soft feminine sweetness with lively upward melody"
+    if "؟" in t or "?" in t or any(t.startswith(q) for q in ("تحب", "عايز", "إيه", "ها", "ممكن")):
+        return "curious, engaged, warm conversational smile and playful feminine rise at the question"
+    if any(k in t for k in ("هدوء", "متقلقش", "واحدة واحدة", "ببساطة", "رايقة")):
+        return "calm, velvety soft, unhurried, soothing gentle voice with natural warm pauses"
+    return "velvety soft, gentle, expressive, sparkling lively conversational melody—warmly reactive and never flat or robotic"
+
+
+def _style_prompt_prefix(settings: SoonySettings) -> str:
+    style = getattr(settings, "voice_style", "soft-lively")
+    if style == "enthusiastic":
+        return "extra bubbly, bright, cheerful, sparkling upbeat energy while staying sweet and feminine"
+    if style == "calm-soft":
+        return "ultra-soft, whisper-gentle, delicate, soothing velvety intimacy with serene warmth"
+    if style == "natural":
+        return "natural effortless everyday conversational flow with warm feminine expressiveness"
+    return "very gentle, velvety soft, delicate feminine voice with lively enthusiastic sparkle and warm smile"
+
+
+def _build_live_tts_instruction(text: str, settings: SoonySettings) -> str:
+    gender = getattr(settings, "voice_gender", "female")
+    mood = _detect_speech_mood(text)
+    style_desc = _style_prompt_prefix(settings)
+    lang = detect_speech_language(text)
+    if lang != "ar":
+        return (
+            f"You are Soony, a young woman with a {style_desc}. "
+            f"Read aloud ONLY the exact text inside triple quotes verbatim in its native language ({lang}), "
+            f"without translating or adding any extra words. Vocal delivery: {mood}. "
+            f"Keep natural warmth, lively intonation swings, and NEVER sound monotone."
+        )
+    if gender == "male":
+        return (
+            f"You are a native Cairo Egyptian voice actor performing ONLY the exact text inside triple quotes verbatim, "
+            f"word for word, without answering or adding a single word. Tone: {mood}. "
+            "Use pure authentic everyday Cairo Arabic pronunciation."
+        )
+    return (
+        f"You are a charming young Cairo Egyptian woman with a {style_desc}. "
+        f"CRITICAL VOICE RULES:\n"
+        f"1. Read aloud ONLY the exact Arabic text inside triple quotes verbatim, word for word — NEVER answer, translate, comment, or add extra words, and NEVER speak any English words or instructions.\n"
+        f"2. Speak in 100% authentic natural everyday Cairo Masri (Egyptian Arabic): warm velvety feminine tone, "
+        f"soft gentle breathy sweetness, hard Cairo ج (g), soft glottal ق where colloquial, and fluid human melody.\n"
+        f"3. Delivery mood: {mood}. Vary pitch & warm expression organically like a real human girl chatting — NEVER sound flat or monotone."
+    )
+
+
+def _build_gemini_tts_prompt(text: str, settings: SoonySettings) -> str:
+    """Returns clean verbatim text for gemini-*-tts models so instructions are never spoken aloud."""
+    _ = settings
+    return (text or "").strip()
+
+
+def _resolve_tts_voice(settings: SoonySettings, text: str = "") -> tuple[str, str, str]:
+    """Resolves (gemini_voice, edge_voice, piper_voice_id) respecting gender & detected language."""
+    gender = getattr(settings, "voice_gender", "female")
+    lang = detect_speech_language(text) if text else "ar"
+    edge_pair = _EDGE_WORLD_VOICES.get(lang, _EDGE_WORLD_VOICES["ar"])
+    if gender == "male":
+        g_voice = settings.gemini_tts_voice if settings.gemini_tts_voice in {"Kore", "Erinome", "Puck"} else "Kore"
+        e_voice = edge_pair[1]
+        p_voice = settings.piper_voice_id if "kareem" in (settings.piper_voice_id or "") or "male" in (settings.piper_voice_id or "") else "arabic-kareem"
+        return g_voice, e_voice, p_voice
+    g_voice = (settings.gemini_tts_voice or "Leda").strip()
+    if g_voice in {"Kore", "Puck", "Charon", "Fenrir"}:
+        g_voice = "Leda"
+    e_voice = edge_pair[0] if lang != "ar" else (settings.tts_voice or "ar-EG-SalmaNeural").strip()
+    if "Shakir" in e_voice:
+        e_voice = edge_pair[0]
+    p_voice = (settings.piper_voice_id or "arabic-female").strip()
+    if p_voice in {"arabic-kareem", "arabic-male"}:
+        p_voice = "arabic-female"
+    return g_voice, e_voice, p_voice
+
+
+def split_bilingual_segments(text: str) -> list[tuple[str, str]]:
+    """Splits mixed-language monologues cleanly by paragraph/sentence language while keeping inline English terms inside Arabic sentences intact."""
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    blocks = [ln.strip() for ln in re.split(r"\n+", raw) if ln.strip()]
+    units: list[str] = []
+    for blk in blocks:
+        has_ar = bool(re.search(r"[\u0600-\u06FF]", blk))
+        has_lat = bool(re.search(r"[A-Za-z]{4,}", blk))
+        if has_ar and has_lat:
+            # Split sentences only if distinct pure non-Arabic and Arabic sentences share one line
+            sents = [s.strip() for s in re.split(r"(?<=[.!؟])\s+", blk) if s.strip()]
+            units.extend(sents or [blk])
+        else:
+            units.append(blk)
+
+    grouped: list[tuple[str, str]] = []
+    for unit in units:
+        lang = detect_speech_language(unit)
+        if grouped and grouped[-1][0] == lang:
+            grouped[-1] = (lang, f"{grouped[-1][1]}\n{unit}")
+        else:
+            grouped.append((lang, unit))
+    return grouped
+
+
+def split_tts_sentences(text: str) -> list[str]:
+    """Splits multi-sentence replies so sentence 1 plays immediately while sentence 2 generates."""
+    parts = [p.strip() for p in re.split(r"(?<=[.!؟\n])\s+", text) if p.strip()]
+    if len(parts) <= 1:
+        return [text]
+    merged: list[str] = []
+    for p in parts:
+        if merged and len(p) < 18:
+            merged[-1] = f"{merged[-1]} {p}"
+        else:
+            merged.append(p)
+    return merged[:6]
+
+
+def trim_silence_and_fade(pcm: np.ndarray, sample_rate: int) -> np.ndarray:
+    """Trims dead leading/trailing silence and adds gentle 6ms fade-in/out to prevent clicks."""
+    if pcm.size == 0:
+        return pcm
+    mono = np.abs(pcm[:, 0]) if pcm.ndim > 1 else np.abs(pcm)
+    active = np.where(mono > 0.004)[0]
+    if active.size > 0:
+        pad = int(sample_rate * 0.025)
+        start = max(0, int(active[0]) - pad)
+        end = min(len(pcm), int(active[-1]) + pad)
+        pcm = pcm[start:end].copy()
+
+    fade_n = min(int(sample_rate * 0.006), len(pcm) // 4)
+    if fade_n > 1:
+        ramp_1d = np.linspace(0.0, 1.0, fade_n, dtype=np.float32)
+        ramp = ramp_1d.reshape(-1, 1) if pcm.ndim > 1 else ramp_1d
+        pcm[:fade_n] *= ramp
+        pcm[-fade_n:] *= ramp[::-1]
+    return pcm
+
+
+def normalize_tts_loudness(pcm: np.ndarray, target_rms: float = 0.16) -> np.ndarray:
+    """Brings quiet synthesized output up cleanly without hard clipping."""
+    if pcm.size == 0:
+        return pcm
+    rms = float(np.sqrt(float(np.mean(pcm * pcm)) + 1e-12))
+    if rms < 0.008:
+        return pcm
+    gain = min(2.4, max(0.75, target_rms / rms))
+    scaled = pcm * gain
+    peak = float(np.max(np.abs(scaled)))
+    if peak > 0.94:
+        scaled = np.tanh(scaled * 0.95) * 0.94
+    return scaled.astype(np.float32)
+
+
+def polish_vocal_pcm(pcm: np.ndarray, sample_rate: int = 24000, warmth: float = 0.14) -> np.ndarray:
+    """Applies delicate high-frequency silkiness so voices feel soft, gentle, warm, and crisp."""
+    if pcm.size < 8 or warmth <= 0.0:
+        return pcm
+    arr = pcm.astype(np.float32, copy=True)
+    # 1-sample gentle smoothing blend softens harsh digital sibilance while preserving clarity
+    smooth = np.empty_like(arr)
+    smooth[0] = arr[0]
+    smooth[1:] = 0.5 * arr[1:] + 0.5 * arr[:-1]
+    blended = (1.0 - warmth) * arr + warmth * smooth
+    return normalize_tts_loudness(trim_silence_and_fade(blended, sample_rate))
+
+
+def raw_pcm_chunk_to_float32(chunk_bytes: bytes, *, strip_wav_header: bool = False) -> np.ndarray:
+    """Converts raw int16 PCM stream chunk to float32 (N, 1), stripping optional 44-byte RIFF header."""
+    data = chunk_bytes
+    if strip_wav_header and data[:4] == b"RIFF" and len(data) > 44:
+        data = data[44:]
+    even_len = len(data) - (len(data) % 2)
+    if even_len <= 0:
+        return np.empty((0, 1), dtype=np.float32)
+    samples = np.frombuffer(data[:even_len], dtype=np.int16).astype(np.float32) / 32768.0
+    return samples.reshape(-1, 1)
+
+
+def _compute_lip_shapes(block: np.ndarray) -> dict[str, float]:
+    """Derives smooth mouth open/wide/round shapes from an outgoing audio PCM block."""
+    if block.size == 0:
+        return {"level": 0.0, "open": 0.0, "wide": 0.0, "round": 0.0}
+    mono = block[:, 0] if block.ndim > 1 else block
+    rms = float(np.sqrt(float(np.mean(mono * mono)) + 1e-12))
+    level = min(1.0, max(0.0, rms * 4.8))
+    if level < 0.03:
+        return {"level": 0.0, "open": 0.0, "wide": 0.0, "round": 0.0}
+    if mono.size > 4:
+        hf = float(np.mean(np.abs(np.diff(mono))))
+    else:
+        hf = rms
+    brightness = min(1.0, hf / max(rms * 1.4, 1e-4))
+    open_v = round(min(1.0, level * 1.15), 3)
+    wide_v = round(min(1.0, level * brightness * 0.95), 3)
+    round_v = round(min(1.0, level * (1.0 - brightness * 0.75)), 3)
+    return {"level": round(level, 3), "open": open_v, "wide": wide_v, "round": round_v}
+
+
+class TTSEngine:
+    """Real-time Gemini + Local Open-Source Piper Neural TTS + Edge fallback with 3D Lip telemetry."""
+
+    def __init__(self, cache_dir: Path, hub: EventHub) -> None:
+        self.cache_dir = cache_dir
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.models_dir = cache_dir.parent / "models" / "piper"
+        self.models_dir.mkdir(parents=True, exist_ok=True)
+        self.hub = hub
+        self._stop_flag = threading.Event()
+        self._speaking = threading.Event()
+        self._play_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._speak_gen: int = 0
+        self._active_queues: set[queue.Queue[np.ndarray | None]] = set()
+        self._active_task: asyncio.Task[Any] | None = None
+        self._active_loop: asyncio.AbstractEventLoop | None = None
+        self._cue_cache: dict[str, tuple[np.ndarray, int]] = {}
+        self._cue_pcm: np.ndarray | None = None
+        self._cue_sr: int = 24000
+        self._last_picked_cue: str | None = None
+        self._gemini_clients: dict[str, genai.Client] = {}
+        self._model_cooldowns: dict[str, float] = {}
+        self._piper_voices: dict[str, Any] = {}
+        self._volume: float = 1.0
+        self._last_lip_emit: float = 0.0
+        self._downloading_piper: bool = False
+        self._echo_ring: deque[tuple[float, float]] = deque(maxlen=64)
+        self._speaker_pcm_lock = threading.Lock()
+        self._speaker_pcm_ring: deque[float] = deque(maxlen=12000)
+
+    def _record_speaker_ref(self, block: np.ndarray, sample_rate: int = 24000) -> None:
+        flat = np.asarray(block, dtype=np.float32).flatten()
+        if flat.size == 0:
+            return
+        rms = float(np.sqrt(float(np.mean(flat * flat)) + 1e-12))
+        self._echo_ring.append((time.monotonic(), rms))
+        if sample_rate != 16000:
+            tgt_len = max(1, int(round(flat.size * (16000.0 / float(sample_rate)))))
+            res = np.interp(
+                np.linspace(0.0, float(flat.size - 1), tgt_len),
+                np.arange(flat.size, dtype=np.float32),
+                flat,
+            ).astype(np.float32)
+        else:
+            res = flat
+        with self._speaker_pcm_lock:
+            self._speaker_pcm_ring.extend(res.tolist())
+
+    def recent_speaker_rms(self, window_sec: float = 0.28) -> float:
+        cutoff = time.monotonic() - window_sec
+        vals = [r for ts, r in list(self._echo_ring) if ts >= cutoff]
+        return max(vals) if vals else 0.0
+
+    def recent_speaker_pcm(self, max_samples: int = 5600) -> np.ndarray:
+        with self._speaker_pcm_lock:
+            if not self._speaker_pcm_ring:
+                return np.empty(0, dtype=np.float32)
+            arr = np.asarray(list(self._speaker_pcm_ring)[-max_samples:], dtype=np.float32)
+            return arr
+
+    def _get_gemini_client(self, api_key: str) -> genai.Client:
+        key = api_key.strip()
+        if key not in self._gemini_clients:
+            self._gemini_clients[key] = genai.Client(
+                api_key=key,
+                http_options=types.HttpOptions(api_version="v1beta"),
+            )
+        return self._gemini_clients[key]
+
+    def _current_gen(self) -> int:
+        with self._state_lock:
+            return self._speak_gen
+
+    def _is_aborted(self, gen_token: int | None = None) -> bool:
+        if self._stop_flag.is_set():
+            return True
+        if gen_token is not None:
+            with self._state_lock:
+                return gen_token != self._speak_gen
+        return False
+
+    def _register_queue(self, audio_q: queue.Queue[np.ndarray | None]) -> None:
+        with self._state_lock:
+            self._active_queues.add(audio_q)
+
+    def _unregister_queue(self, audio_q: queue.Queue[np.ndarray | None]) -> None:
+        with self._state_lock:
+            self._active_queues.discard(audio_q)
+
+    @staticmethod
+    def _push_sentinel_nonblocking(audio_q: queue.Queue[np.ndarray | None]) -> None:
+        while True:
+            try:
+                audio_q.get_nowait()
+            except queue.Empty:
+                break
+        try:
+            audio_q.put_nowait(None)
+        except queue.Full:
+            pass
+
+    def _begin_speaking(self, gen_token: int | None = None) -> bool:
+        with self._state_lock:
+            if self._stop_flag.is_set() or (gen_token is not None and gen_token != self._speak_gen):
+                return False
+            self._speaking.set()
+            return True
+
+    def _end_speaking(self, gen_token: int | None = None) -> None:
+        clear_now = False
+        with self._state_lock:
+            if gen_token is None or gen_token == self._speak_gen or self._stop_flag.is_set():
+                self._speaking.clear()
+                clear_now = True
+        if clear_now:
+            self._clear_lip()
+
+    @property
+    def is_speaking(self) -> bool:
+        return self._speaking.is_set()
+
+    def stop_speaking(self) -> None:
+        with self._state_lock:
+            self._stop_flag.set()
+            self._speak_gen += 1
+            self._speaking.clear()
+            queues = list(self._active_queues)
+            task = self._active_task
+            loop = self._active_loop
+        self._clear_lip()
+        for q in queues:
+            self._push_sentinel_nonblocking(q)
+        try:
+            sd.stop()
+        except Exception:
+            pass
+        if task is not None and not task.done():
+            try:
+                if loop is not None and not loop.is_closed():
+                    loop.call_soon_threadsafe(task.cancel)
+                else:
+                    task.cancel()
+            except Exception:
+                pass
+
+    def abort_speech(self) -> None:
+        self.stop_speaking()
+
+    def _emit_lip_throttled(self, block: np.ndarray) -> None:
+        now = time.monotonic()
+        if now - self._last_lip_emit < 0.04:
+            return
+        self._last_lip_emit = now
+        self.hub.broadcast("tts_lip", _compute_lip_shapes(block))
+
+    def _clear_lip(self) -> None:
+        self._last_lip_emit = 0.0
+        self.hub.broadcast("tts_lip", {"level": 0.0, "open": 0.0, "wide": 0.0, "round": 0.0})
+
+    def is_piper_voice_ready(self, voice_id: str = "arabic-female") -> bool:
+        meta = PIPER_ARABIC_VOICES.get(voice_id) or PIPER_ARABIC_VOICES["arabic-female"]
+        onnx_p = self.models_dir / meta["filename"]
+        json_p = self.models_dir / f"{meta['filename']}.json"
+        return onnx_p.exists() and json_p.exists()
+
+    def _load_piper_voice(self, voice_id: str = "arabic-female") -> Any | None:
+        if voice_id in self._piper_voices:
+            return self._piper_voices[voice_id]
+        meta = PIPER_ARABIC_VOICES.get(voice_id) or PIPER_ARABIC_VOICES["arabic-female"]
+        onnx_p = self.models_dir / meta["filename"]
+        json_p = self.models_dir / f"{meta['filename']}.json"
+        if not (onnx_p.exists() and json_p.exists()):
+            return None
+        try:
+            from piper import PiperVoice
+
+            v = PiperVoice.load(onnx_p, config_path=json_p)
+            self._piper_voices[voice_id] = v
+            self.hub.log("system", "audio", f"تم تحميل الصوت المحلي المفتوح المصدر: {voice_id}")
+            return v
+        except Exception as exc:
+            self.hub.log("warn", "audio", f"تعذر تحميل صوت Piper المحلي: {exc}")
+            return None
+
+    async def download_piper_voice(self, voice_id: str = "arabic-female") -> dict[str, Any]:
+        meta = PIPER_ARABIC_VOICES.get(voice_id) or PIPER_ARABIC_VOICES["arabic-female"]
+        onnx_p = self.models_dir / meta["filename"]
+        json_p = self.models_dir / f"{meta['filename']}.json"
+        if onnx_p.exists() and json_p.exists():
+            return {"ok": True, "message": "صوت Piper العربي المحلي محمّل وجاهز بالفعل."}
+        if self._downloading_piper:
+            return {"ok": False, "message": "جاري تنزيل الصوت المحلي حالياً..."}
+        self._downloading_piper = True
+        try:
+            self.hub.log("system", "audio", f"جاري تنزيل صوت Piper البشري المفتوح المصدر ({voice_id})...")
+            async with httpx.AsyncClient(timeout=180.0, follow_redirects=True) as client:
+                r_json = await client.get(meta["json_url"])
+                r_json.raise_for_status()
+                json_p.write_bytes(r_json.content)
+                async with client.stream("GET", meta["onnx_url"]) as r_onnx:
+                    r_onnx.raise_for_status()
+                    with onnx_p.open("wb") as fh:
+                        async for ch in r_onnx.aiter_bytes(chunk_size=65536):
+                            fh.write(ch)
+            self._load_piper_voice(voice_id)
+            return {"ok": True, "message": f"تم تنزيل وتفعيل الصوت البشري المحلي ({voice_id}) بنجاح!"}
+        except Exception as exc:
+            onnx_p.unlink(missing_ok=True)
+            json_p.unlink(missing_ok=True)
+            return {"ok": False, "message": f"تعذر تنزيل صوت Piper: {exc}"}
+        finally:
+            self._downloading_piper = False
+
+    def _synthesize_piper_pcm_sync(self, text: str, voice_id: str) -> tuple[np.ndarray, int]:
+        voice = self._load_piper_voice(voice_id)
+        if voice is None:
+            raise FileNotFoundError(f"Piper voice {voice_id} not downloaded")
+        chunks: list[np.ndarray] = []
+        sr = 22050
+        for ac in voice.synthesize(text):
+            sr = int(getattr(ac, "sample_rate", sr))
+            arr = getattr(ac, "audio_float_array", None)
+            if arr is None:
+                raw_b = getattr(ac, "audio_int16_bytes", b"")
+                arr = np.frombuffer(raw_b, dtype=np.int16).astype(np.float32) / 32768.0
+            chunks.append(np.asarray(arr, dtype=np.float32).reshape(-1, 1))
+        if not chunks:
+            return np.empty((0, 1), dtype=np.float32), sr
+        joined = np.concatenate(chunks)
+        return normalize_tts_loudness(trim_silence_and_fade(joined, sr)), sr
+
+    def pick_wake_cue(
+        self,
+        variants: list[str] | None = None,
+        fallback: str = "معاك يا حبي",
+        *,
+        lang: str = "ar",
+    ) -> str:
+        """Selects a rotating greeting strictly matching wake language (Egyptian Arabic by default)."""
+        raw_all = [v.strip() for v in (variants or list(DEFAULT_WAKE_CUES)) if str(v).strip()]
+        if lang == "ar":
+            raw = [v for v in raw_all if detect_speech_language(v) == "ar"] or list(DEFAULT_WAKE_CUES)
+            safe_fallback = fallback if detect_speech_language(fallback) == "ar" else "معاك يا حبي"
+        else:
+            non_ar = [v for v in raw_all if detect_speech_language(v) == lang]
+            if not non_ar and lang != "en":
+                non_ar = [v for v in raw_all if detect_speech_language(v) != "ar"]
+            raw = non_ar or list(ENGLISH_WAKE_CUES)
+            safe_fallback = fallback if detect_speech_language(fallback) != "ar" else ENGLISH_WAKE_CUES[0]
+        pool = [v for v in raw if v != self._last_picked_cue] or raw
+        chosen = random.choice(pool)
+        self._last_picked_cue = chosen
+        return chosen or safe_fallback
+
+    def _cue_cache_key(self, phrase: str, settings: SoonySettings) -> str:
+        g_v, e_v, p_v = _resolve_tts_voice(settings, text=phrase)
+        v_style = getattr(settings, "voice_style", "soft-lively")
+        raw = f"v4|{phrase}|{settings.tts_engine}|{getattr(settings, 'voice_gender', 'female')}|{v_style}|{g_v}|{e_v}|{p_v}"
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+
+    async def warm_wake_cue(self, settings: SoonySettings) -> None:
+        """Caches all rotating wake greeting cues to disk for <20ms playback (purging stale/corrupted files)."""
+        raw_ar = [c.strip() for c in (settings.wake_cue_variants or []) if c.strip() and detect_speech_language(c) == "ar"]
+        if settings.wake_cue_text.strip() and detect_speech_language(settings.wake_cue_text) == "ar":
+            raw_ar.append(settings.wake_cue_text.strip())
+        ar_cues = list(dict.fromkeys(raw_ar)) or list(DEFAULT_WAKE_CUES)
+        cues = ar_cues[:6] + [ENGLISH_WAKE_CUES[0]]
+
+        valid_keys = {self._cue_cache_key(p, settings) for p in cues}
+        for stale in list(self.cache_dir.glob("cue_*.*")):
+            stem_key = stale.stem.replace("cue_", "", 1)
+            if stem_key not in valid_keys:
+                try:
+                    stale.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+        for phrase in cues:
+            is_ar = detect_speech_language(phrase) == "ar"
+            _g_v, e_voice, p_voice = _resolve_tts_voice(settings, text=phrase)
+            key = self._cue_cache_key(phrase, settings)
+            wav_path = self.cache_dir / f"cue_{key}.wav"
+            mp3_path = self.cache_dir / f"cue_{key}.mp3"
+
+            def _accept_cue_pcm(pcm_arr: np.ndarray, sr_val: int) -> bool:
+                dur_s = (len(pcm_arr) / float(max(1, sr_val))) if pcm_arr.size else 0.0
+                return 0.15 <= dur_s <= 4.5
+
+            if wav_path.exists():
+                try:
+                    pcm, sr = self.decode_audio_bytes(wav_path.read_bytes(), "audio/wav")
+                    if _accept_cue_pcm(pcm, sr):
+                        clean = normalize_tts_loudness(trim_silence_and_fade(pcm, sr))
+                        self._cue_cache[phrase] = (clean, sr)
+                        if is_ar and self._cue_pcm is None:
+                            self._cue_pcm, self._cue_sr = clean, sr
+                        continue
+                    wav_path.unlink(missing_ok=True)
+                except Exception:
+                    wav_path.unlink(missing_ok=True)
+
+            if settings.tts_engine in {"auto", "gemini"} and settings.gemini_api_key.strip():
+                now = time.monotonic()
+                if any(self._model_cooldowns.get(m, 0.0) <= now for m in GEMINI_TTS_MODELS):
+                    try:
+                        audio_bytes, mime = await self._synthesize_gemini_audio(
+                            _format_egyptian_tts_text(phrase, for_engine="gemini") if is_ar else phrase,
+                            settings,
+                        )
+                        if audio_bytes:
+                            pcm, sr = self.decode_audio_bytes(audio_bytes, mime)
+                            if _accept_cue_pcm(pcm, sr):
+                                pcm = polish_vocal_pcm(pcm, sr)
+                                self._write_wav(wav_path, pcm, sr)
+                                mp3_path.unlink(missing_ok=True)
+                                self._cue_cache[phrase] = (pcm, sr)
+                                if is_ar and self._cue_pcm is None:
+                                    self._cue_pcm, self._cue_sr = pcm, sr
+                                continue
+                    except Exception:
+                        pass
+
+            # Clean Cairo Egyptian (or native English) fallback before Piper (never use conversational Live models for wake cues)
+            if settings.tts_engine != "piper":
+                if not mp3_path.exists():
+                    try:
+                        mp3_bytes = await self._synthesize_edge_mp3(
+                            _format_egyptian_tts_text(phrase, for_engine="edge") if is_ar else phrase,
+                            voice=e_voice,
+                            rate=settings.tts_rate,
+                            pitch=settings.tts_pitch,
+                        )
+                        if mp3_bytes:
+                            mp3_path.write_bytes(mp3_bytes)
+                    except Exception:
+                        pass
+                if mp3_path.exists():
+                    try:
+                        pcm, sr = self.decode_audio_bytes(mp3_path.read_bytes(), "audio/mpeg")
+                        if _accept_cue_pcm(pcm, sr):
+                            pcm = normalize_tts_loudness(trim_silence_and_fade(pcm, sr))
+                            self._cue_cache[phrase] = (pcm, sr)
+                            if is_ar and self._cue_pcm is None:
+                                self._cue_pcm, self._cue_sr = pcm, sr
+                            continue
+                        mp3_path.unlink(missing_ok=True)
+                    except Exception:
+                        mp3_path.unlink(missing_ok=True)
+
+            if is_ar and self.is_piper_voice_ready(p_voice):
+                try:
+                    pcm, sr = await asyncio.to_thread(
+                        self._synthesize_piper_pcm_sync,
+                        _format_egyptian_tts_text(phrase, for_engine="piper"),
+                        p_voice,
+                    )
+                    if pcm.size > 0 and _accept_cue_pcm(pcm, sr):
+                        self._write_wav(wav_path, pcm, sr)
+                        self._cue_cache[phrase] = (pcm, sr)
+                        if self._cue_pcm is None:
+                            self._cue_pcm, self._cue_sr = pcm, sr
+                        continue
+                except Exception:
+                    pass
+
+    def play_wake_cue_sync(
+        self, tts_volume: int | None = None, cue_text: str | None = None, *, lang: str = "ar"
+    ) -> None:
+        """Plays the selected cached greeting cue strictly matching wake language (with soft chime fallback)."""
+        with self._state_lock:
+            self._stop_flag.clear()
+            self._speak_gen += 1
+            gen_token = self._speak_gen
+        if tts_volume is not None:
+            self._volume = max(0.1, min(1.5, float(tts_volume) / 100.0))
+        hit = self._cue_cache.get(cue_text or "") if cue_text else None
+        if hit is not None and (lang != "ar" or detect_speech_language(cue_text or "") == "ar"):
+            self._play_pcm(hit[0], hit[1], allow_barge_in=False, gen_token=gen_token)
+            return
+        if lang == "ar":
+            if self._cue_pcm is not None:
+                self._play_pcm(self._cue_pcm, self._cue_sr, allow_barge_in=False, gen_token=gen_token)
+                return
+            for k, (c_pcm, c_sr) in self._cue_cache.items():
+                if detect_speech_language(k) == "ar":
+                    self._play_pcm(c_pcm, c_sr, allow_barge_in=False, gen_token=gen_token)
+                    return
+        else:
+            for k, (c_pcm, c_sr) in self._cue_cache.items():
+                if detect_speech_language(k) != "ar":
+                    self._play_pcm(c_pcm, c_sr, allow_barge_in=False, gen_token=gen_token)
+                    return
+        sr = 24000
+        t1 = np.linspace(0, 0.08, int(sr * 0.08), endpoint=False)
+        t2 = np.linspace(0, 0.12, int(sr * 0.12), endpoint=False)
+        tone1 = 0.18 * np.sin(2 * np.pi * 587.33 * t1) * np.hanning(len(t1))
+        tone2 = 0.20 * np.sin(2 * np.pi * 880.00 * t2) * np.hanning(len(t2))
+        chime = np.concatenate([tone1, tone2]).astype(np.float32).reshape(-1, 1)
+        self._play_pcm(chime, sr, allow_barge_in=False, gen_token=gen_token)
+
+    async def _play_sfx_cue(self, kind: str, gen_token: int | None = None) -> None:
+        if gen_token is None:
+            gen_token = self._current_gen()
+        if self._is_aborted(gen_token) or not kind:
+            return
+        sfx_pcm = synthesize_sfx_pcm(kind, sample_rate=24000)
+        await asyncio.to_thread(self._play_pcm, sfx_pcm, 24000, False, None, gen_token)
+
+    async def _speak_single_segment(
+        self,
+        spoken_text: str,
+        settings: SoonySettings,
+        gen_token: int | None = None,
+    ) -> bool:
+        if gen_token is None:
+            gen_token = self._current_gen()
+        if self._is_aborted(gen_token):
+            return False
+        spoken_text = _strip_ai_instructions_for_speech(spoken_text)
+        if not spoken_text:
+            return True
+        engine = getattr(settings, "tts_engine", "auto")
+        _g_v, _e_v, piper_id = _resolve_tts_voice(settings, text=spoken_text)
+        seg_lang = detect_speech_language(spoken_text)
+
+        # 1. Explicit Local Open-Source Piper voice
+        if engine == "piper":
+            if self.is_piper_voice_ready(piper_id):
+                try:
+                    pcm, sr = await asyncio.to_thread(
+                        self._synthesize_piper_pcm_sync,
+                        _format_egyptian_tts_text(spoken_text, for_engine="piper"),
+                        piper_id,
+                    )
+                    if self._is_aborted(gen_token):
+                        return False
+                    if pcm.size > 0:
+                        return await asyncio.to_thread(self._play_pcm, pcm, sr, True, None, gen_token)
+                except Exception as exc:
+                    if self._is_aborted(gen_token):
+                        return False
+                    self.hub.log("warn", "audio", f"تعذر النطق بصوت Piper المحلي: {exc}")
+
+        # 2. Dedicated verbatim Gemini TTS models FIRST (never conversational Live models that may speak instructions)
+        if engine in {"auto", "gemini"} and settings.gemini_api_key.strip():
+            now = time.monotonic()
+            has_ready_gemini = any(self._model_cooldowns.get(m, 0.0) <= now for m in GEMINI_TTS_MODELS)
+            if has_ready_gemini and not self._is_aborted(gen_token):
+                gemini_text = (
+                    _format_egyptian_tts_text(spoken_text, for_engine="gemini")
+                    if seg_lang == "ar"
+                    else spoken_text
+                )
+                try:
+                    ok = await self._speak_streamed_gemini(
+                        gemini_text,
+                        settings,
+                        gen_token=gen_token,
+                    )
+                    if ok or self._is_aborted(gen_token):
+                        return ok
+                except Exception as exc:
+                    if self._is_aborted(gen_token):
+                        return False
+                    self.hub.log("warn", "audio", f"تحويل سريع لصوت Salma المصري: {exc}")
+
+        if self._is_aborted(gen_token):
+            return False
+
+        # 3. Pipelined Cairo Egyptian / Native World Language Microsoft Edge TTS
+        sentences = split_tts_sentences(_format_egyptian_tts_text(spoken_text, for_engine="edge"))
+        next_task: asyncio.Task[tuple[np.ndarray, int]] | None = None
+        try:
+            next_task = asyncio.create_task(
+                self._synthesize_edge_pcm(sentences[0], settings, gen_token=gen_token)
+            )
+            for idx in range(len(sentences)):
+                if self._is_aborted(gen_token) or next_task is None:
+                    if next_task and not next_task.done():
+                        next_task.cancel()
+                    return False
+                pcm, sr = await next_task
+                if idx + 1 < len(sentences) and not self._is_aborted(gen_token):
+                    next_task = asyncio.create_task(
+                        self._synthesize_edge_pcm(sentences[idx + 1], settings, gen_token=gen_token)
+                    )
+                else:
+                    next_task = None
+                if self._is_aborted(gen_token):
+                    if next_task and not next_task.done():
+                        next_task.cancel()
+                    return False
+                completed = await asyncio.to_thread(self._play_pcm, pcm, sr, True, None, gen_token)
+                if not completed or self._is_aborted(gen_token):
+                    if next_task and not next_task.done():
+                        next_task.cancel()
+                    return False
+            return True
+        except Exception as exc:
+            if next_task and not next_task.done():
+                next_task.cancel()
+            if self._is_aborted(gen_token):
+                return False
+            self.hub.log("warn", "audio", f"تعذر النطق الأونلاين (جارٍ استخدام البديل المحلي): {exc}")
+
+        if self._is_aborted(gen_token):
+            return False
+
+        # 4. Offline Local Open-Source Piper -> Windows SAPI last resort
+        if self.is_piper_voice_ready(piper_id):
+            try:
+                pcm, sr = await asyncio.to_thread(
+                    self._synthesize_piper_pcm_sync,
+                    _format_egyptian_tts_text(spoken_text, for_engine="piper"),
+                    piper_id,
+                )
+                if self._is_aborted(gen_token):
+                    return False
+                if pcm.size > 0:
+                    return await asyncio.to_thread(self._play_pcm, pcm, sr, True, None, gen_token)
+            except Exception:
+                if self._is_aborted(gen_token):
+                    return False
+        if self._is_aborted(gen_token):
+            return False
+        return await asyncio.to_thread(self._speak_windows_fallback, spoken_text, gen_token)
+
+    async def speak(self, text: str, settings: SoonySettings) -> bool:
+        """Streams expressive Gemini / Edge / Piper in any world language (or bilingual EN->AR seamlessly) with studio SFX cues."""
+        # Strip leaked AI instructions/tags before markdown & segment cleanup
+        raw_no_sfx, explicit_sfx = extract_sfx_tags(text or "")
+        if not explicit_sfx and any(k in (text or "").lower() for k in ("ههه", "نكتة", "تادا", "haha")):
+            explicit_sfx = ["laugh"] if ("ههه" in (text or "") or "haha" in (text or "").lower()) else ["tada"]
+
+        pre = _strip_ai_instructions_for_speech(raw_no_sfx)
+        if not pre:
+            return True
+        pre = re.sub(r"```[\s\S]*?```", " كود برمجي ", pre)
+        pre = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", pre)
+        pre = re.sub(r"https?://\S+", "", pre)
+        pre = re.sub(r"[*_`#>-]+", " ", pre)
+        pre = re.sub(r"\bصوني\b", "سوني", pre)
+        pre = re.sub(r"[\U00010000-\U0010ffff\u2600-\u27bf]+", " ", pre)
+        lines_clean = [re.sub(r"[ \t]+", " ", ln).strip() for ln in pre.splitlines()]
+        structured_text = "\n".join(ln for ln in lines_clean if ln).strip()
+        if not structured_text or not re.search(r"[\w\u0600-\u06FF]", structured_text):
+            return True
+
+        with self._state_lock:
+            prev_queues = list(self._active_queues)
+            prev_task = self._active_task
+            prev_loop = self._active_loop
+            self._speak_gen += 1
+            gen_token = self._speak_gen
+            self._stop_flag.clear()
+        for q in prev_queues:
+            self._push_sentinel_nonblocking(q)
+        if prev_task is not None and not prev_task.done():
+            try:
+                if prev_loop is not None and not prev_loop.is_closed():
+                    prev_loop.call_soon_threadsafe(prev_task.cancel)
+                else:
+                    prev_task.cancel()
+            except Exception:
+                pass
+        if prev_queues or prev_task is not None or self._speaking.is_set():
+            try:
+                sd.stop()
+            except Exception:
+                pass
+
+        self._volume = max(0.1, min(1.5, float(getattr(settings, "tts_volume", 100)) / 100.0))
+        loop = asyncio.get_running_loop()
+        inner_task = asyncio.create_task(
+            self._speak_segments(structured_text, explicit_sfx, settings, gen_token)
+        )
+        with self._state_lock:
+            if gen_token != self._speak_gen or self._stop_flag.is_set():
+                inner_task.cancel()
+                return False
+            self._active_task = inner_task
+            self._active_loop = loop
+        try:
+            return await inner_task
+        except asyncio.CancelledError:
+            if self._is_aborted(gen_token):
+                return False
+            raise
+        finally:
+            with self._state_lock:
+                if self._active_task is inner_task:
+                    self._active_task = None
+                    self._active_loop = None
+
+    async def _speak_segments(
+        self,
+        structured_text: str,
+        explicit_sfx: list[str],
+        settings: SoonySettings,
+        gen_token: int,
+    ) -> bool:
+        if self._is_aborted(gen_token):
+            return False
+        if explicit_sfx:
+            try:
+                await self._play_sfx_cue(explicit_sfx[0], gen_token=gen_token)
+            except Exception:
+                pass
+        if self._is_aborted(gen_token):
+            return False
+
+        segments = split_bilingual_segments(structured_text)
+        if len(segments) <= 1:
+            return await self._speak_single_segment(
+                clean_text_for_tts(structured_text), settings, gen_token=gen_token
+            )
+
+        for idx, (_seg_lang, seg_body) in enumerate(segments):
+            if self._is_aborted(gen_token):
+                return False
+            ok = await self._speak_single_segment(seg_body, settings, gen_token=gen_token)
+            if not ok or self._is_aborted(gen_token):
+                return False
+            if idx + 1 < len(segments):
+                await asyncio.sleep(0.18)
+                if self._is_aborted(gen_token):
+                    return False
+        return True
+
+    def _live_connect_config(
+        self, text: str, settings: SoonySettings, model_name: str
+    ) -> types.LiveConnectConfig:
+        voice_name, _, _ = _resolve_tts_voice(settings)
+        cfg_kwargs: dict[str, Any] = {
+            "response_modalities": [types.Modality.AUDIO],
+            "temperature": 0.85,
+            "speech_config": types.SpeechConfig(
+                voice_config=types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
+                )
+            ),
+            "system_instruction": _build_live_tts_instruction(text, settings),
+        }
+        # Only 3.1-flash-live-preview keeps pure Cairo verbatim with thinking_budget=0 (<1s TTFA);
+        # 2.5 native-audio drifts to MSA if tb=0 and 3.8-live rejects thinking_budget.
+        if "3.1-flash-live" in model_name:
+            cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+        return types.LiveConnectConfig(**cfg_kwargs)
+
+    def _start_pcm_stream_player(
+        self,
+        sr_box: list[int],
+        audio_q: queue.Queue[np.ndarray | None],
+        play_err: list[Exception],
+        gen_token: int | None = None,
+    ) -> asyncio.Future[None]:
+        if gen_token is None:
+            gen_token = self._current_gen()
+
+        def _player_worker() -> None:
+            if self._is_aborted(gen_token):
+                return
+            with self._play_lock:
+                if not self._begin_speaking(gen_token):
+                    return
+                try:
+                    with sd.OutputStream(samplerate=sr_box[0], channels=1, dtype="float32") as out:
+                        while True:
+                            if self._is_aborted(gen_token):
+                                break
+                            item = audio_q.get()
+                            if item is None or self._is_aborted(gen_token):
+                                break
+                            step = max(320, int(sr_box[0] * 0.015))
+                            for pos in range(0, len(item), step):
+                                if self._is_aborted(gen_token):
+                                    break
+                                sl = item[pos : pos + step]
+                                self._emit_lip_throttled(sl)
+                                self._record_speaker_ref(sl, sr_box[0])
+                                out.write(sl)
+                except Exception as exc:
+                    if not self._is_aborted(gen_token):
+                        play_err.append(exc)
+                finally:
+                    self._end_speaking(gen_token)
+
+        return asyncio.get_running_loop().run_in_executor(None, _player_worker)
+
+    def _enqueue_raw_pcm_bytes(
+        self,
+        raw_bytes: bytes,
+        *,
+        first_chunk: bool,
+        mime_type: str,
+        pending_byte: bytes,
+        sr_box: list[int],
+        prebuf: list[np.ndarray],
+        audio_q: queue.Queue[np.ndarray | None],
+        stream_started: bool,
+        player_fut: asyncio.Future[None] | None,
+        play_err: list[Exception],
+        gen_token: int | None = None,
+    ) -> tuple[bool, bytes, bool, asyncio.Future[None] | None]:
+        if self._is_aborted(gen_token):
+            prebuf.clear()
+            return False, b"", stream_started, player_fut
+        if first_chunk and mime_type:
+            m_sr = re.search(r"rate=(\d+)", mime_type.lower())
+            if m_sr:
+                sr_box[0] = int(m_sr.group(1))
+        combined = pending_byte + bytes(raw_bytes)
+        if first_chunk and combined[:4] == b"RIFF" and len(combined) > 44:
+            combined = combined[44:]
+        if len(combined) % 2 == 1:
+            next_pending = combined[-1:]
+            combined = combined[:-1]
+        else:
+            next_pending = b""
+        if not combined:
+            return False, next_pending, stream_started, player_fut
+        pcm_chunk = raw_pcm_chunk_to_float32(combined, strip_wav_header=False)
+        if pcm_chunk.size > 0 and not self._is_aborted(gen_token):
+            gain = min(2.2, self._volume * 1.15)
+            pcm_chunk = np.clip(pcm_chunk * gain, -1.0, 1.0)
+            if not stream_started:
+                prebuf.append(pcm_chunk)
+                if sum(len(x) for x in prebuf) >= int(sr_box[0] * 0.06):
+                    if self._is_aborted(gen_token):
+                        prebuf.clear()
+                        return False, next_pending, False, None
+                    stream_started = True
+                    player_fut = self._start_pcm_stream_player(sr_box, audio_q, play_err, gen_token=gen_token)
+                    for pb in prebuf:
+                        if self._is_aborted(gen_token):
+                            break
+                        try:
+                            audio_q.put(pb, timeout=0.2)
+                        except queue.Full:
+                            pass
+                    prebuf.clear()
+            else:
+                try:
+                    audio_q.put(pcm_chunk, timeout=0.2)
+                except queue.Full:
+                    pass
+        return False, next_pending, stream_started, player_fut
+
+    async def _finish_stream_player(
+        self,
+        audio_q: queue.Queue[np.ndarray | None],
+        prebuf: list[np.ndarray],
+        sr_box: list[int],
+        stream_started: bool,
+        player_fut: asyncio.Future[None] | None,
+        play_err: list[Exception],
+        gen_token: int,
+    ) -> bool:
+        if self._is_aborted(gen_token):
+            prebuf.clear()
+            if stream_started:
+                self._push_sentinel_nonblocking(audio_q)
+            return False
+        if not stream_started and prebuf:
+            stream_started = True
+            player_fut = self._start_pcm_stream_player(sr_box, audio_q, play_err, gen_token=gen_token)
+            for pb in prebuf:
+                if self._is_aborted(gen_token):
+                    self._push_sentinel_nonblocking(audio_q)
+                    prebuf.clear()
+                    return False
+                try:
+                    audio_q.put(pb, timeout=0.2)
+                except queue.Full:
+                    pass
+            prebuf.clear()
+        if not stream_started:
+            return False
+        while not self._is_aborted(gen_token):
+            try:
+                audio_q.put_nowait(None)
+                break
+            except queue.Full:
+                await asyncio.sleep(0.02)
+        if self._is_aborted(gen_token):
+            self._push_sentinel_nonblocking(audio_q)
+            return False
+        if player_fut is not None:
+            await player_fut
+        if self._is_aborted(gen_token):
+            return False
+        if play_err:
+            raise play_err[0]
+        return True
+
+    async def _speak_streamed_live_gemini(
+        self, text: str, settings: SoonySettings, gen_token: int | None = None
+    ) -> bool:
+        """Streams expressive Gemini Live Native Audio WebSocket PCM chunks (<1s TTFA) with dynamic tone."""
+        if gen_token is None:
+            gen_token = self._current_gen()
+        client = self._get_gemini_client(settings.gemini_api_key)
+        now = time.monotonic()
+        last_err: Exception | None = None
+
+        for model_name in GEMINI_LIVE_TTS_MODELS:
+            if self._is_aborted(gen_token):
+                return False
+            if self._model_cooldowns.get(model_name, 0.0) > now:
+                continue
+
+            audio_q: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=256)
+            self._register_queue(audio_q)
+            play_err: list[Exception] = []
+            sr_box = [24000]
+            stream_started = False
+            prebuf: list[np.ndarray] = []
+            pending_byte = b""
+            player_fut: asyncio.Future[None] | None = None
+
+            try:
+                cfg = self._live_connect_config(text, settings, model_name)
+                async with asyncio.timeout(38.0):
+                    async with client.aio.live.connect(model=model_name, config=cfg) as session:
+                        if self._is_aborted(gen_token):
+                            return False
+                        await session.send_client_content(
+                            turns=types.Content(
+                                role="user",
+                                parts=[types.Part(text=f'"""{text}"""')],
+                            ),
+                            turn_complete=True,
+                        )
+                        first_chunk = True
+                        recv_iter = session.receive().__aiter__()
+                        while not self._is_aborted(gen_token):
+                            try:
+                                resp = await asyncio.wait_for(recv_iter.__anext__(), timeout=9.0)
+                            except StopAsyncIteration:
+                                break
+                            if self._is_aborted(gen_token):
+                                break
+                            sc = getattr(resp, "server_content", None)
+                            if not sc:
+                                continue
+                            mt = getattr(sc, "model_turn", None)
+                            if mt and mt.parts:
+                                for part in mt.parts:
+                                    if self._is_aborted(gen_token):
+                                        break
+                                    inline = getattr(part, "inline_data", None)
+                                    if inline and inline.data:
+                                        first_chunk, pending_byte, stream_started, player_fut = self._enqueue_raw_pcm_bytes(
+                                            inline.data,
+                                            first_chunk=first_chunk,
+                                            mime_type=str(getattr(inline, "mime_type", "") or ""),
+                                            pending_byte=pending_byte,
+                                            sr_box=sr_box,
+                                            prebuf=prebuf,
+                                            audio_q=audio_q,
+                                            stream_started=stream_started,
+                                            player_fut=player_fut,
+                                            play_err=play_err,
+                                            gen_token=gen_token,
+                                        )
+                            if getattr(sc, "turn_complete", False):
+                                break
+
+                finished = await self._finish_stream_player(
+                    audio_q, prebuf, sr_box, stream_started, player_fut, play_err, gen_token
+                )
+                if finished:
+                    return True
+                if self._is_aborted(gen_token):
+                    return False
+                last_err = RuntimeError(f"{model_name} returned empty live audio")
+            except asyncio.CancelledError:
+                if stream_started:
+                    self._push_sentinel_nonblocking(audio_q)
+                if self._is_aborted(gen_token):
+                    return False
+                raise
+            except Exception as exc:
+                if self._is_aborted(gen_token):
+                    if stream_started:
+                        self._push_sentinel_nonblocking(audio_q)
+                    return False
+                if stream_started:
+                    self._push_sentinel_nonblocking(audio_q)
+                    if player_fut is not None:
+                        try:
+                            await player_fut
+                        except Exception:
+                            pass
+                err_str = str(exc)
+                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "1008" in err_str or "404" in err_str:
+                    self._model_cooldowns[model_name] = time.monotonic() + (900.0 if "PerDay" in err_str else 60.0)
+                last_err = exc
+                continue
+            finally:
+                self._unregister_queue(audio_q)
+                if self._is_aborted(gen_token) and stream_started:
+                    self._push_sentinel_nonblocking(audio_q)
+
+        if self._is_aborted(gen_token):
+            return False
+        if last_err:
+            raise last_err
+        raise RuntimeError("No active Gemini Live audio model succeeded")
+
+    async def _synthesize_live_gemini_audio(self, text: str, settings: SoonySettings) -> tuple[bytes, str]:
+        """Collects complete 24kHz PCM bytes from Gemini Live Native Audio for warm wake cues."""
+        client = self._get_gemini_client(settings.gemini_api_key)
+        now = time.monotonic()
+        last_err: Exception | None = None
+
+        for model_name in GEMINI_LIVE_TTS_MODELS:
+            if self._stop_flag.is_set():
+                return b"", ""
+            if self._model_cooldowns.get(model_name, 0.0) > now:
+                continue
+            try:
+                cfg = self._live_connect_config(text, settings, model_name)
+                chunks: list[bytes] = []
+                async with asyncio.timeout(14.0):
+                    async with client.aio.live.connect(model=model_name, config=cfg) as session:
+                        await session.send_client_content(
+                            turns=types.Content(
+                                role="user",
+                                parts=[types.Part(text=f'"""{text}"""')],
+                            ),
+                            turn_complete=True,
+                        )
+                        recv_iter = session.receive().__aiter__()
+                        while not self._stop_flag.is_set():
+                            try:
+                                resp = await asyncio.wait_for(recv_iter.__anext__(), timeout=8.0)
+                            except StopAsyncIteration:
+                                break
+                            sc = getattr(resp, "server_content", None)
+                            if not sc:
+                                continue
+                            mt = getattr(sc, "model_turn", None)
+                            if mt and mt.parts:
+                                for part in mt.parts:
+                                    inline = getattr(part, "inline_data", None)
+                                    if inline and inline.data:
+                                        chunks.append(bytes(inline.data))
+                            if getattr(sc, "turn_complete", False):
+                                break
+                pcm_bytes = b"".join(chunks)
+                if pcm_bytes:
+                    return pcm_bytes, "audio/l16;rate=24000"
+            except Exception as exc:
+                err_str = str(exc)
+                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "404" in err_str:
+                    self._model_cooldowns[model_name] = time.monotonic() + (900.0 if "PerDay" in err_str else 60.0)
+                last_err = exc
+                continue
+        if last_err:
+            raise last_err
+        return b"", ""
+
+    async def _speak_streamed_gemini(
+        self, text: str, settings: SoonySettings, gen_token: int | None = None
+    ) -> bool:
+        """Streams raw L16 chunks live into sounddevice + 3D lip telemetry with byte-aligned PCM safety."""
+        if gen_token is None:
+            gen_token = self._current_gen()
+        client = self._get_gemini_client(settings.gemini_api_key)
+        voice_name, _, _ = _resolve_tts_voice(settings)
+        now = time.monotonic()
+        last_err: Exception | None = None
+
+        for model_name in GEMINI_TTS_MODELS:
+            if self._is_aborted(gen_token):
+                return False
+            if self._model_cooldowns.get(model_name, 0.0) > now:
+                continue
+
+            prompt_text = (
+                _build_gemini_tts_prompt(text, settings)
+                if "tts" in model_name.lower()
+                else text
+            )
+
+            audio_q: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=256)
+            self._register_queue(audio_q)
+            play_err: list[Exception] = []
+            sr_box = [24000]
+            stream_started = False
+            prebuf: list[np.ndarray] = []
+            pending_byte = b""
+            player_fut: asyncio.Future[None] | None = None
+            try:
+                stream = await asyncio.wait_for(
+                    client.aio.models.generate_content_stream(
+                        model=model_name,
+                        contents=prompt_text,
+                        config=types.GenerateContentConfig(
+                            response_modalities=["AUDIO"],
+                            speech_config=types.SpeechConfig(
+                                voice_config=types.VoiceConfig(
+                                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
+                                )
+                            ),
+                        ),
+                    ),
+                    timeout=20.0,
+                )
+                first_chunk = True
+                async for ch in stream:
+                    if self._is_aborted(gen_token):
+                        break
+                    candidates = getattr(ch, "candidates", None) or []
+                    if not candidates:
+                        continue
+                    parts = getattr(candidates[0].content, "parts", None) or []
+                    for part in parts:
+                        if self._is_aborted(gen_token):
+                            break
+                        inline = getattr(part, "inline_data", None)
+                        if inline and inline.data:
+                            first_chunk, pending_byte, stream_started, player_fut = self._enqueue_raw_pcm_bytes(
+                                inline.data,
+                                first_chunk=first_chunk,
+                                mime_type=str(getattr(inline, "mime_type", "") or ""),
+                                pending_byte=pending_byte,
+                                sr_box=sr_box,
+                                prebuf=prebuf,
+                                audio_q=audio_q,
+                                stream_started=stream_started,
+                                player_fut=player_fut,
+                                play_err=play_err,
+                                gen_token=gen_token,
+                            )
+                finished = await self._finish_stream_player(
+                    audio_q, prebuf, sr_box, stream_started, player_fut, play_err, gen_token
+                )
+                if finished:
+                    return True
+                if self._is_aborted(gen_token):
+                    return False
+                last_err = RuntimeError(f"{model_name} returned empty audio")
+            except asyncio.CancelledError:
+                if stream_started:
+                    self._push_sentinel_nonblocking(audio_q)
+                if self._is_aborted(gen_token):
+                    return False
+                raise
+            except Exception as exc:
+                if self._is_aborted(gen_token):
+                    if stream_started:
+                        self._push_sentinel_nonblocking(audio_q)
+                    return False
+                if stream_started:
+                    self._push_sentinel_nonblocking(audio_q)
+                    if player_fut is not None:
+                        try:
+                            await player_fut
+                        except Exception:
+                            pass
+                err_str = str(exc)
+                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "NOT_FOUND" in err_str or "404" in err_str:
+                    cooldown = 3600.0 if ("PerDay" in err_str or "404" in err_str) else 60.0
+                    self._model_cooldowns[model_name] = time.monotonic() + cooldown
+                last_err = exc
+                continue
+            finally:
+                self._unregister_queue(audio_q)
+                if self._is_aborted(gen_token) and stream_started:
+                    self._push_sentinel_nonblocking(audio_q)
+        if self._is_aborted(gen_token):
+            return False
+        if last_err:
+            raise last_err
+        raise RuntimeError("No active Gemini TTS model succeeded")
+
+    async def _synthesize_edge_pcm(
+        self, chunk_text: str, settings: SoonySettings, gen_token: int | None = None
+    ) -> tuple[np.ndarray, int]:
+        _, e_voice, _ = _resolve_tts_voice(settings, text=chunk_text)
+        gender = getattr(settings, "voice_gender", "female")
+        style = getattr(settings, "voice_style", "soft-lively")
+        mood = _detect_speech_mood(chunk_text)
+        if gender == "male":
+            rate = settings.tts_rate or "+0%"
+            pitch = settings.tts_pitch or "+0Hz"
+        else:
+            if "empathetic" in mood or style == "calm-soft":
+                rate, pitch = "-2%", "+1Hz"
+            elif "enthusiastic" in mood or style == "enthusiastic":
+                rate, pitch = "+4%", "+4Hz"
+            elif "curious" in mood:
+                rate, pitch = "+2%", "+3Hz"
+            else:
+                rate = "+2%" if settings.tts_rate in {"+0%", "+2%", "+4%"} else settings.tts_rate
+                pitch = "+2Hz" if settings.tts_pitch in {"+0Hz", "+2Hz", "+5Hz"} else settings.tts_pitch
+        mp3_bytes = await self._synthesize_edge_mp3(
+            _format_egyptian_tts_text(chunk_text, for_engine="edge"),
+            voice=e_voice,
+            rate=rate,
+            pitch=pitch,
+            gen_token=gen_token,
+        )
+        if not mp3_bytes or self._is_aborted(gen_token):
+            return np.empty((0, 1), dtype=np.float32), 24000
+        pcm, sr = self.decode_audio_bytes(mp3_bytes, "audio/mpeg")
+        return polish_vocal_pcm(pcm, sr, warmth=0.16), sr
+
+    async def _synthesize_gemini_audio(self, text: str, settings: SoonySettings) -> tuple[bytes, str]:
+        client = self._get_gemini_client(settings.gemini_api_key)
+        voice_name, _, _ = _resolve_tts_voice(settings)
+        now = time.monotonic()
+        last_err: Exception | None = None
+
+        for model_name in GEMINI_TTS_MODELS:
+            if self._stop_flag.is_set():
+                return b"", ""
+            if self._model_cooldowns.get(model_name, 0.0) > now:
+                continue
+
+            prompt_text = (
+                _build_gemini_tts_prompt(text, settings)
+                if "tts" in model_name.lower()
+                else text
+            )
+            try:
+                resp = await asyncio.wait_for(
+                    client.aio.models.generate_content(
+                        model=model_name,
+                        contents=prompt_text,
+                        config=types.GenerateContentConfig(
+                            response_modalities=["AUDIO"],
+                            speech_config=types.SpeechConfig(
+                                voice_config=types.VoiceConfig(
+                                    prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                                        voice_name=voice_name
+                                    )
+                                )
+                            ),
+                        ),
+                    ),
+                    timeout=11.0,
+                )
+                candidates = getattr(resp, "candidates", None) or []
+                if not candidates:
+                    continue
+                parts = getattr(candidates[0].content, "parts", None) or []
+                for part in parts:
+                    inline = getattr(part, "inline_data", None)
+                    if inline and inline.data:
+                        return inline.data, (inline.mime_type or "audio/wav")
+            except Exception as exc:
+                err_str = str(exc)
+                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "404" in err_str:
+                    cooldown = 3600.0 if ("PerDay" in err_str or "404" in err_str) else 60.0
+                    self._model_cooldowns[model_name] = time.monotonic() + cooldown
+                last_err = exc
+                continue
+        if last_err:
+            raise last_err
+        raise RuntimeError("All Gemini TTS models on cooldown")
+
+    async def _synthesize_edge_mp3(
+        self, text: str, voice: str, rate: str, pitch: str, gen_token: int | None = None
+    ) -> bytes:
+        clean = re.sub(r"[!؟]+$", ".", text.strip()) or text.strip()
+        voices_to_try = list(dict.fromkeys([voice or "ar-EG-SalmaNeural", "ar-EG-SalmaNeural"]))
+        last_exc: Exception | None = None
+        for v in voices_to_try:
+            if self._is_aborted(gen_token):
+                return b""
+            try:
+                comm = edge_tts.Communicate(text=clean, voice=v, rate=rate, pitch=pitch)
+                chunks: list[bytes] = []
+                async for msg in comm.stream():
+                    if self._is_aborted(gen_token):
+                        return b""
+                    if msg["type"] == "audio":
+                        chunks.append(msg["data"])
+                data = b"".join(chunks)
+                if data:
+                    return data
+            except Exception as exc:
+                last_exc = exc
+                continue
+        if last_exc:
+            raise last_exc
+        return b""
+
+    @staticmethod
+    def decode_audio_bytes(audio_bytes: bytes, mime_type: str = "") -> tuple[np.ndarray, int]:
+        """Decodes RIFF WAV, raw L16 PCM, or MP3 audio bytes into float32 (N, ch) ndarray."""
+        if audio_bytes[:4] == b"RIFF":
+            with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+                sr = wf.getframerate()
+                ch = wf.getnchannels()
+                raw = wf.readframes(wf.getnframes())
+            samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+            return samples.reshape(-1, ch), sr
+
+        lower_mime = mime_type.lower()
+        if "l16" in lower_mime or "pcm" in lower_mime:
+            sr_match = re.search(r"rate=(\d+)", lower_mime)
+            sr = int(sr_match.group(1)) if sr_match else 24000
+            samples = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+            return samples.reshape(-1, 1), sr
+
+        decoded = miniaudio.decode(
+            audio_bytes,
+            output_format=miniaudio.SampleFormat.FLOAT32,
+        )
+        samples = np.frombuffer(decoded.samples, dtype=np.float32).copy()
+        return samples.reshape(-1, decoded.nchannels), decoded.sample_rate
+
+    @staticmethod
+    def _write_wav(path: Path, pcm: np.ndarray, sample_rate: int) -> None:
+        clipped = np.clip(pcm, -1.0, 1.0)
+        int16_pcm = (clipped * 32767.0).astype(np.int16)
+        channels = pcm.shape[1] if pcm.ndim > 1 else 1
+        with wave.open(str(path), "wb") as wf:
+            wf.setnchannels(channels)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.writeframes(int16_pcm.tobytes())
+
+    def _play_pcm(
+        self,
+        pcm: np.ndarray,
+        sample_rate: int,
+        allow_barge_in: bool,
+        volume: float | None = None,
+        gen_token: int | None = None,
+    ) -> bool:
+        """Streams PCM frames to Windows Default Speaker with <40ms stop latency and live 3D lip-sync."""
+        if gen_token is None:
+            gen_token = self._current_gen()
+        if self._is_aborted(gen_token):
+            return False
+        with self._play_lock:
+            if volume is not None:
+                self._volume = max(0.1, min(1.5, float(volume)))
+            if not self._begin_speaking(gen_token):
+                return False
+            chunk_size = max(320, int(sample_rate * 0.015))
+            completed = True
+            try:
+                with sd.OutputStream(
+                    samplerate=sample_rate,
+                    channels=pcm.shape[1],
+                    dtype="float32",
+                ) as stream:
+                    for idx in range(0, len(pcm), chunk_size):
+                        if self._is_aborted(gen_token):
+                            completed = False
+                            break
+                        block = np.clip(pcm[idx : idx + chunk_size] * self._volume, -1.0, 1.0)
+                        self._emit_lip_throttled(block)
+                        self._record_speaker_ref(block, sample_rate)
+                        stream.write(block)
+            except Exception as exc:
+                if not self._is_aborted(gen_token):
+                    self.hub.log("error", "audio", f"خطأ أثناء تشغيل الصوت: {exc}")
+                completed = False
+            finally:
+                self._end_speaking(gen_token)
+            return completed and not self._is_aborted(gen_token)
+
+    def _speak_windows_fallback(self, text: str, gen_token: int | None = None) -> bool:
+        if gen_token is None:
+            gen_token = self._current_gen()
+        if sys.platform != "win32" or not self._begin_speaking(gen_token):
+            return False
+        self.hub.broadcast("tts_lip", {"level": 0.45, "open": 0.45, "wide": 0.35, "round": 0.25})
+        try:
+            safe_text = text.replace("'", " ")
+            cmd = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                f"$s.Speak('{safe_text}')"
+            )
+            proc = subprocess.Popen(
+                ["powershell", "-NoProfile", "-Command", cmd],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            deadline = time.monotonic() + 30.0
+            while proc.poll() is None:
+                if self._is_aborted(gen_token) or time.monotonic() > deadline:
+                    proc.kill()
+                    return False
+                time.sleep(0.03)
+            return proc.returncode == 0 and not self._is_aborted(gen_token)
+        except Exception:
+            return False
+        finally:
+            self._end_speaking(gen_token)

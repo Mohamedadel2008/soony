@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+import json
+import os
+import string
+import threading
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+def default_allowed_directories() -> list[str]:
+    """Returns full access to local outputs, user home, and all mounted Windows drives."""
+    dirs: list[str] = [r"D:\Soony\data\outputs", str(Path.home())]
+    for letter in string.ascii_uppercase:
+        drive_root = Path(f"{letter}:\\")
+        try:
+            if drive_root.exists():
+                dirs.append(str(drive_root))
+        except Exception:
+            continue
+    return dirs
+
+
+def get_data_dir() -> Path:
+    custom = os.environ.get("SOONY_DATA_DIR")
+    base = Path(custom) if custom else Path(r"D:\Soony\data")
+    base.mkdir(parents=True, exist_ok=True)
+    (base / "cache").mkdir(parents=True, exist_ok=True)
+    (base / "logs").mkdir(parents=True, exist_ok=True)
+    return base
+
+
+DEFAULT_PRIVACY_BLACKLIST: list[str] = [
+    "1password",
+    "bitwarden",
+    "keepass",
+    "lastpass",
+    "dashlane",
+    "inprivate",
+    "incognito",
+    "تصفح خفي",
+    "password",
+    "كلمة المرور",
+    "bank",
+    "بنك",
+    "cib",
+    "nbe",
+    "qnb",
+    "paypal",
+    "binance",
+    "metamask",
+    "otp",
+]
+
+
+class HotkeySettings(BaseModel):
+    toggle_window: str = "CommandOrControl+Shift+H"
+    wake: str = "CommandOrControl+Shift+Space"
+    silent_ask: str = "Alt+Shift+S"
+    incognito: str = "CommandOrControl+Shift+P"
+    mute_mic: str = "CommandOrControl+Shift+M"
+    cancel: str = "Escape"
+    gaming_mode: str = "CommandOrControl+Shift+G"
+
+
+class SoonySettings(BaseModel):
+    user_name: str = "باشمهندس محمد"
+    city: str = "Cairo"
+    wake_word: str = "سوني"
+    wake_variants: list[str] = Field(
+        default_factory=lambda: [
+            "سوني",
+            "soony",
+            "sony",
+            "sunny",
+            "sonny",
+            "sooni",
+            "suni",
+            "soonie",
+        ]
+    )
+    wake_cue_text: str = "معاك يا حبي"
+    wake_cue_variants: list[str] = Field(
+        default_factory=lambda: [
+            "معاك يا حبي",
+            "أيوه، معاك يا حبي",
+            "عيوني ليك يا حبي",
+            "جاهزة للشغل!",
+            "يلا بينا!",
+            "سامعاك، قولي يا حبي",
+        ]
+    )
+    wake_mode: Literal["both", "voice", "hotkey"] = "both"
+    wake_sensitivity: float = 0.78
+    noisy_room_mode: bool = False
+    mic_gain: float = 1.6
+    auto_gain_control: bool = True
+    mic_muted: bool = False
+
+    voice_gender: Literal["female", "male"] = "female"
+    voice_style: Literal["soft-lively", "enthusiastic", "calm-soft", "natural"] = "soft-lively"
+    tts_engine: Literal["auto", "gemini", "piper", "edge"] = "auto"
+    gemini_tts_voice: str = "Leda"
+    piper_voice_id: str = "arabic-female"
+    tts_voice: str = "ar-EG-SalmaNeural"
+    tts_rate: str = "+2%"
+    tts_pitch: str = "+2Hz"
+    voice_reply_enabled: bool = True
+    continuous_window_sec: int = 10
+    barge_in_enabled: bool = True
+    offline_stt_model: str = "base"
+    avatar_model_url: str = ""
+
+    screen_awareness: bool = True
+    hover_lookup_enabled: bool = True
+    incognito: bool = False
+    proactive_mode: bool = False
+    proactive_output_mode: Literal["toast", "voice", "silent"] = "toast"
+    proactive_interval_sec: int = 60
+    activity_tracking_enabled: bool = True
+    auto_memory_extraction: bool = True
+    startup_briefing: bool = True
+    persona: Literal["friendly-egyptian", "chill-smart", "excited-inventor", "lazy-sleepy"] = (
+        "friendly-egyptian"
+    )
+    allow_casual_slang: bool = True
+    outputs_dir: str = r"D:\Soony\data\outputs"
+    allowed_directories: list[str] = Field(default_factory=default_allowed_directories)
+    full_pc_control: bool = True
+    agent_confirm_mode: Literal[
+        "ask_important",
+        "full_with_destructive_confirm",
+        "full_autonomous",
+    ] = "full_with_destructive_confirm"
+    gmail_enabled: bool = False
+    gmail_email: str = ""
+    gmail_app_password: str = ""
+    gmail_quiet_night: bool = True
+    gaming_mode: bool = False
+    auto_detect_gaming: bool = True
+    hud_position: Literal["top-left", "top-right"] = "top-left"
+    hud_opacity: float = 0.85
+    show_gaming_timer: bool = True
+    tts_volume: int = 100
+    lite_mode: bool = False
+    dynamic_island: bool = True
+    startup_with_windows: bool = True
+    auto_launch: bool = True
+    background_mode: bool = True
+    theme: Literal[
+        "superdesign-void",
+        "aurora-light",
+        "midnight-dark",
+        "frutiger-aero",
+        "emerald-crystal",
+        "pearl",
+        "grey",
+    ] = "superdesign-void"
+
+    speed_mode: Literal["auto", "fast", "balanced", "deep"] = "auto"
+    gemini_api_key: str = ""
+    groq_api_key: str = ""
+    openrouter_api_key: str = ""
+
+    gemini_fast_model: str = "gemini-3.1-flash-lite"
+    gemini_balanced_model: str = "gemini-3.1-flash-lite"
+    gemini_deep_model: str = "gemini-3.1-flash-lite"
+    groq_fast_model: str = "openai/gpt-oss-20b"
+    groq_balanced_model: str = "openai/gpt-oss-120b"
+    groq_stt_model: str = "whisper-large-v3-turbo"
+    openrouter_model: str = "google/gemini-2.0-flash-exp:free"
+
+    ollama_enabled: bool = True
+    ollama_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "qwen2.5:0.5b"
+
+    cloud_db_provider: str = "auto"
+    cloud_db_url: str = ""
+    cloud_db_key: str = ""
+    cloud_sync_repo: str = ""
+    github_token: str = ""
+    github_auto_push: bool = False
+    auto_daily_study_enabled: bool = True
+    daily_study_min_minutes: int = 60
+
+    privacy_blacklist: list[str] = Field(default_factory=lambda: list(DEFAULT_PRIVACY_BLACKLIST))
+    hotkeys: HotkeySettings = Field(default_factory=HotkeySettings)
+
+
+class SettingsManager:
+    """Thread-safe persistent settings backed by JSON under DATA_DIR."""
+
+    def __init__(self, data_dir: Path | None = None) -> None:
+        self._lock = threading.RLock()
+        self.data_dir = data_dir or get_data_dir()
+        self.settings_path = self.data_dir / "settings.json"
+        self._settings = self._load()
+
+    def _load(self) -> SoonySettings:
+        if self.settings_path.exists():
+            raw_text = ""
+            try:
+                raw_text = self.settings_path.read_text(encoding="utf-8")
+                raw = json.loads(raw_text)
+                changed = False
+                if raw.get("gemini_balanced_model") in {
+                    "gemini-3-flash-preview",
+                    "gemini-3.5-flash",
+                    "gemini-3.7-flash",
+                    "gemini-3.8-flash",
+                    "gemini-flash-latest",
+                    "gemini-2.5-flash",
+                    "gemini-3.6-flash",
+                }:
+                    raw["gemini_balanced_model"] = "gemini-3.1-flash-lite"
+                    changed = True
+                if raw.get("gemini_fast_model") in {
+                    "gemini-3.5-flash",
+                    "gemini-2.5-flash",
+                    "gemini-3-flash-preview",
+                    "gemini-3.6-flash",
+                    "gemini-3.7-flash",
+                    "gemini-3.8-flash",
+                    "gemini-flash-latest",
+                }:
+                    raw["gemini_fast_model"] = "gemini-3.1-flash-lite"
+                    changed = True
+                if raw.get("gemini_deep_model") in {
+                    "gemini-3-flash-preview",
+                    "gemini-3.5-flash",
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.6-flash",
+                    "gemini-3.7-flash",
+                    "gemini-3.8-flash",
+                    "gemini-2.5-flash",
+                    "gemini-flash-latest",
+                }:
+                    raw["gemini_deep_model"] = "gemini-3.1-flash-lite"
+                    changed = True
+                if raw.get("wake_cue_text") in {"أيوه، معاك", "أؤمرني يا فندم", "اوؤمرني يا فندم"}:
+                    raw["wake_cue_text"] = "معاك يا حبي"
+                    changed = True
+                if isinstance(raw.get("wake_cue_variants"), list) and any(
+                    v in {"أؤمرني يا فندم", "اوؤمرني يا فندم"} for v in raw["wake_cue_variants"]
+                ):
+                    raw["wake_cue_variants"] = [
+                        ("معاك يا حبي" if v in {"أؤمرني يا فندم", "اوؤمرني يا فندم"} else v)
+                        for v in raw["wake_cue_variants"]
+                    ]
+                    changed = True
+                if isinstance(raw.get("wake_variants"), list) and "صوني" in raw["wake_variants"]:
+                    raw["wake_variants"] = [v for v in raw["wake_variants"] if v != "صوني"]
+                    changed = True
+                if "background_mode" not in raw:
+                    raw["background_mode"] = True
+                    changed = True
+                if "auto_launch" in raw and "startup_with_windows" not in raw:
+                    raw["startup_with_windows"] = bool(raw["auto_launch"])
+                    changed = True
+                elif "startup_with_windows" in raw and "auto_launch" not in raw:
+                    raw["auto_launch"] = bool(raw["startup_with_windows"])
+                    changed = True
+                cfg = SoonySettings.model_validate(raw)
+                if changed:
+                    self._write(cfg)
+                return cfg
+            except Exception:
+                # Never silently wipe API keys or user settings on a malformed file
+                try:
+                    self.settings_path.with_suffix(".json.bak").write_text(raw_text, encoding="utf-8")
+                except Exception:
+                    pass
+                try:
+                    partial = json.loads(raw_text) if raw_text else {}
+                    if isinstance(partial, dict):
+                        valid_fields = {k: v for k, v in partial.items() if k in SoonySettings.model_fields}
+                        recovered = SoonySettings.model_validate(valid_fields)
+                        return recovered
+                except Exception:
+                    pass
+        default_cfg = SoonySettings()
+        self._write(default_cfg)
+        return default_cfg
+
+    def _write(self, cfg: SoonySettings) -> None:
+        tmp_path = self.settings_path.with_suffix(".json.tmp")
+        tmp_path.write_text(
+            cfg.model_dump_json(indent=2),
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, self.settings_path)
+
+    @property
+    def current(self) -> SoonySettings:
+        with self._lock:
+            return self._settings
+
+    def update(self, patch: dict[str, Any]) -> SoonySettings:
+        with self._lock:
+            merged = self._settings.model_dump()
+            for key, value in patch.items():
+                if key == "hotkeys" and isinstance(value, dict):
+                    merged["hotkeys"] = {**merged["hotkeys"], **value}
+                elif key in merged:
+                    merged[key] = value
+            if "auto_launch" in patch and "startup_with_windows" not in patch:
+                merged["startup_with_windows"] = bool(patch["auto_launch"])
+            elif "startup_with_windows" in patch and "auto_launch" not in patch:
+                merged["auto_launch"] = bool(patch["startup_with_windows"])
+            updated = SoonySettings.model_validate(merged)
+            self._settings = updated
+            self._write(updated)
+            return updated
+
+    def masked_public_view(self) -> dict[str, Any]:
+        """Returns settings dict with API keys masked unless explicitly needed in editor."""
+        with self._lock:
+            data = self._settings.model_dump()
+            for secret_key in (
+                "gemini_api_key",
+                "groq_api_key",
+                "openrouter_api_key",
+                "gmail_app_password",
+                "cloud_db_key",
+                "github_token",
+            ):
+                val = data.get(secret_key, "")
+                data[f"{secret_key}_configured"] = bool(val)
+                data[secret_key] = (
+                    f"{val[:4]}...{val[-4:]}" if len(val) > 10 else ("***" if val else "")
+                )
+            return data

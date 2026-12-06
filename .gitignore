@@ -1,0 +1,44 @@
+# Python & Virtualenv
+.venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Node & Electron Builds
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/dist-electron/
+backend/build/
+backend/dist/
+release/
+release-app/
+*.exe
+*.msi
+*.nsis
+*.blockmap
+
+# Secrets & Live Runtime User Data
+data/settings.json
+data/soony.db
+data/soony.db-wal
+data/soony.db-shm
+data/cache/
+data/logs/
+data/models/
+data/ollama_models/
+data/chrome_agent_profile/
+data/outputs/
+data/learned_repos/
+data/backups/
+*.env
+.env.*
+
+# Scratch / IDE & Binary Release Zips
+.vscode/
+*.tmp
+verify_final_output.txt
+releases/*.zip
+

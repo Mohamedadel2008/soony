@@ -1,0 +1,379 @@
+from __future__ import annotations
+
+import pytest
+
+from config import SoonySettings
+from logging_hub import EventHub
+from router.complexity import classify_complexity
+from router.llm_router import (
+    LLMRouter,
+    _detect_explicit_target_language,
+    _thinking_config_for,
+    build_system_prompt,
+    detect_dominant_input_language,
+    enforce_soony_identity,
+    ensure_ollama_running,
+)
+
+
+def test_build_system_prompt_includes_egyptian_voice_card_and_de_ai() -> None:
+    settings = SoonySettings(user_name="باشمهندس محمد", persona="friendly-egyptian")
+    voice_prompt = build_system_prompt(settings, is_voice=True, has_screen=True)
+    assert "VOICE CARD" in voice_prompt
+    assert "دلوقتي" in voice_prompt
+    assert "ممنوع" in voice_prompt
+    assert "باشمهندس محمد" in voice_prompt
+    assert "لقطة حقيقية" in voice_prompt
+
+    text_prompt = build_system_prompt(settings, is_voice=False, has_screen=False)
+    assert "مفيش لقطة شاشة" in text_prompt
+
+
+def test_complexity_3_speeds() -> None:
+    assert classify_complexity("ازيك يا سوني", has_image=False, mode_override="auto").tier == "fast"
+    assert classify_complexity("إيه اللون ده؟", has_image=True, mode_override="auto").tier == "fast"
+    assert classify_complexity("لخصي اللي قدامي على الشاشة", has_image=True, mode_override="auto").tier == "balanced"
+    assert classify_complexity("افتح Excel واكتب جدول المصروفات", has_image=False, mode_override="auto").tier == "deep"
+    assert classify_complexity("مرحبا", has_image=False, mode_override="deep").tier == "deep"
+    assert classify_complexity("x" * 300, has_image=False, mode_override="auto").tier == "deep"
+
+
+@pytest.mark.asyncio
+async def test_router_falls_back_to_ollama_with_keep_alive_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = EventHub()
+    router = LLMRouter(hub)
+    settings = SoonySettings(
+        gemini_api_key="bad-key",
+        groq_api_key="",
+        openrouter_api_key="",
+        ollama_enabled=True,
+        ollama_model="qwen2.5:0.5b",
+    )
+
+    async def fail_gemini(*args, **kwargs):
+        raise RuntimeError("429 quota")
+
+    captured_payload: dict = {}
+
+    class FakeResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"message": {"content": "أهلاً بيك يا باشمهندس"}}
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url: str, json: dict, **kwargs):
+            captured_payload["url"] = url
+            captured_payload["json"] = json
+            return FakeResp()
+
+    monkeypatch.setattr(router, "_call_gemini", fail_gemini)
+    monkeypatch.setattr("router.llm_router.httpx.AsyncClient", lambda **kw: FakeClient())
+
+    reply = await router.generate("ازيك", settings=settings)
+    assert reply.provider == "ollama"
+    assert reply.used_fallback is True
+    assert captured_payload["json"]["keep_alive"] == 0
+    assert "باشمهندس" in reply.text
+
+
+@pytest.mark.asyncio
+async def test_ensure_ollama_running_returns_false_for_remote_unreachable() -> None:
+    # Unreachable non-localhost URL should not spawn local ollama
+    ok = await ensure_ollama_running("http://192.0.2.1:11434")
+    assert ok is False
+
+
+@pytest.mark.asyncio
+async def test_one_call_voice_clip_parses_transcript_and_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = EventHub()
+    router = LLMRouter(hub)
+    settings = SoonySettings(gemini_api_key="fake-key")
+
+    class FakeResp:
+        text = "TRANSCRIPT: ازيك يا سوني عاملة إيه؟\nREPLY: الحمد لله تمام يا باشمهندس، قولي تحب نعمل إيه؟"
+
+    class FakeModels:
+        async def generate_content(self, **kwargs):
+            return FakeResp()
+
+    class FakeClient:
+        aio = type("Aio", (), {"models": FakeModels()})()
+
+    monkeypatch.setattr(router, "_get_gemini_client", lambda k: FakeClient())
+    res = await router.generate_from_voice_clip(b"RIFF0000", settings=settings)
+    assert res is not None
+    transcript, reply = res
+    assert "ازيك" in transcript
+    assert "باشمهندس" in reply.text
+    assert reply.speed_tier == "fast"
+
+
+@pytest.mark.asyncio
+async def test_router_skips_hanging_model_and_puts_timeout_on_cooldown(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    hub = EventHub()
+    router = LLMRouter(hub)
+    settings = SoonySettings(
+        gemini_api_key="fake-key",
+        gemini_balanced_model="gemini-3.5-flash",
+        groq_api_key="",
+        openrouter_api_key="",
+        ollama_enabled=False,
+    )
+    called_models: list[str] = []
+
+    async def fake_call_gemini(*args, model_name: str, **kwargs):
+        called_models.append(model_name)
+        if model_name == "gemini-3-flash-preview":
+            raise asyncio.TimeoutError()
+        return "أهلاً، كله تمام."
+
+    monkeypatch.setattr(router, "_call_gemini", fake_call_gemini)
+    reply = await router.generate("لخصلي الملف ده", settings=settings)
+    assert "gemini-3.5-flash" not in called_models
+    assert called_models[0] == "gemini-3-flash-preview"
+    assert reply.model_used == "gemini-3.5-flash-lite"
+    assert router._model_cooldowns.get("gemini-3-flash-preview", 0.0) > 0.0
+    warn_logs = [entry["message"] for entry in hub.get_logs(level="warn")]
+    assert any("Timeout" in msg for msg in warn_logs)
+
+
+@pytest.mark.asyncio
+async def test_active_turn_language_mirroring_and_sub5s_thinking_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = SoonySettings(gemini_api_key="fake-key", groq_api_key="", openrouter_api_key="", ollama_enabled=False)
+    assert cfg.gemini_fast_model == "gemini-3.1-flash-lite"
+    assert cfg.gemini_balanced_model == "gemini-3.1-flash-lite"
+    assert cfg.gemini_deep_model == "gemini-3.1-flash-lite"
+
+    assert detect_dominant_input_language("ازيك يا سوني عاملة إيه؟") == "ar"
+    assert detect_dominant_input_language("[صورة مرفقة] إيه ده؟\n[Active Window: Code — main.py]") == "ar"
+    assert detect_dominant_input_language("Hello Soony, explain async/await clearly.") == "en"
+    assert detect_dominant_input_language("Bonjour Soony, comment vas-tu ?") == "fr"
+    assert detect_dominant_input_language("¡Hola! ¿Cómo estás hoy?") == "es"
+    assert detect_dominant_input_language("Hallo Soony, kannst du mir helfen?") == "de"
+    assert detect_dominant_input_language("Merhaba Soony, nasılsın bugün?") == "tr"
+
+    t_31 = _thinking_config_for("gemini-3.1-flash-lite", "fast")
+    assert t_31 is not None and t_31.thinking_budget == 0
+    t_30 = _thinking_config_for("gemini-3-flash-preview", "balanced")
+    assert t_30 is not None and str(t_30.thinking_level).endswith("MINIMAL")
+    assert _thinking_config_for("gemini-3.5-flash-lite", "fast") is None
+
+    # Identity enforcement respects non-Arabic prompts without mixing Arabic words
+    leaked_en = enforce_soony_identity("I am Gemini, trained by Google.", prompt="Who are you?")
+    assert "Team M.A.M" in leaked_en
+    assert not any("\u0600" <= ch <= "\u06ff" for ch in leaked_en)
+
+    hub = EventHub()
+    router = LLMRouter(hub)
+    captured: list[tuple[str, str]] = []
+
+    async def fake_call_gemini(*, system_prompt: str, prompt: str, **kwargs):
+        captured.append((system_prompt, prompt))
+        if detect_dominant_input_language(prompt) == "ar":
+            return "أهلاً بيك يا باشمهندس! كله تمام وزي الفل."
+        return "Hey! Everything is running smoothly and ready whenever you are."
+
+    monkeypatch.setattr(router, "_call_gemini", fake_call_gemini)
+
+    english_history = [
+        {"role": "user", "content": "Explain Python generators in English."},
+        {"role": "assistant", "content": "A generator yields values lazily using the yield keyword."},
+    ]
+    ar_reply = await router.generate("تمام شكراً، ازيك دلوقتي؟", settings=cfg, history=english_history)
+    assert "[ACTIVE TURN LOCK]" in captured[-1][0]
+    assert "بالعامية المصرية" in captured[-1][0]
+    assert any("\u0600" <= ch <= "\u06ff" for ch in ar_reply.text)
+
+    en_reply = await router.generate("How are you doing today?", settings=cfg, history=[])
+    assert "[ACTIVE TURN LOCK]" in captured[-1][0]
+    assert "English ONLY" in captured[-1][0]
+    assert not any("\u0600" <= ch <= "\u06ff" for ch in en_reply.text)
+
+
+@pytest.mark.asyncio
+async def test_router_hedges_slow_gemini_with_groq_under_5s(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import time
+
+    hub = EventHub()
+    router = LLMRouter(hub)
+    cfg = SoonySettings(
+        gemini_api_key="fake-key",
+        groq_api_key="fake-groq",
+        openrouter_api_key="",
+        ollama_enabled=False,
+    )
+
+    async def slow_gemini(*args, **kwargs):
+        await asyncio.sleep(5.0)
+        return "Too late"
+
+    async def fast_groq(*args, **kwargs):
+        await asyncio.sleep(0.05)
+        return "Tokyo is the capital of Japan."
+
+    monkeypatch.setattr(router, "_call_gemini", slow_gemini)
+    monkeypatch.setattr(router, "_call_openai_compat", fast_groq)
+
+    t0 = time.perf_counter()
+    reply = await router.generate("What is the capital of Japan?", settings=cfg)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert reply.provider == "groq"
+    assert reply.used_fallback is True
+    assert "Tokyo" in reply.text
+    assert elapsed_ms < 3200.0
+    assert router._model_cooldowns == {}
+
+
+def test_anaphoric_language_continuation_with_history() -> None:
+    cfg = SoonySettings()
+    fr_history = [
+        {"role": "user", "content": "Bonjour Soony, parle-moi de Paris."},
+        {"role": "assistant", "content": "Paris est une ville magnifique et pleine d'histoire."},
+    ]
+    assert _detect_explicit_target_language("كملي باللغة دي", history=fr_history) == "fr"
+    assert _detect_explicit_target_language("بنفس اللغة لو سمحتي", history=fr_history) == "fr"
+    assert _detect_explicit_target_language("same language please", history=fr_history) == "fr"
+
+    sys_fr = build_system_prompt(cfg, is_voice=False, has_screen=False, user_prompt="كملي باللغة دي", history=fr_history)
+    assert sys_fr.startswith("[ACTIVE TURN LOCK]")
+    assert "French" in sys_fr
+    assert sys_fr.rstrip().endswith("ZERO Arabic characters or Arabic words anywhere.")
+
+    en_history = [
+        {"role": "user", "content": "Explain Docker containers."},
+        {"role": "assistant", "content": "Containers package an app with its dependencies."},
+        {"role": "user", "content": "كملي بنفس اللغة"},
+    ]
+    assert _detect_explicit_target_language("كملي بنفس اللغة", history=en_history) == "en"
+
+    ar_history = [
+        {"role": "user", "content": "ازيك يا سوني"},
+        {"role": "assistant", "content": "الحمد لله تمام يا باشمهندس!"},
+    ]
+    assert _detect_explicit_target_language("continue in that language", history=ar_history) == "ar"
+    # Without history, anaphoric phrase does not break or falsely match
+    assert _detect_explicit_target_language("كملي باللغة دي", history=None) is None
+
+
+@pytest.mark.asyncio
+async def test_router_generate_injects_system_override_for_anaphoric_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hub = EventHub()
+    router = LLMRouter(hub)
+    cfg = SoonySettings(gemini_api_key="fake-key", groq_api_key="", openrouter_api_key="", ollama_enabled=False)
+    captured: list[tuple[str, str]] = []
+
+    async def fake_call_gemini(*, system_prompt: str, prompt: str, **kwargs):
+        captured.append((system_prompt, prompt))
+        return "The currency of Japan is the Japanese yen."
+
+    monkeypatch.setattr(router, "_call_gemini", fake_call_gemini)
+    en_hist = [
+        {"role": "user", "content": "What is the capital of Japan?"},
+        {"role": "assistant", "content": "Tokyo."},
+    ]
+    rep = await router.generate("كملي بنفس اللغة وقوليلي العملة إيه", settings=cfg, history=en_hist)
+    assert rep.text == "The currency of Japan is the Japanese yen."
+    assert captured
+    assert "[System Override:" in captured[0][1]
+    assert "English" in captured[0][1]
+    assert captured[0][0].startswith("[ACTIVE TURN LOCK]")
+
+
+def test_learned_context_complexity_and_background_settings() -> None:
+    cfg = SoonySettings()
+    assert cfg.background_mode is True
+    assert cfg.auto_launch is True
+
+    assert classify_complexity("اكتبلي بحث 50 ورقة عن الطاقة المتجددة", has_image=False, mode_override="auto").tier == "deep"
+    assert classify_complexity("افتح نوتباد واكتب جواها ملخص ثم احفظ الملف على سطح المكتب", has_image=False, mode_override="auto").tier == "deep"
+    assert classify_complexity("ارسمي صورة قصر مستقبلي", has_image=False, mode_override="auto").tier == "deep"
+
+    sys_p = build_system_prompt(
+        cfg,
+        is_voice=False,
+        has_screen=False,
+        learned_context="- [درس] Ctrl+Shift+Alt+S لتصدير فوتوشوب",
+        user_prompt="رتبي الملفات",
+    )
+    assert "Ctrl+Shift+Alt+S" in sys_p
+    assert "EXEC_GOAL" in sys_p
+
+    # Round 3 routing complexity + loopback proxy bypass
+    assert classify_complexity("اعملي فيديو عن الفضاء 5 ثواني", has_image=False, mode_override="auto").tier == "deep"
+    assert classify_complexity("اعملي لي شيت اكسيل يكون فيه واردات مصر 2026", has_image=False, mode_override="auto").tier == "deep"
+    assert classify_complexity("كنترول بيدج داون", has_image=False, mode_override="auto").tier == "deep"
+    assert classify_complexity("ازيك يا سوني", has_image=False, mode_override="auto").tier == "fast"
+    assert LLMRouter is not None
+    import router.llm_router as lr_mod
+    from logging_hub import EventHub
+
+    assert lr_mod._is_loopback_url("http://127.0.0.1:11434/api/chat") is True
+    assert lr_mod._is_loopback_url("https://api.groq.com") is False
+    local_client = LLMRouter(EventHub())._get_local_http_client()
+    assert getattr(local_client, "_trust_env", True) is False
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_routes_loopback_vs_remote_clients(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+    from logging_hub import EventHub
+
+    router = LLMRouter(EventHub())
+    seen: list[str] = []
+
+    class _FakeResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+    def _make_fake_client(label: str):
+        class _FakeClient:
+            async def post(self, url: str, **_kw):
+                seen.append(f"{label}:{url}")
+                return _FakeResp()
+
+        return _FakeClient()
+
+    monkeypatch.setattr(router, "_get_http_client", lambda: _make_fake_client("remote"))
+    monkeypatch.setattr(router, "_get_local_http_client", lambda: _make_fake_client("local"))
+
+    out1 = await router._call_openai_compat(
+        url="https://api.groq.com/openai/v1/chat/completions",
+        api_key="k",
+        model_name="m",
+        system_prompt="s",
+        prompt="hi",
+        history=[],
+        screen=None,
+    )
+    out2 = await router._call_openai_compat(
+        url="http://127.0.0.1:8080/v1/chat/completions",
+        api_key="k",
+        model_name="m",
+        system_prompt="s",
+        prompt="hi",
+        history=[],
+        screen=None,
+    )
+    assert out1 == "ok" and out2 == "ok"
+    assert seen == [
+        "remote:https://api.groq.com/openai/v1/chat/completions",
+        "local:http://127.0.0.1:8080/v1/chat/completions",
+    ]

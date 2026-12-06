@@ -1,0 +1,756 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from agent.cua import ComputerUseAgent
+from agent.safety import DESTRUCTIVE_SKILLS, SafetyGate, requires_confirmation
+from agent.skills import SkillRegistry
+from config import SoonySettings
+from logging_hub import EventHub
+from router.llm_router import LLMRouter
+
+
+def test_skill_registry_catalog_and_natural_matching() -> None:
+    reg = SkillRegistry()
+    assert reg.count == 166
+    catalog = reg.list_catalog({"system.specs": 3})
+    assert len(catalog) == 166
+    specs_entry = next(item for item in catalog if item["id"] == "system.specs")
+    assert specs_entry["runs"] == 3
+    for entry in catalog:
+        assert entry["id"] and entry["family"] and entry["title_ar"] and entry["description_ar"]
+
+    assert reg.match_natural_goal("مواصفات جهازي") == ("system.specs", {})
+    assert reg.match_natural_goal("البرامج المثبتة") == ("system.installed_apps", {})
+    assert reg.match_natural_goal("خدمات الويندوز") == ("system.services_status", {})
+    assert reg.match_natural_goal("البطارية كام") == ("system.battery", {})
+    assert reg.match_natural_goal("مدة تشغيل الجهاز") == ("system.uptime", {})
+    assert reg.match_natural_goal("اقفل الشاشة") == ("system.lock_screen", {})
+    assert reg.match_natural_goal("النت شغال؟") == ("network.internet_check", {})
+    assert reg.match_natural_goal("البورتات المفتوحة") == ("network.open_ports", {})
+    assert reg.match_natural_goal("خلي الصوت 65") == ("volume.set", {"level": 65})
+    assert reg.match_natural_goal("شغل الميديا") == ("media.play_pause", {})
+    assert reg.match_natural_goal("رتب النوافذ") == ("window.arrange", {})
+    assert reg.match_natural_goal("إيه النوافذ المفتوحة") == ("window.list_open", {})
+    assert reg.match_natural_goal("ثبت النافذة يمين") == ("window.snap", {"side": "right"})
+    assert reg.match_natural_goal("امسح الحافظة") == ("clipboard.clear", {})
+    assert reg.match_natural_goal("أكتر برامج واخدة رام") == ("process.top_resources", {})
+    assert reg.match_natural_goal("احسب 1500 * 1.14") == ("calc.evaluate", {"expr": "1500 * 1.14"})
+    assert reg.match_natural_goal("الساعة العالمية") == ("tools.world_clock", {})
+    assert reg.match_natural_goal("اعمل uuid") == ("tools.uuid_gen", {})
+    assert reg.match_natural_goal("حول 100 km to mi") == ("tools.convert_units", {"expr": "100 km to mi"})
+    assert reg.match_natural_goal("الفرق بين تاريخين 2026-01-01 2026-01-31") == ("tools.date_diff", {"date1": "2026-01-01", "date2": "2026-01-31"})
+    assert reg.match_natural_goal("ابحث في يوتيوب عن قران") == ("web.youtube_search", {"query": "قران"})
+
+
+def test_skill_execution_and_safety_gates(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from PIL import Image
+    import pyperclip
+
+    cfg = SoonySettings(outputs_dir=str(tmp_path), allowed_directories=[str(tmp_path)])
+    reg = SkillRegistry()
+
+    for sid in (
+        "system.specs",
+        "system.cpu",
+        "system.memory",
+        "system.time",
+        "system.uptime",
+        "process.top_resources",
+        "network.internet_check",
+    ):
+        res = reg.execute(sid, {}, cfg)
+        assert res["ok"] is True and res["text"]
+
+    # Mock clipboard read & clear deterministically
+    monkeypatch.setattr(pyperclip, "paste", lambda: "soony clipboard demo")
+    monkeypatch.setattr(pyperclip, "copy", lambda _v: None)
+    clip_res = reg.execute("clipboard.read", {}, cfg)
+    assert clip_res["ok"] is True and "soony clipboard demo" in clip_res["text"]
+    assert reg.execute("clipboard.clear", {}, cfg)["ok"] is True
+
+    # Test files.create + files.info + files.overwrite + files.list in allowed tmp_path
+    target = tmp_path / "hello.txt"
+    create_res = reg.execute("files.create", {"path": str(target), "content": "hi"}, cfg)
+    assert create_res["ok"] is True and target.read_text(encoding="utf-8") == "hi"
+    assert reg.execute("files.info", {"path": str(target)}, cfg)["ok"] is True
+    ov_res = reg.execute("files.overwrite", {"path": str(target), "content": "updated"}, cfg)
+    assert ov_res["ok"] is True and target.read_text(encoding="utf-8") == "updated"
+    list_res = reg.execute("files.list", {"path": str(tmp_path)}, cfg)
+    assert list_res["ok"] is True and "hello.txt" in list_res["text"]
+
+    # Test real Word document build + extract_text
+    doc_res = reg.execute("document.build_docx", {"title": "تقرير تجريبي", "content": "مرحبا سوني"}, cfg)
+    assert doc_res["ok"] is True and Path(doc_res["path"]).exists()
+    ext_res = reg.execute("document.extract_text", {"path": doc_res["path"]}, cfg)
+    assert ext_res["ok"] is True and "مرحبا سوني" in ext_res["text"]
+
+    # Test image.fit + image.convert + image.compress
+    src_img = tmp_path / "sample.png"
+    Image.new("RGB", (200, 100), (10, 120, 220)).save(src_img)
+    fit_res = reg.execute("image.fit", {"path": str(src_img), "size": "64x64"}, cfg)
+    assert fit_res["ok"] is True and Path(fit_res["path"]).exists()
+    conv_res = reg.execute("image.convert", {"path": str(src_img), "format": "webp"}, cfg)
+    assert conv_res["ok"] is True and Path(conv_res["path"]).exists()
+    comp_res = reg.execute("image.compress", {"path": str(src_img), "input": f"{src_img}|70"}, cfg)
+    assert comp_res["ok"] is True and Path(comp_res["path"]).exists()
+
+    # Window actions mocked cleanly without touching desktop windows
+    monkeypatch.setattr("agent.skills._user32_window_action", lambda mode, q="": {"ok": True, "text": f"mock {mode}:{q}"})
+    assert "mock minimize" in reg.execute("window.minimize", {}, cfg)["text"]
+    assert "mock list_open" in reg.execute("window.list_open", {}, cfg)["text"]
+    assert "mock snap:right" in reg.execute("window.snap", {"side": "right"}, cfg)["text"]
+
+    # Smart developer tools & AST safety
+    calc_ok = reg.execute("calc.evaluate", {"expr": "(100 + 50) * 2"}, cfg)
+    assert calc_ok["ok"] is True and calc_ok["value"] == 300.0
+    calc_bad = reg.execute("calc.evaluate", {"expr": "__import__('os').system('calc')"}, cfg)
+    assert calc_bad["ok"] is False
+    wc = reg.execute("text.word_count", {"text": "hello soony world"}, cfg)
+    assert wc["ok"] is True and "3" in wc["text"]
+    jf = reg.execute("text.json_format", {"text": '{"ok":true,"n":2}'}, cfg)
+    assert jf["ok"] is True and '"n": 2' in jf["text"]
+    h256 = reg.execute("text.hash_sha256", {"text": "soony"}, cfg)
+    assert h256["ok"] is True and len(h256["hash"]) == 64
+    pw = reg.execute("security.password_gen", {"length": 20}, cfg)
+    assert pw["ok"] is True
+    assert reg.execute("system.env_var", {"name": "MY_SECRET_API_KEY"}, cfg)["ok"] is False
+    assert reg.execute("network.open_ports", {}, cfg)["ok"] is True
+    assert reg.execute("files.recent_outputs", {}, cfg)["ok"] is True
+
+    # Wave 10 tools & file zip/checksum skills
+    assert reg.execute("tools.convert_units", {"expr": "100 km to mi"}, cfg)["value"] == pytest.approx(62.1371, rel=1e-3)
+    assert reg.execute("tools.world_clock", {}, cfg)["ok"] is True
+    b64_enc = reg.execute("tools.base64_codec", {"input": "encode|soony"}, cfg)
+    assert b64_enc["ok"] and reg.execute("tools.base64_codec", {"input": f"decode|{b64_enc['text']}"}, cfg)["text"] == "soony"
+    rx = reg.execute("tools.regex_test", {"input": r"\d+|a12b34"}, cfg)
+    assert rx["ok"] and rx["matches"] == ["12", "34"]
+    assert reg.execute("tools.uuid_gen", {}, cfg)["ok"] is True
+    col = reg.execute("tools.color_convert", {"color": "#38bdf8"}, cfg)
+    assert col["ok"] and "rgb(56, 189, 248)" in col["text"]
+    zp = reg.execute("files.zip_folder", {"path": str(target)}, cfg)
+    assert zp["ok"] and Path(zp["path"]).exists()
+    target2 = tmp_path / "hello2.txt"
+    target2.write_text("updated", encoding="utf-8")
+    cmp_res = reg.execute("files.checksum_compare", {"file1": str(target), "file2": str(target2)}, cfg)
+    assert cmp_res["ok"] and cmp_res["matched"] is True
+
+    # Wave 11 skills (90 -> 100)
+    assert reg.execute("system.installed_apps", {"query": "python"}, cfg)["ok"] is True
+    assert reg.execute("system.services_status", {"query": ""}, cfg)["ok"] is True
+    grep_res = reg.execute("files.search_inside", {"path": str(tmp_path), "query": "updated"}, cfg)
+    assert grep_res["ok"] and grep_res["count"] >= 2
+    csv_fp = tmp_path / "sample.csv"
+    csv_fp.write_text("name,score\nAli,95\nSara,\n", encoding="utf-8")
+    csv_res = reg.execute("files.csv_summary", {"path": str(csv_fp)}, cfg)
+    assert csv_res["ok"] and csv_res["rows"] == 2 and csv_res["columns"] == ["name", "score"]
+    dup_res = reg.execute("files.duplicate_finder", {"path": str(tmp_path)}, cfg)
+    assert dup_res["ok"] and dup_res["duplicates"] >= 1
+    dd = reg.execute("tools.date_diff", {"date1": "2026-01-01", "date2": "2026-01-15"}, cfg)
+    assert dd["ok"] and dd["diff_days"] == 14
+    ts_res = reg.execute("tools.timestamp_convert", {"value": "1700000000"}, cfg)
+    assert ts_res["ok"] and ts_res["epoch"] == 1700000000
+    import base64 as _b64
+    hdr_b = _b64.urlsafe_b64encode(b'{"alg":"HS256"}').decode("ascii").rstrip("=")
+    pay_b = _b64.urlsafe_b64encode(b'{"sub":"mohamed","role":"admin"}').decode("ascii").rstrip("=")
+    jwt_res = reg.execute("tools.jwt_decode", {"token": f"{hdr_b}.{pay_b}.sig"}, cfg)
+    assert jwt_res["ok"] and jwt_res["payload"]["sub"] == "mohamed"
+    url_enc = reg.execute("tools.url_codec", {"input": "encode|مرحبا سوني"}, cfg)
+    assert url_enc["ok"] and "%D9%85" in url_enc["text"]
+    assert reg.execute("tools.url_codec", {"input": f"decode|{url_enc['text']}"}, cfg)["text"] == "مرحبا سوني"
+    img_info = reg.execute("image.info", {"path": str(src_img)}, cfg)
+    assert img_info["ok"] and img_info["width"] == 200 and img_info["height"] == 100
+
+    # Safety gates for destructive skills
+    for dsid in DESTRUCTIVE_SKILLS:
+        need, _ = requires_confirmation("run_skill", {"skill_id": dsid, "args": {}}, cfg)
+        assert need is True
+    safe_need, _ = requires_confirmation("run_skill", {"skill_id": "system.specs", "args": {}}, cfg)
+    assert safe_need is False
+
+
+@pytest.mark.asyncio
+async def test_cua_skill_denial_and_usage_callback(monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = EventHub()
+    router = LLMRouter(hub)
+    gate = SafetyGate(hub)
+    recorded: list[str] = []
+    agent = ComputerUseAgent(hub=hub, router=router, safety=gate, on_skill_used=recorded.append)
+    cfg = SoonySettings()
+
+    async def deny(*_a, **_kw) -> bool:
+        return False
+
+    monkeypatch.setattr(gate, "request_confirmation", deny)
+    denied = await agent.execute_skill("system.shutdown", {"mode": "sleep"}, cfg)
+    assert denied["ok"] is False and "رفض" in denied["text"]
+    assert recorded == []
+
+    allowed = await agent.execute_skill("system.specs", {}, cfg)
+    assert allowed["ok"] is True
+    assert recorded == ["system.specs"]
+
+
+def test_parity_api_routes_and_mode_briefing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SOONY_DATA_DIR", str(tmp_path))
+    import main as main_mod
+    from config import SettingsManager
+    from storage.db import SoonyDB
+
+    test_mgr = SettingsManager(data_dir=tmp_path)
+    test_hub = EventHub(log_dir=tmp_path / "logs")
+    test_db = SoonyDB(tmp_path / "parity.db")
+
+    monkeypatch.setattr(main_mod, "settings_mgr", test_mgr)
+    monkeypatch.setattr(main_mod, "hub", test_hub)
+    monkeypatch.setattr(main_mod, "db", test_db)
+    monkeypatch.setattr(main_mod.cua_agent, "_on_skill_used", test_db.record_skill_usage)
+    monkeypatch.setattr(main_mod.voice_mgr, "start", lambda loop: None)
+    monkeypatch.setattr(main_mod.voice_mgr, "stop", lambda: None)
+    monkeypatch.setattr(main_mod.scheduler, "start", lambda: None)
+    monkeypatch.setattr(main_mod.scheduler, "stop", lambda: None)
+
+    async def fake_gen(prompt: str, **_kw):
+        return SimpleNamespace(text=f"RESULT:{prompt[:24]}")
+
+    monkeypatch.setattr(main_mod.router, "generate", fake_gen)
+    monkeypatch.setattr(main_mod, "get_active_window_info", lambda: ("chrome.exe", "Soony Repo - GitHub"))
+
+    import pyperclip
+    monkeypatch.setattr(pyperclip, "copy", lambda _v: None)
+
+    with TestClient(main_mod.app) as client:
+        sk = client.get("/skills?family=system&q=uptime").json()
+        assert sk["total"] == 166
+        assert any(s["id"] == "system.uptime" for s in sk["skills"])
+
+        run_res = client.post("/skills/run", json={"skill_id": "system.specs", "args": {}}).json()
+        assert run_res["ok"] is True
+        assert test_db.get_skill_usage().get("system.specs", 0) >= 1
+
+        # Analytics & Multi-Skill Workflows
+        ana = client.get("/skills/analytics").json()
+        assert ana["total_skills"] == 166 and ana["total_runs"] >= 1
+        wfs = client.get("/workflows").json()
+        assert len(wfs) >= 3
+        wf_created = client.post(
+            "/workflows",
+            json={"name": "فحص سريع", "description": "تجربة", "steps": [{"skill_id": "system.time"}, {"skill_id": "tools.world_clock"}]},
+        ).json()
+        wf_run = client.post(f"/workflows/{wf_created['id']}/run").json()
+        assert wf_run["ok"] is True and wf_run["count"] == 2
+        adhoc = client.post("/skills/workflow", json={"steps": [{"skill_id": "calc.evaluate", "args": {"expr": "2+3"}}]}).json()
+        assert adhoc["ok"] is True and adhoc["results"][0]["value"] == 5.0
+
+        # Command Palette search includes workflows
+        srch = client.get("/search?q=فحص").json()
+        assert any(w["id"] == wf_created["id"] for w in srch["workflows"])
+
+        # Smart Clipboard History CRUD & secret guard
+        blocked = client.post("/clipboard/history", json={"content": "sk-proj-supersecret12345"}).json()
+        assert blocked["blocked"] is True
+        c1 = client.post("/clipboard/history", json={"content": "https://soony.local/docs", "source_app": "chrome.exe"}).json()
+        assert c1["kind"] == "url"
+        assert client.post(f"/clipboard/history/{c1['id']}/pin").json()["pinned"] == 1
+        assert client.post(f"/clipboard/history/{c1['id']}/copy").json()["ok"] is True
+        assert len(client.get("/clipboard/history?kind=url").json()) == 1
+        client.delete("/clipboard/history?keep_pinned=true")
+        assert len(client.get("/clipboard/history").json()) == 1
+
+        assert client.post("/text/transform", json={"text": "   "}).status_code == 422
+        tr = client.post("/text/transform", json={"text": "hello world", "action": "translate_ar"}).json()
+        assert tr["result"].startswith("RESULT:")
+
+        aff_post = client.post("/affordances", json={"process_name": "winword.exe"}).json()
+        assert any("مستند" in s for s in aff_post["suggestions"])
+
+        cur = client.get("/affordances/current").json()
+        assert cur["is_browser"] is True
+        assert any("PR" in s or "المشروع" in s for s in cur["suggestions"])
+
+        test_mgr.update({"incognito": True})
+        cur_inc = client.get("/affordances/current").json()
+        assert cur_inc["incognito"] is True
+        test_mgr.update({"incognito": False})
+
+        # Routine mode briefing
+        routines = client.get("/routines").json()
+        rid = next(r["id"] for r in routines if "المذاكرة" in r["name"])
+        test_db.create_task(title="مراجعة ملف الاختبارات", priority="high")
+        act = client.post(f"/routines/{rid}/activate").json()
+        assert act["ok"] is True
+        assert act["briefing"]["routine_name"] == "وضع المذاكرة"
+        assert act["briefing"]["open_tasks_count"] >= 1
+    test_db.close()
+
+
+def test_github_30_mega_skills_and_connected_accounts_hub(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import json
+    import sqlite3
+    from unittest.mock import MagicMock
+
+    monkeypatch.setenv("SOONY_DATA_DIR", str(tmp_path))
+    out_dir = tmp_path / "outputs"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cfg = SoonySettings(
+        outputs_dir=str(out_dir),
+        allowed_directories=[str(tmp_path)],
+        full_pc_control=False,
+    )
+    reg = SkillRegistry()
+    assert reg.count == 166
+    mega_specs = [s for s in reg._specs if s.id.startswith(("github_pack.", "accounts."))]
+    assert len(mega_specs) == 30
+
+    # Natural matching triggers for new mega-skills
+    assert reg.match_natural_goal("ابحث في جيت هاب عن browser-use") == ("github_pack.github_search", {"query": "browser-use"})
+    assert reg.match_natural_goal("arxiv search agentic rag") == ("github_pack.arxiv_search", {"query": "agentic rag"})
+    assert reg.match_natural_goal("env doctor") == ("github_pack.env_doctor", {})
+    assert reg.match_natural_goal("احفظ في الذاكرة باحب القهوة") == ("github_pack.mem0_save", {"input": "باحب القهوة"})
+
+    # Destructive confirmation gates apply to external-write & code sandbox skills
+    for risky_sid in ("accounts.gmail_send", "accounts.github_create_issue", "github_pack.python_sandbox", "github_pack.git_clone"):
+        assert risky_sid in DESTRUCTIVE_SKILLS
+        need, _ = requires_confirmation("run_skill", {"skill_id": risky_sid, "args": {}}, cfg)
+        assert need is True
+
+    # 1) MarkItDown CSV conversion + Code Metrics + Secret Scanner + Local RAG + SQLite + JSON->Excel + HTML Report + Prompt Architect + Env Doctor + Python Sandbox + Mem0
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    csv_f = proj / "table.csv"
+    csv_f.write_text("name,score\nAli,95\nSara,98\n", encoding="utf-8")
+    (proj / "app.py").write_text("def hello():\n    return 'soony-rag-match-token'\n", encoding="utf-8")
+    (proj / "leak.env").write_text("OPENAI_KEY=sk-proj-abc12345678901234567890\n", encoding="utf-8")
+    db_file = proj / "sample.db"
+    c_db = sqlite3.connect(str(db_file))
+    c_db.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)")
+    c_db.execute("INSERT INTO items (label) VALUES ('soony_item')")
+    c_db.commit()
+    c_db.close()
+
+    r_md = reg.execute("github_pack.markitdown_convert", {"path": str(csv_f)}, cfg)
+    assert r_md["ok"] and "| name | score |" in r_md["text"] and Path(r_md["path"]).exists()
+
+    r_met = reg.execute("github_pack.code_metrics", {"path": str(proj)}, cfg)
+    assert r_met["ok"] and r_met["files"] >= 3 and r_met["loc"] >= 2
+
+    r_sec = reg.execute("github_pack.secret_scanner", {"path": str(proj)}, cfg)
+    assert r_sec["ok"] and r_sec["count"] >= 1
+    assert "abc12345678901234567890" not in r_sec["text"]  # must be masked!
+
+    r_rag = reg.execute("github_pack.local_rag_qa", {"input": f"{proj}|soony-rag-match-token"}, cfg)
+    assert r_rag["ok"] and r_rag["count"] >= 1 and "app.py" in r_rag["text"]
+
+    r_sql = reg.execute("github_pack.sqlite_query", {"input": f"{db_file}|SELECT label FROM items"}, cfg)
+    assert r_sql["ok"] and "soony_item" in r_sql["text"]
+    r_sql_bad = reg.execute("github_pack.sqlite_query", {"input": f"{db_file}|DROP TABLE items"}, cfg)
+    assert r_sql_bad["ok"] is False
+
+    r_xlsx = reg.execute("github_pack.json_to_csv_excel", {"input": json.dumps([{"city": "Cairo", "temp": 24}])}, cfg)
+    assert r_xlsx["ok"] and Path(r_xlsx["path"]).suffix == ".xlsx" and Path(r_xlsx["path"]).exists()
+
+    r_html = reg.execute("github_pack.interactive_html_report", {"input": "تقرير الأداء|كل شيء ممتاز"}, cfg)
+    assert r_html["ok"] and Path(r_html["path"]).exists() and "تقرير الأداء" in Path(r_html["path"]).read_text(encoding="utf-8")
+
+    r_prompt = reg.execute("github_pack.prompt_architect", {"goal": "بناء وكيل بحث"}, cfg)
+    assert r_prompt["ok"] and "SYSTEM & TASK ARCHITECT PROMPT" in r_prompt["text"]
+
+    r_doc = reg.execute("github_pack.env_doctor", {}, cfg)
+    assert r_doc["ok"] and "python:" in r_doc["text"]
+
+    r_py = reg.execute("github_pack.python_sandbox", {"code": "print(6 * 7)"}, cfg)
+    assert r_py["ok"] and "42" in r_py["text"]
+
+    r_ms = reg.execute("github_pack.mem0_save", {"input": "prefs|يفضل الشاي بالنعناع"}, cfg)
+    assert r_ms["ok"]
+    r_mr = reg.execute("github_pack.mem0_recall", {"query": "بالنعناع"}, cfg)
+    assert r_mr["ok"] and "بالنعناع" in r_mr["text"]
+
+    # 2) Mocked Web / GitHub / arXiv / Wikipedia / YouTube skills
+    import agent.github_skills as gh_mod
+
+    def fake_get(url: str, **kwargs):
+        resp = MagicMock()
+        resp.url = url
+        resp.status_code = 200
+        resp.raise_for_status = lambda: None
+        if "r.jina.ai" in url:
+            resp.text = "# Clean Page\n" + ("Extracted Jina content line. " * 5)
+        elif "export.arxiv.org" in url:
+            resp.content = b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Agentic RAG</title><id>http://arxiv.org/abs/1</id><summary>Fast paper summary</summary><author><name>Doe</name></author></entry></feed>'
+        elif "wikipedia.org" in url:
+            resp.json = lambda: {"title": "Cairo", "extract": "Capital of Egypt", "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/Cairo"}}}
+        elif "api.github.com/search" in url:
+            resp.json = lambda: {"items": [{"full_name": "microsoft/markitdown", "stargazers_count": 50000, "language": "Python", "description": "Convert docs to md", "html_url": "https://github.com/microsoft/markitdown"}]}
+        elif "raw.githubusercontent.com" in url:
+            resp.text = "# MarkItDown\nPython tool to convert files."
+        elif "pypi.org" in url:
+            resp.json = lambda: {"info": {"name": "fastapi", "version": "0.115.0", "summary": "FastAPI framework", "requires_python": ">=3.8", "home_page": "https://fastapi.tiangolo.com"}}
+        elif "hnrss.org" in url or "rss" in url:
+            resp.content = b"<rss><channel><item><title>AI News</title><link>https://example.com/1</link></item></channel></rss>"
+        elif "youtube.com/oembed" in url:
+            resp.json = lambda: {"title": "Soony Demo", "author_name": "SoonyDev"}
+        elif "youtube.com/watch" in url:
+            resp.text = '<html>"captionTracks":[{"baseUrl":"https://caption.local/tr"}]</html>'
+        elif "caption.local" in url:
+            resp.content = b"<transcript><text>Hello from transcript</text></transcript>"
+        else:
+            resp.text = '<html><body><h1>Site</h1><a href="/docs">Docs</a></body></html>'
+        resp.content = getattr(resp, "content", resp.text.encode("utf-8"))
+        return resp
+
+    def fake_request(method: str, url: str, **_kw):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.content = b'{"status":"ok"}'
+        resp.text = '{"status":"ok"}'
+        return resp
+
+    monkeypatch.setattr(gh_mod.httpx, "get", fake_get)
+    monkeypatch.setattr(gh_mod.httpx, "request", fake_request)
+
+    assert "Clean Page" in reg.execute("github_pack.jina_read_url", {"url": "https://example.com"}, cfg)["text"]
+    assert "Docs" in reg.execute("github_pack.web_sitemap_links", {"url": "https://example.com"}, cfg)["text"]
+    assert "AI News" in reg.execute("github_pack.rss_feed_digest", {"url": "https://hnrss.org/frontpage"}, cfg)["text"]
+    assert "Agentic RAG" in reg.execute("github_pack.arxiv_search", {"query": "rag"}, cfg)["text"]
+    assert "Capital of Egypt" in reg.execute("github_pack.wiki_summary", {"topic": "Cairo"}, cfg)["text"]
+    assert "microsoft/markitdown" in reg.execute("github_pack.github_search", {"query": "markitdown"}, cfg)["text"]
+    assert "Convert docs" in reg.execute("github_pack.github_readme", {"repo": "microsoft/markitdown"}, cfg)["text"] or "MarkItDown" in reg.execute("github_pack.github_readme", {"repo": "microsoft/markitdown"}, cfg)["text"]
+    assert "fastapi" in reg.execute("github_pack.pypi_npm_lookup", {"package": "fastapi"}, cfg)["text"]
+    assert "HTTP 200" in reg.execute("github_pack.http_fetch", {"input": "GET|https://api.example.com/health"}, cfg)["text"]
+    yt_res = reg.execute("github_pack.youtube_transcript", {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}, cfg)
+    assert yt_res["ok"] and "Soony Demo" in yt_res["text"] and "Hello from transcript" in yt_res["text"]
+
+    # 3) Connected Accounts Hub: DPAPI encryption, API CRUD, browser session Chrome launch, prompt binding, & voice test
+    import main as main_mod
+    from config import SettingsManager
+    from storage.db import SoonyDB
+    from workspace.accounts_hub import decrypt_creds_dict, encrypt_creds_dict
+
+    blob = encrypt_creds_dict({"token": "ghp_superSecret12345"})
+    assert blob.startswith(("dpapi:", "b64:")) and "superSecret" not in blob
+    assert decrypt_creds_dict(blob)["token"] == "ghp_superSecret12345"
+
+    test_mgr = SettingsManager(data_dir=tmp_path)
+    test_hub = EventHub(log_dir=tmp_path / "logs2")
+    test_db = SoonyDB(tmp_path / "accts.db")
+
+    monkeypatch.setattr(main_mod, "settings_mgr", test_mgr)
+    monkeypatch.setattr(main_mod, "hub", test_hub)
+    monkeypatch.setattr(main_mod, "db", test_db)
+    monkeypatch.setattr(main_mod.voice_mgr, "start", lambda loop: None)
+    monkeypatch.setattr(main_mod.voice_mgr, "stop", lambda: None)
+    monkeypatch.setattr(main_mod.scheduler, "start", lambda: None)
+    monkeypatch.setattr(main_mod.scheduler, "stop", lambda: None)
+
+    spawned_chrome: list[list[str]] = []
+    import workspace.accounts_hub as ah_mod
+
+    monkeypatch.setattr(ah_mod.subprocess, "Popen", lambda cmd, **_kw: spawned_chrome.append(cmd))
+    monkeypatch.setattr(ah_mod.os.path, "exists", lambda p: "chrome.exe" in p)
+    monkeypatch.setattr(ah_mod.webbrowser, "open", lambda _u: None)
+
+    async def fake_speak(text: str, _s: SoonySettings) -> bool:
+        return bool(text)
+
+    monkeypatch.setattr(main_mod.voice_mgr.tts, "speak", fake_speak)
+
+    with TestClient(main_mod.app) as client:
+        cat = client.get("/accounts").json()
+        assert cat["total"] == 15
+
+        conn_res = client.post(
+            "/accounts/connect",
+            json={"provider": "github", "creds": {"username": "adel", "token": "ghp_secretToken9988"}},
+        ).json()
+        assert conn_res["ok"] is True
+
+        cat2 = client.get("/accounts").json()
+        gh_row = next(a for a in cat2["accounts"] if a["provider"] == "github")
+        assert gh_row["connected"] is True
+        assert "ghp_secretToken9988" not in json.dumps(cat2)
+        assert gh_row["masked_fields"]["token"] == "ghp_...9988"
+
+        # Router prompt sees connected account label without leaking token
+        summary = main_mod._format_connected_accounts_summary()
+        assert "GitHub" in summary and "ghp_secretToken9988" not in summary
+
+        # 1-Click Browser session launches dedicated persistent Chrome profile
+        b_res = client.post("/accounts/youtube/open-login").json()
+        assert b_res["ok"] is True
+        assert spawned_chrome and any("chrome_agent_profile" in arg for arg in spawned_chrome[0])
+
+        # Live Voice Test endpoint
+        tv = client.post("/audio/test-voice", json={"text": "أهلاً يا محمد!"}).json()
+        assert tv["ok"] is True and tv["voice"] == "Leda" and tv["style"] == "soft-lively"
+
+        del_res = client.delete("/accounts/github").json()
+        assert del_res["ok"] is True
+
+        cam_devs = client.get("/camera/devices").json()
+        assert "has_camera" in cam_devs and "devices" in cam_devs
+    test_db.close()
+
+
+def test_ai_image_code_and_game_control_skills(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SOONY_DATA_DIR", str(tmp_path))
+    out_dir = tmp_path / "outputs"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cfg = SoonySettings(
+        gemini_api_key="",
+        outputs_dir=str(out_dir),
+        allowed_directories=[str(tmp_path)],
+        full_pc_control=False,
+    )
+    reg = SkillRegistry()
+    assert reg.match_natural_goal("اعملي صورة لمدينة مستقبلية") == (
+        "creative.generate_image",
+        {"prompt": "لمدينة مستقبلية", "visible": True},
+    )
+
+    # AI Image generation offline procedural poster fallback writes rich (>30KB) PNG; strict mode rejects offline stub
+    import agent.creative as creative_mod
+    from agent.creative import _verify_image_file, generate_image_file
+    from PIL import Image
+
+    monkeypatch.setattr(creative_mod, "_fetch_gemini_image_bytes", lambda *_a, **_kw: asyncio.sleep(0, result=(None, "", "offline")))
+    monkeypatch.setattr(creative_mod, "_fetch_pollinations_image_bytes", lambda *_a, **_kw: asyncio.sleep(0, result=(None, "offline")))
+    monkeypatch.setattr(creative_mod, "_fetch_aihorde_image_bytes", lambda *_a, **_kw: asyncio.sleep(0, result=(None, "offline")))
+
+    img_res = reg.execute("creative.generate_image", {"prompt": "Neon orange orb", "visible": False}, cfg)
+    assert img_res["ok"] is True and Path(img_res["path"]).exists() and len(img_res["base64_png"]) > 100
+    assert Path(img_res["path"]).stat().st_size > 30000
+    assert _verify_image_file(Path(img_res["path"]), min_bytes=25000, min_dim=256) is True
+
+    blank_png = tmp_path / "blank_stub.png"
+    Image.new("RGB", (512, 512), (10, 10, 10)).save(blank_png)
+    assert _verify_image_file(blank_png, min_bytes=25000, min_dim=256) is False
+
+    # Offline strict mode (allow_local_fallback=False) must NOT fake ok=True
+    strict_res = asyncio.run(
+        generate_image_file(
+            "Cyberpunk Cairo",
+            cfg,
+            open_visible=False,
+            allow_local_fallback=False,
+        )
+    )
+    assert strict_res["ok"] is False and strict_res["ai_generated"] is False and strict_res["path"] == ""
+
+    # Code inspect + patch + search_repo + multi_edit + agent self-learning skills
+    code_f = tmp_path / "demo_script.py"
+    r_write = reg.execute("code.patch_file", {"input": f"write|{code_f}|def greet():\n    return 'hi'\n"}, cfg)
+    assert r_write["ok"] is True and code_f.exists()
+    r_insp = reg.execute("code.inspect_file", {"path": str(code_f)}, cfg)
+    assert r_insp["ok"] is True and "def greet()" in r_insp["text"] and r_insp["symbols"] == 1
+    r_patch = reg.execute("code.patch_file", {"input": f"{code_f}|'hi'|'hello team M.A.M'"}, cfg)
+    assert r_patch["ok"] is True and "hello team M.A.M" in code_f.read_text(encoding="utf-8")
+
+    r_srch = reg.execute("code.search_repo", {"path": str(tmp_path), "query": "hello team M.A.M"}, cfg)
+    assert r_srch["ok"] is True and r_srch["count"] >= 1
+    r_me = reg.execute(
+        "code.multi_edit",
+        {"edits": [{"path": str(code_f), "old": "hello team M.A.M", "new": "hello M.A.M v2"}]},
+        cfg,
+    )
+    assert r_me["ok"] is True and "hello M.A.M v2" in code_f.read_text(encoding="utf-8")
+
+    ls_res = reg.execute(
+        "agent.learn_skill",
+        {
+            "name": "ساعة النظام السريعة",
+            "kind": "workflow",
+            "trigger_patterns": ["وقت سريع"],
+            "definition": [{"skill_id": "system.time", "args": {}}],
+        },
+        cfg,
+    )
+    assert ls_res["ok"] is True
+    assert reg.execute("agent.list_learned_skills", {}, cfg)["ok"] is True
+    assert reg.execute("agent.run_learned_skill", {"skill_id": ls_res["skill_id"]}, cfg)["ok"] is True
+    assert reg.execute("agent.self_reflect", {"goal": "test reflection", "succeeded": True}, cfg)["ok"] is True
+
+    # DirectInput Game / System controls (mocked hardware input calls)
+    import agent.cua as cua_mod
+
+    monkeypatch.setattr(cua_mod, "sendinput_key_hold_sync", lambda k, d: k == "w" and d > 0)
+    monkeypatch.setattr(cua_mod, "sendinput_mouse_rel_sync", lambda dx, dy: dx == 120 and dy == -20)
+    assert reg.execute("system.game_control", {"input": "hold|w|0.5"}, cfg)["ok"] is True
+    assert reg.execute("system.game_control", {"input": "move|120|-20"}, cfg)["ok"] is True
+
+    # Round 3 natural triggers & DB/System skills
+    assert reg.match_natural_goal("وطي الصوت خليه 20%") == ("volume.set", {"level": 20})
+    ram_match = reg.match_natural_goal("ايه اللي شغال وبيسحب من الرامات دلوقتي")
+    assert ram_match and ram_match[0] == "system.ram_processes"
+    w_match = reg.match_natural_goal("درجة الحرارة النهارده كام في الاسكندرية")
+    assert w_match and w_match[0] == "system.weather"
+
+    assert reg.execute("db.health_check", {}, cfg)["ok"] is True
+    assert reg.execute("db.backup", {}, cfg)["ok"] is True
+    assert reg.execute("db.search", {"query": "وقت سريع"}, cfg)["ok"] is True
+    ram_res = reg.execute("system.ram_processes", {}, cfg)
+    assert ram_res["ok"] is True and len(ram_res.get("top_processes", [])) >= 1
+
+
+def test_round4_tts_human_media_cloud_learning_and_routes(tmp_path: Path, monkeypatch) -> None:
+    """Verifies Round 4 fixes: zero spoken AI instructions, Fitts mouse simulation, Arabic/multi-clause image+video routing, unified DB sync_outbox, >=60m daily GitHub self-trainer, and /media/file."""
+    from fastapi.testclient import TestClient
+
+    import agent.human_input as hi
+    import audio.tts as tts_mod
+    import main as main_mod
+    from agent.cua import ComputerUseAgent
+    from agent.reasoning import decompose_detailed_goal
+    from agent.self_trainer import SelfTrainer
+    from audio.tts import _strip_ai_instructions_for_speech, clean_text_for_tts
+    from config import SoonySettings
+    from logging_hub import EventHub
+    from router.llm_router import LLMRouter, strip_leaked_ai_instructions
+    from storage.cloud_sync import CloudSyncManager
+    from storage.db import SoonyDB
+
+    # 1. Zero AI instructions ever spoken aloud or returned
+    leaked_sample = (
+        "[ACTIVE TURN LOCK] (HIGHEST PRIORITY): رسالة تستوجب العربية.\n"
+        "CRITICAL VOICE RULES:\n"
+        "1. Read aloud ONLY the exact Arabic text verbatim.\n"
+        "Audio performance direction (Arabic): warm gentle whisper.\n"
+        "أهلاً يا محمد، خلصتلك الصورة! <<EXEC_GOAL>>{\"goal\": \"open img\"}<</EXEC_GOAL>>"
+    )
+    cleaned_tts = clean_text_for_tts(leaked_sample)
+    assert "CRITICAL VOICE RULES" not in cleaned_tts
+    assert "ACTIVE TURN LOCK" not in cleaned_tts
+    assert "Audio performance direction" not in cleaned_tts
+    assert "EXEC_GOAL" not in cleaned_tts
+    assert "أهلاً يا محمد" in cleaned_tts
+    assert _strip_ai_instructions_for_speech("[System Override]\nVOICE CARD: Arabic woman") == ""
+    assert "CRITICAL VOICE RULES" not in strip_leaked_ai_instructions(leaked_sample, strip_exec_tags=True)
+
+    # Verify Arabic TTS prioritizes dedicated verbatim Gemini/Edge over conversational Live WebSocket
+    src_tts = Path(tts_mod.__file__).read_text(encoding="utf-8")
+    idx_gem = src_tts.index("_speak_streamed_gemini(")
+    idx_live = src_tts.index("_speak_streamed_live_gemini(")
+    assert idx_gem < idx_live
+
+    # 2. Human-like Fitts's Law / Bezier mouse & drag/scroll simulation
+    pts = hi.bezier_mouse_path(100, 100, 600, 420, steps=24, seed=42)
+    assert len(pts) >= 20 and pts[-1] == (600, 420)
+    assert any(abs(p[0] - 100) > 10 and abs(p[1] - 100) > 10 for p in pts[1:-1])
+
+    # 3. Arabic & multi-clause image/video detection & planning
+    det_vid = decompose_detailed_goal("اعملي فيديو عن الفضاء وبعدين افتحه")
+    assert det_vid["is_video_gen"] is True and det_vid["is_multi_clause"] is True
+    det_img = decompose_detailed_goal("عايز صورة لقطة بتلعب في حديقة")
+    assert det_img["is_image_gen"] is True
+
+    reg = SkillRegistry()
+    assert reg.match_natural_goal("اعمليلي صورة عن الاهرامات")[0] == "creative.generate_image"
+    vid_m = reg.match_natural_goal("اعملي فيديو عن الفضاء وافتحه")
+    assert vid_m is not None and vid_m[0] == "creative.generate_video" and vid_m[1]["visible"] is True
+
+    # Ensure CUA no longer blocks multi-clause video generation
+    agent_plan_vid = ComputerUseAgent._synthesize_deterministic_multi_clause_plan(
+        None, "اعملي فيديو عن الفضاء وبعدين افتحه", det_vid
+    )
+    assert agent_plan_vid and agent_plan_vid[0]["action"] == "generate_video"
+    agent_plan_img = ComputerUseAgent._synthesize_deterministic_multi_clause_plan(
+        None, "عايز صورة لقطة في الفضاء", det_img
+    )
+    assert agent_plan_img and agent_plan_img[0]["action"] == "generate_image"
+
+    # 4. Unified DB sync_outbox + self_directives + learned_repos + >=60m daily study session
+    db_a = SoonyDB(tmp_path / "instance_a.db")
+    db_b = SoonyDB(tmp_path / "instance_b.db")
+    try:
+        db_a.add_message("s1", "user", "اهلا يا سوني")
+        db_a.upsert_user_preference("favorite_editor", "vscode", category="tools")
+        db_a.add_self_directive(
+            "تحقق من المخرجات",
+            "تأكد دائماً من وجود الملف الفعلي قبل تأكيد الإنشاء للمستخدم.",
+            source_repo="soony/core",
+        )
+        db_a.upsert_learned_repo("browser-use/browser-use", "https://github.com/browser-use/browser-use", stars=50000)
+        sess = db_a.get_or_create_daily_study_session()
+        assert float(sess["target_seconds"]) >= 3600.0
+        stats = db_a.get_sync_stats()
+        assert stats["pending_count"] >= 4 and stats["device_id"]
+
+        snap_a = db_a.export_sync_snapshot()
+        merge_res = db_b.apply_remote_snapshot(snap_a)
+        assert merge_res["applied"] >= 2
+        assert any("soony/core" in d.get("source_repo", "") for d in db_b.list_self_directives())
+
+        # Unconfigured CloudSyncManager must NEVER fake remote success
+        cfg_local = SoonySettings(outputs_dir=str(tmp_path / "outputs"), allowed_directories=[str(tmp_path)])
+        cs = CloudSyncManager(db=db_a, settings=cfg_local)
+        sync_out = asyncio.run(cs.sync_pending())
+        assert sync_out["ok"] is False and sync_out["configured"] is False
+        assert sync_out["status"] == "queued_locally_needs_online_config"
+
+        # 5. Autonomous GitHub self-trainer cycle with mocked GitHub API + safe zip/readme
+        import agent.self_trainer as st_mod
+
+        monkeypatch.setattr(
+            st_mod,
+            "search_github_repositories",
+            lambda _q, **_kw: asyncio.sleep(0, result=[
+                {
+                    "full_name": "demo-org/soony-agent-patterns",
+                    "url": "https://github.com/demo-org/soony-agent-patterns",
+                    "description": "Autonomous python agent workflow toolkit",
+                    "stars": 4200,
+                    "language": "Python",
+                    "default_branch": "main",
+                    "topics": ["agent", "python"],
+                    "size_kb": 120,
+                }
+            ]),
+        )
+        monkeypatch.setattr(
+            st_mod,
+            "fetch_repo_readme_and_meta",
+            lambda _fn, **_kw: asyncio.sleep(0, result="# Agent Patterns\nDivide complex tasks into verifiable steps."),
+        )
+        monkeypatch.setattr(
+            st_mod,
+            "download_repo_safely",
+            lambda fn, root, **_kw: asyncio.sleep(0, result={"ok": True, "local_path": str(Path(root) / fn.replace("/", "__"))}),
+        )
+        trainer = SelfTrainer(db=db_a, settings_mgr=type("SM", (), {"current": cfg_local})(), hub=EventHub())
+        rep = asyncio.run(trainer.run_study_cycle(topic="autonomous python agents", max_seconds=10.0, min_study_credit_sec=2.5))
+        assert rep["ok"] is True and rep["repos_downloaded"] == 1 and rep["directives_added"] >= 1
+        assert trainer.status()["target_minutes"] >= 60
+
+        # Router injects self_directives cleanly
+        rtr = LLMRouter(EventHub())
+        rtr.bind_self_directives_provider(lambda: "- قاعدة ذاتية مخصصة لاختبار التوجيه")
+        assert "قاعدة ذاتية مخصصة" in rtr._get_self_directives_text()
+    finally:
+        db_a.close()
+        db_b.close()
+
+    # 6. Safe /media/file route & /cloud-db/status + /learning/status + /git/status routes
+    out_dir = tmp_path / "outputs"
+    (out_dir / "images").mkdir(parents=True, exist_ok=True)
+    sample_png = out_dir / "images" / "test_preview.png"
+    sample_png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+    monkeypatch.setattr(main_mod.settings_mgr.current, "outputs_dir", str(out_dir))
+    with TestClient(main_mod.app) as client:
+        ok_r = client.get("/media/file", params={"path": str(sample_png)})
+        assert ok_r.status_code == 200 and ok_r.content.startswith(b"\x89PNG")
+        bad_r = client.get("/media/file", params={"path": r"C:\Windows\System32\drivers\etc\hosts"})
+        assert bad_r.status_code == 403
+        assert client.get("/cloud-db/status").status_code == 200
+        l_st = client.get("/learning/status").json()
+        assert int(l_st.get("target_minutes", 0)) >= 60
+        assert client.get("/git/status").status_code == 200
+
