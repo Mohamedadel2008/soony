@@ -381,7 +381,7 @@ def open_anything_on_device(query: str, extra_roots: list[str] | None = None) ->
     norm_q = _norm(target_q)
     raw_norm = _norm(query)
 
-    # 1. Explicit filesystem path or drive letter (e.g., D:\Soony or E:\)
+    # 1. Explicit filesystem path or drive letter (e.g., C:\Projects\App or E:\)
     p_cand = Path(target_q.strip('"')).expanduser()
     if (":\\" in target_q or target_q.startswith(("/", "\\"))) and p_cand.exists():
         kind = "folder" if p_cand.is_dir() else "file"

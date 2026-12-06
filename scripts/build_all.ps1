@@ -10,7 +10,7 @@ $BackendDir = Join-Path $RepoRoot "backend"
 $FrontendDir = Join-Path $RepoRoot "frontend"
 $SpecPath = Join-Path $BackendDir "soony-backend.spec"
 $VersionFile = Join-Path $RepoRoot "VERSION"
-$AppVersion = if (Test-Path $VersionFile) { (Get-Content $VersionFile -Raw).Trim() } else { "1.4.8" }
+$AppVersion = if (Test-Path $VersionFile) { (Get-Content $VersionFile -Raw).Trim() } else { "1.4.10" }
 
 Write-Output "=== Soony Reproducible Build (v$AppVersion) ==="
 

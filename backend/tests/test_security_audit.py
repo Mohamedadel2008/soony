@@ -535,6 +535,15 @@ def test_dynamic_config_helpers_and_zero_runtime_hardcoded_paths() -> None:
                     if pattern.search(code_part):
                         bad_hits.append(f"{fp}:{idx}:{line.strip()}")
 
+    for root_file in (repo_root / "start-soony.bat",):
+        if root_file.is_file():
+            raw_bat = root_file.read_text(encoding="utf-8-sig", errors="replace")
+            if pattern.search(raw_bat):
+                bad_hits.append(f"{root_file}: {raw_bat.strip()}")
+
+    assert not (repo_root / "scripts" / "sync_github_release.ps1").exists()
+    assert not (repo_root / "scripts" / "github_release_helper.py").exists()
+    assert (repo_root / "scripts" / "release.py").is_file()
     assert bad_hits == [], f"Found hardcoded runtime D:\\Soony references: {bad_hits}"
 
 

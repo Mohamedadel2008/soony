@@ -9,7 +9,7 @@ description: Core correctness, media/file validation, cache invalidation, and bu
    - Multi-page research (`deep_research`) must validate generated `.docx`/`.pdf` formatting (RTL `w:bidi` for Arabic) and verify minimum requested page counts rather than truncating silently.
 
 2. **TTS wake-cue cache versioning & prompt isolation:**
-   - Never pass English performance/voice directions inside `contents=` sent to `gemini-*-tts` models; keep delivery guidance in Live `system_instruction` only.
+   - Keep expressive Egyptian Cairo vocal acting instructions strictly inside Live `system_instruction` (`_build_live_tts_instruction`) or Gemini TTS `# DIRECTOR'S NOTES` (`_build_gemini_director_prompt`), NEVER allow unstripped instructions to be spoken aloud (`_strip_ai_instructions_for_speech` + real-time `output_audio_transcription` leak abort guard).
    - Whenever changing cue text, voice formatting, or TTS prompt logic, bump the cache key version in `_cue_cache_key()` and purge stale `data/cache/cue_*.*` files so old poisoned audio cannot replay.
 
 3. **Loopback checks under local HTTP proxies:**
@@ -23,4 +23,4 @@ description: Core correctness, media/file validation, cache invalidation, and bu
    - NEVER delete, overwrite, amend (`git commit --amend`), or force-replace existing GitHub commits, tags, releases, or release assets. Every new change creates a new incremental tag (e.g. `v1.4.7` -> `v1.4.8`) and a brand-new full Release while leaving all previous versions untouched.
 
 6. **Detailed changelog on every commit & GitHub Release:**
-   - Every commit and every GitHub Release uploaded via `scripts/release.py` (or `scripts/sync_github_release.ps1`) must clearly document **what was added (`ما تم إضافته`) and what was modified/fixed (`ما تم تعديله`)** plus the list of touched files (`--details` / `--notes-file`), written strictly as UTF-8 without BOM (`\n` line endings).
+   - Every commit and every GitHub Release uploaded via `scripts/release.py` must clearly document **what was added (`ما تم إضافته`) and what was modified/fixed (`ما تم تعديله`)** plus the list of touched files (`--details` / `--notes-file`), written strictly as UTF-8 without BOM (`\n` line endings).

@@ -637,11 +637,13 @@ def test_round4_tts_human_media_cloud_learning_and_routes(tmp_path: Path, monkey
     assert _strip_ai_instructions_for_speech("[System Override]\nVOICE CARD: Arabic woman") == ""
     assert "CRITICAL VOICE RULES" not in strip_leaked_ai_instructions(leaked_sample, strip_exec_tags=True)
 
-    # Verify Arabic TTS prioritizes dedicated verbatim Gemini/Edge over conversational Live WebSocket
+    # Verify Arabic TTS puts Gemini Live Native Audio FIRST (with acting system_instruction + leak guard)
+    # and falls back to dedicated Gemini TTS Director's Notes without leaking instructions
     src_tts = Path(tts_mod.__file__).read_text(encoding="utf-8")
-    idx_gem = src_tts.index("_speak_streamed_gemini(")
     idx_live = src_tts.index("_speak_streamed_live_gemini(")
-    assert idx_gem < idx_live
+    idx_gem = src_tts.index("_speak_streamed_gemini(")
+    assert idx_live < idx_gem
+    assert "_detect_spoken_instruction_leak" in src_tts
 
     # 2. Human-like Fitts's Law / Bezier mouse & drag/scroll simulation
     pts = hi.bezier_mouse_path(100, 100, 600, 420, steps=24, seed=42)

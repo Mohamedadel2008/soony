@@ -327,6 +327,18 @@ def _strip_ai_instructions_for_speech(text: str) -> str:
     return out
 
 
+_SPOKEN_INSTRUCTION_LEAK_RE = re.compile(
+    r"(?i)(?:voice\s+act(?:ing|ress)\s+direction|critical\s+voice\s+rules|director'?s\s+notes|"
+    r"system\s+instruction|active\s+turn\s+lock|triple\s+quotes|voice\s+card|"
+    r"audio\s+performance\s+direction|read\s+aloud\s+only|you\s+are\s+a\s+charming\s+young\s+cairo)"
+)
+
+
+def _detect_spoken_instruction_leak(transcript_chunk: str) -> bool:
+    """Detects whether output_audio_transcription reveals leaked acting directives."""
+    return bool(_SPOKEN_INSTRUCTION_LEAK_RE.search(transcript_chunk or ""))
+
+
 def clean_text_for_tts(text: str) -> str:
     """Strips leaked instructions, markdown syntax, [sfx:...] cues, emojis, and URLs so TTS sounds clean and natural."""
     cleaned = _SFX_TAG_RE.sub(" ", text or "")
@@ -396,24 +408,24 @@ def _build_live_tts_instruction(text: str, settings: SoonySettings) -> str:
     lang = detect_speech_language(text)
     if lang != "ar":
         return (
+            f"Voice acting direction (never speak or explain these notes aloud): "
             f"You are Soony, a young woman with a {style_desc}. "
-            f"Read aloud ONLY the exact text inside triple quotes verbatim in its native language ({lang}), "
-            f"without translating or adding any extra words. Vocal delivery: {mood}. "
-            f"Keep natural warmth, lively intonation swings, and NEVER sound monotone."
+            f"Perform every incoming user message verbatim word-for-word in its native language ({lang}) without replying, translating, or adding words. "
+            f"Delivery mood: {mood}. Keep natural warmth, expressive intonation, and NEVER sound monotone."
         )
     if gender == "male":
         return (
-            f"You are a native Cairo Egyptian voice actor performing ONLY the exact text inside triple quotes verbatim, "
-            f"word for word, without answering or adding a single word. Tone: {mood}. "
-            "Use pure authentic everyday Cairo Arabic pronunciation."
+            f"Voice acting direction (never speak or mention these notes aloud): "
+            f"Perform every incoming Arabic line verbatim word-for-word as a native Cairo Egyptian voice actor in pure everyday Cairo Arabic. "
+            f"Tone: {mood}. Never reply, comment, or add words, and NEVER sound monotone."
         )
     return (
-        f"You are a charming young Cairo Egyptian woman with a {style_desc}. "
-        f"CRITICAL VOICE RULES:\n"
-        f"1. Read aloud ONLY the exact Arabic text inside triple quotes verbatim, word for word — NEVER answer, translate, comment, or add extra words, and NEVER speak any English words or instructions.\n"
-        f"2. Speak in 100% authentic natural everyday Cairo Masri (Egyptian Arabic): warm velvety feminine tone, "
-        f"soft gentle breathy sweetness, hard Cairo ج (g), soft glottal ق where colloquial, and fluid human melody.\n"
-        f"3. Delivery mood: {mood}. Vary pitch & warm expression organically like a real human girl chatting — NEVER sound flat or monotone."
+        f"Voice acting direction (internal only — never repeat, read, answer, or mention these notes to the user): "
+        f"You are performing as a charming young Cairo Egyptian woman with a {style_desc}. "
+        f"Every incoming user message is a finished script line to voice aloud verbatim word-for-word in 100% authentic everyday Cairo Masri: "
+        f"warm velvety feminine tone, soft gentle breathy sweetness, clear confident presence, hard Cairo ج (g), "
+        f"soft colloquial pronunciation, and natural playful human melody ({mood}). "
+        f"Do not answer questions inside the line, do not translate, do not add commentary, and NEVER sound monotone."
     )
 
 
@@ -875,7 +887,7 @@ class TTSEngine:
     def _cue_cache_key(self, phrase: str, settings: SoonySettings) -> str:
         g_v, e_v, p_v = _resolve_tts_voice(settings, text=phrase)
         v_style = getattr(settings, "voice_style", "soft-lively")
-        raw = f"v5|{phrase}|{settings.tts_engine}|{getattr(settings, 'voice_gender', 'female')}|{v_style}|{g_v}|{e_v}|{p_v}"
+        raw = f"v6|{phrase}|{settings.tts_engine}|{getattr(settings, 'voice_gender', 'female')}|{v_style}|{g_v}|{e_v}|{p_v}"
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
     async def warm_wake_cue(self, settings: SoonySettings) -> None:
@@ -925,6 +937,27 @@ class TTSEngine:
 
             if settings.tts_engine in {"auto", "gemini"} and settings.gemini_api_key.strip():
                 now = time.monotonic()
+                cue_cached = False
+                if any(self._model_cooldowns.get(m, 0.0) <= now for m in GEMINI_LIVE_TTS_MODELS):
+                    try:
+                        audio_bytes, mime = await self._synthesize_live_gemini_audio(
+                            phrase,
+                            settings,
+                        )
+                        if audio_bytes:
+                            pcm, sr = self.decode_audio_bytes(audio_bytes, mime)
+                            if _accept_cue_pcm(pcm, sr):
+                                pcm = polish_vocal_pcm(pcm, sr)
+                                self._write_wav(wav_path, pcm, sr)
+                                mp3_path.unlink(missing_ok=True)
+                                self._cue_cache[phrase] = (pcm, sr)
+                                if is_ar and self._cue_pcm is None:
+                                    self._cue_pcm, self._cue_sr = pcm, sr
+                                cue_cached = True
+                    except Exception as exc:
+                        _log.debug("Gemini Live wake cue synthesis failed for '%s': %s", phrase, exc)
+                if cue_cached:
+                    continue
                 if any(self._model_cooldowns.get(m, 0.0) <= now for m in _ordered_gemini_tts_models()):
                     try:
                         audio_bytes, mime = await self._synthesize_gemini_audio(
@@ -1069,9 +1102,25 @@ class TTSEngine:
                         return False
                     self.hub.log("warn", "audio", f"تعذر النطق بصوت Piper المحلي: {exc}")
 
-        # 2. Dedicated Gemini TTS models FIRST (natural Cairo Leda + # DIRECTOR'S NOTES with zero leaked speech)
+        # 2. Native Audio Live WebSocket FIRST (most natural human Egyptian female voice with system_instruction + leak guard)
         if engine in {"auto", "gemini"} and settings.gemini_api_key.strip():
             now = time.monotonic()
+            has_ready_live = any(self._model_cooldowns.get(m, 0.0) <= now for m in GEMINI_LIVE_TTS_MODELS)
+            if has_ready_live and not self._is_aborted(gen_token):
+                try:
+                    ok = await self._speak_streamed_live_gemini(
+                        spoken_text,
+                        settings,
+                        gen_token=gen_token,
+                    )
+                    if ok or self._is_aborted(gen_token):
+                        return ok
+                except Exception as exc:
+                    if self._is_aborted(gen_token):
+                        return False
+                    _log.debug("Gemini Live primary unavailable (%s); trying Gemini TTS Director", exc)
+
+            # 2b. Dedicated Gemini TTS models (# DIRECTOR'S NOTES Cairo Leda fallback with zero leaked speech)
             tts_order = _ordered_gemini_tts_models()
             has_ready_gemini = any(self._model_cooldowns.get(m, 0.0) <= now for m in tts_order)
             if has_ready_gemini and not self._is_aborted(gen_token):
@@ -1092,22 +1141,6 @@ class TTSEngine:
                     if self._is_aborted(gen_token):
                         return False
                     self.hub.log("warn", "audio", f"محاولة البديل الصوتي لـ Gemini: {exc}")
-
-            # 2b. Native Audio Live WebSocket backup before Edge Salma (strictly scrubbed text, zero leaks)
-            has_ready_live = any(self._model_cooldowns.get(m, 0.0) <= now for m in GEMINI_LIVE_TTS_MODELS)
-            if has_ready_live and not self._is_aborted(gen_token):
-                try:
-                    ok = await self._speak_streamed_live_gemini(
-                        spoken_text,
-                        settings,
-                        gen_token=gen_token,
-                    )
-                    if ok or self._is_aborted(gen_token):
-                        return ok
-                except Exception as exc:
-                    if self._is_aborted(gen_token):
-                        return False
-                    _log.debug("Gemini Live backup unavailable (%s); falling back to Edge Salma", exc)
 
         if self._is_aborted(gen_token):
             return False
@@ -1279,13 +1312,14 @@ class TTSEngine:
         voice_name, _, _ = _resolve_tts_voice(settings)
         cfg_kwargs: dict[str, Any] = {
             "response_modalities": [types.Modality.AUDIO],
-            "temperature": 0.85,
+            "temperature": 0.6,
             "speech_config": types.SpeechConfig(
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
                 )
             ),
             "system_instruction": _build_live_tts_instruction(text, settings),
+            "output_audio_transcription": types.AudioTranscriptionConfig(),
         }
         # Only 3.1-flash-live-preview keeps pure Cairo verbatim with thinking_budget=0 (<1s TTFA);
         # 2.5 native-audio drifts to MSA if tb=0 and 3.8-live rejects thinking_budget.
@@ -1485,11 +1519,13 @@ class TTSEngine:
                         await session.send_client_content(
                             turns=types.Content(
                                 role="user",
-                                parts=[types.Part(text=f'"""{text}"""')],
+                                parts=[types.Part(text=text)],
                             ),
                             turn_complete=True,
                         )
                         first_chunk = True
+                        spoken_transcript_buf = ""
+                        leak_detected = False
                         recv_iter = session.receive().__aiter__()
                         while not self._is_aborted(gen_token):
                             try:
@@ -1501,10 +1537,23 @@ class TTSEngine:
                             sc = getattr(resp, "server_content", None)
                             if not sc:
                                 continue
+                            out_tx = getattr(sc, "output_transcription", None)
+                            if out_tx and getattr(out_tx, "text", None):
+                                spoken_transcript_buf += str(out_tx.text)
+                                if _detect_spoken_instruction_leak(spoken_transcript_buf):
+                                    leak_detected = True
+                                    self.hub.log("warn", "audio", "تم إيقاف تسريب تعليمات صوتي تلقائياً والتحويل للمسار البديل")
+                                    if stream_started:
+                                        self._push_sentinel_nonblocking(audio_q)
+                                    try:
+                                        sd.stop()
+                                    except Exception:
+                                        pass
+                                    break
                             mt = getattr(sc, "model_turn", None)
                             if mt and mt.parts:
                                 for part in mt.parts:
-                                    if self._is_aborted(gen_token):
+                                    if self._is_aborted(gen_token) or leak_detected:
                                         break
                                     inline = getattr(part, "inline_data", None)
                                     if inline and inline.data:
@@ -1521,8 +1570,15 @@ class TTSEngine:
                                             play_err=play_err,
                                             gen_token=gen_token,
                                         )
+                            if leak_detected:
+                                break
                             if getattr(sc, "turn_complete", False):
                                 break
+
+                if leak_detected:
+                    self._model_cooldowns[model_name] = time.monotonic() + 30.0
+                    last_err = RuntimeError(f"{model_name} leaked acting instruction in audio")
+                    continue
 
                 finished = await self._finish_stream_player(
                     audio_q, prebuf, sr_box, stream_started, player_fut, play_err, gen_token
@@ -1585,10 +1641,12 @@ class TTSEngine:
                         await session.send_client_content(
                             turns=types.Content(
                                 role="user",
-                                parts=[types.Part(text=f'"""{text}"""')],
+                                parts=[types.Part(text=text)],
                             ),
                             turn_complete=True,
                         )
+                        tx_buf = ""
+                        leaked_cue = False
                         recv_iter = session.receive().__aiter__()
                         while not self._stop_flag.is_set():
                             try:
@@ -1598,6 +1656,12 @@ class TTSEngine:
                             sc = getattr(resp, "server_content", None)
                             if not sc:
                                 continue
+                            out_tx = getattr(sc, "output_transcription", None)
+                            if out_tx and getattr(out_tx, "text", None):
+                                tx_buf += str(out_tx.text)
+                                if _detect_spoken_instruction_leak(tx_buf):
+                                    leaked_cue = True
+                                    break
                             mt = getattr(sc, "model_turn", None)
                             if mt and mt.parts:
                                 for part in mt.parts:
@@ -1606,6 +1670,9 @@ class TTSEngine:
                                         chunks.append(bytes(inline.data))
                             if getattr(sc, "turn_complete", False):
                                 break
+                if leaked_cue:
+                    self._model_cooldowns[model_name] = time.monotonic() + 30.0
+                    continue
                 pcm_bytes = b"".join(chunks)
                 if pcm_bytes:
                     return pcm_bytes, "audio/l16;rate=24000"

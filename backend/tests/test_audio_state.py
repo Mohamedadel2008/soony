@@ -730,6 +730,8 @@ def test_restored_soft_powerful_cairo_voice_config_and_loudness() -> None:
     from audio.tts import (
         _build_gemini_director_prompt,
         _build_gemini_tts_prompt,
+        _build_live_tts_instruction,
+        _detect_spoken_instruction_leak,
         _ordered_gemini_tts_models,
         normalize_tts_loudness,
         polish_vocal_pcm,
@@ -741,6 +743,12 @@ def test_restored_soft_powerful_cairo_voice_config_and_loudness() -> None:
     assert ordered.index("gemini-3.8-flash-lite-tts") > ordered.index("gemini-3.1-flash-tts-preview")
 
     cfg = SoonySettings(gemini_tts_voice="Leda", voice_gender="female", voice_style="soft-lively")
+    live_dir = _build_live_tts_instruction("أهلاً يا حبي، عامل إيه النهاردة؟", cfg)
+    assert "Cairo" in live_dir
+    assert "CRITICAL VOICE RULES" not in live_dir and "triple quotes" not in live_dir
+    assert _detect_spoken_instruction_leak("Voice acting direction internal only") is True
+    assert _detect_spoken_instruction_leak("أهلاً يا حبي، أنا سوني!") is False
+
     assert _build_gemini_tts_prompt("أهلاً يا حبي!", cfg) == "أهلاً يا حبي!"
     director = _build_gemini_director_prompt("أهلاً يا حبي، أنا سوني!", cfg)
     assert "# DIRECTOR'S NOTES" in director

@@ -109,7 +109,11 @@ npm run pack:dir
 npm run pack:installer
 ```
 
-`electron/beforePack.cjs` verifies that `backend/dist/soony-backend/soony-backend.exe` exists before packaging.
+`electron/beforePack.cjs` automatically builds the standalone Python backend (`backend/dist/soony-backend/soony-backend.exe`) if not yet built before Electron packages it, so running `npm run pack:dir` or `npm run pack:installer` works directly from a clean repository.
+
+## Launching Source Build (Windows)
+
+On Windows you can also run `start-soony.bat` from anywhere you cloned the repository (`%~dp0` resolves paths dynamically).
 
 ---
 
@@ -125,7 +129,7 @@ npm run pack:installer
 
 ## Releasing (Cumulative & Non-Destructive)
 
-Use the canonical release script [scripts/release.py](scripts/release.py) (or its thin PowerShell wrapper [scripts/sync_github_release.ps1](scripts/sync_github_release.ps1)):
+Use the canonical release script [scripts/release.py](scripts/release.py):
 
 ```bash
 python scripts/release.py --message "feat(soony): release summary" --details "- Change details"
