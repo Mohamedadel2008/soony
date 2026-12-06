@@ -17,3 +17,9 @@ description: Core correctness, media/file validation, cache invalidation, and bu
 
 4. **Paired rebuild before live packaged testing:**
    - After editing backend Python files or frontend/Electron files, stop running `Soony` / `soony-backend` processes first, then run both `pyinstaller.exe -y D:\Soony\backend\soony-backend.spec` and `npm run pack:dir` (in `D:\Soony\frontend`) before running live tests against `D:\Soony\release-app\win-unpacked\Soony.exe`.
+
+5. **Cumulative non-destructive GitHub releases (`Mohamedadel2008/soony`):**
+   - NEVER delete, overwrite, amend, or `--force` push existing GitHub commits, tags, releases, or release assets. Every new change creates a new incremental tag (e.g. `v1.4.6` -> `v1.4.7`) and a brand-new full Release while leaving all previous versions untouched.
+
+6. **Detailed changelog on every commit & GitHub Release:**
+   - Every commit and every GitHub Release uploaded via `D:\Soony\scripts\sync_github_release.ps1` must clearly document **what was added (`ما تم إضافته`) and what was modified/fixed (`ما تم تعديله`)** plus the list of touched files (`-Details` / `-NotesFile`).

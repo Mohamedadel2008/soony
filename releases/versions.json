@@ -1,23 +1,35 @@
 ﻿[
     {
-        "version":  "v1.4.5",
-        "message":  "release(soony): v1.4.5 non-chunked asset upload and verified Windows bundle",
-        "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.5.zip",
-        "created_at":  "2026-12-06T14:07:55.9671485+02:00"
+        "version":  "v1.4.6",
+        "message":  "feat(release): non-destructive cumulative GitHub releases with detailed changelog (v1.4.6)",
+        "details":  "- منع استبدال أو حذف أي إصدار أو وسم سابق على GitHub (إزالة --force والتحقق المسبق من عدم تكرار الوسم).\n- توليد ملاحظات إصدار تفصيلية (\releases/notes-v1.4.6.md) توضح ما تم إضافته وتعديله والملفات المتأثرة وسجل الالتزامات تلقائياً في كل رفع.\n- توثيق قواعد الإطلاق التراكمي وسجل التغييرات داخل .agents/rules/soony-verification.md وسكربتي scripts/sync_github_release.ps1 وscripts/github_release_helper.py.\n- شمل الإصدار السابق كامل ترقيات v1.4: عزل تعليمات AI عن النطق (\tts.py، \u000b4| cache)، تفعيل توليد الصور والفيديو العربي ومتعدد الجمل وعرضهما داخل الشات (skills.py، creative.py، cua.py، /media/file، ChatView.tsx)، محاكاة Fitts البشرية للماوس والكتابة (human_input.py، ui_auto.py)، قاعدة البيانات الموحدة الأونلاين (db.py، cloud_sync.py، soony_central_schema.sql)، والتعلم الذاتي اليومي \u003e=60 دقيقة من GitHub (self_trainer.py، github_skills.py، scheduler.py).",
+        "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.6.zip",
+        "created_at":  "2026-12-06T14:22:30.1492435+02:00"
     },
     {
         "value":  [
                       {
-                          "version":  "v1.4.4",
-                          "message":  "release(soony): v1.4.4 verified source and packaged Windows build",
-                          "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.4.zip",
-                          "created_at":  "2026-12-06T13:56:38.3929797+02:00"
+                          "version":  "v1.4.5",
+                          "message":  "release(soony): v1.4.5 non-chunked asset upload and verified Windows bundle",
+                          "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.5.zip",
+                          "created_at":  "2026-12-06T14:07:55.9671485+02:00"
                       },
                       {
-                          "version":  "v1.4.3",
-                          "message":  "fix(soony): v1.4.3 self_trainer closed-DB recovery \u0026 paused scheduler fix",
-                          "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.3.zip",
-                          "created_at":  "2026-12-06T13:42:36.3454188+02:00"
+                          "value":  [
+                                        {
+                                            "version":  "v1.4.4",
+                                            "message":  "release(soony): v1.4.4 verified source and packaged Windows build",
+                                            "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.4.zip",
+                                            "created_at":  "2026-12-06T13:56:38.3929797+02:00"
+                                        },
+                                        {
+                                            "version":  "v1.4.3",
+                                            "message":  "fix(soony): v1.4.3 self_trainer closed-DB recovery \u0026 paused scheduler fix",
+                                            "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.3.zip",
+                                            "created_at":  "2026-12-06T13:42:36.3454188+02:00"
+                                        }
+                                    ],
+                          "Count":  2
                       }
                   ],
         "Count":  2
