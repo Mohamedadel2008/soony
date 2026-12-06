@@ -20,9 +20,12 @@ if (-not (git config user.email)) {
     git config user.email "soony@local.mam" | Out-Null
 }
 
-# Safety guard: never stage live secrets in data/settings.json or active .swarm runtime files
+# Safety guard: never stage live secrets in data/settings.json, license_codes_50.txt, or active .swarm runtime files
 if (Test-Path "data\settings.json") {
     git rm -r --cached --ignore-unmatch "data/settings.json" | Out-Null
+}
+if (Test-Path "data\license_codes_50.txt") {
+    git rm -r --cached --ignore-unmatch "data/license_codes_50.txt" | Out-Null
 }
 git rm -r --cached --ignore-unmatch ".swarm" ".swarm-worktrees" | Out-Null
 
@@ -67,6 +70,7 @@ $history | ConvertTo-Json -Depth 4 | Set-Content -Path $manifestPath -Encoding U
 
 # Collect pending changes description & generate release notes BEFORE committing so working tree stays clean
 git add -A
+git reset HEAD -- "data/settings.json" "data/license_codes_50.txt" 2>$null | Out-Null
 $stagedList = @(git diff --cached --name-status | ForEach-Object { "- ``$_``" })
 $commitLogLines = if ($prevTag) {
     @(git log "$prevTag..HEAD" --oneline | ForEach-Object { "- $_" })
@@ -99,6 +103,7 @@ $changedFilesSection
 Set-Content -Path $notesFile -Value $releaseNotes -Encoding UTF8
 
 git add -A
+git reset HEAD -- "data/settings.json" "data/license_codes_50.txt" 2>$null | Out-Null
 $commitBody = if ($Details.Trim()) { "$Message`n`n$Details" } else { $Message }
 $staged = git diff --cached --name-only
 if ($staged) {
@@ -119,6 +124,13 @@ git tag $Version | Out-Null
 Write-Output "LOCAL_TAG=$Version COMMIT=$commitSha ZIP=$zipPath"
 
 $assets = @($zipPath)
+$setupExe = Get-ChildItem "D:\Soony\release-app\Soony-Setup-*.exe" -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending |
+    Select-Object -First 1
+if ($setupExe -and (Test-Path $setupExe.FullName)) {
+    $assets += $setupExe.FullName
+    Write-Output "SETUP_INSTALLER=$($setupExe.FullName)"
+}
 $exeZip = Join-Path $releasesDir "soony-win-$Version.zip"
 if ($IncludePackagedZip -and (Test-Path "D:\Soony\release-app\win-unpacked\Soony.exe")) {
     if (Test-Path $exeZip) { Remove-Item $exeZip -Force }

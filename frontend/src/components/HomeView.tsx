@@ -245,6 +245,26 @@ export function HomeView({
     }
   };
 
+  const openArtifactPath = async (filePath: string, reveal: boolean) => {
+    if (reveal && window.soonyDesktop?.showInFolder) {
+      window.soonyDesktop.showInFolder(filePath);
+      return;
+    }
+    if (!reveal && window.soonyDesktop?.openPath) {
+      window.soonyDesktop.openPath(filePath);
+      return;
+    }
+    try {
+      await fetch(`${API_BASE}/outputs/open`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: filePath, reveal }),
+      });
+    } catch {
+      // ignore offline
+    }
+  };
+
   const handleTransform = async (action: string) => {
     if (!transformText.trim() || transforming) return;
     setTransforming(true);
@@ -259,9 +279,11 @@ export function HomeView({
       if (res.ok) {
         const d = await res.json();
         setTransformResult(d.result || "");
+      } else {
+        setTransformResult("تعذر تحويل النص الآن — جرب لاحقاً.");
       }
     } catch {
-      // ignore
+      setTransformResult("تعذر الاتصال بخادم التحويل حالياً.");
     }
     setTransforming(false);
     setActiveTransformAction(null);
@@ -276,7 +298,13 @@ export function HomeView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query: webQuery, fact_check: factCheck }),
       });
-      if (res.ok) setWebResult(await res.json());
+      if (res.ok) {
+        setWebResult(await res.json());
+      } else {
+        setWebResult({ answer: "تعذر إتمام البحث الآن — تحقق من اتصال الإنترنت أو المفاتيح.", sources: [] });
+      }
+    } catch {
+      setWebResult({ answer: "تعذر الاتصال بخادم البحث حالياً.", sources: [] });
     } finally {
       setSearchingWeb(false);
     }
@@ -303,7 +331,7 @@ export function HomeView({
         });
       }
     } catch {
-      // ignore offline
+      setCameraResult({ device: "الكاميرا", image_base64: "", answer: "تعذر الوصول للكاميرا حالياً." });
     } finally {
       setCameraBusy(false);
     }
@@ -761,7 +789,7 @@ export function HomeView({
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
                     <button
                       type="button"
-                      onClick={() => window.soonyDesktop?.openPath(agentLastResult.output_path!)}
+                      onClick={() => void openArtifactPath(agentLastResult.output_path!, false)}
                       className="px-3 py-1 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 font-bold inline-flex items-center gap-1"
                     >
                       <ExternalLink className="w-3 h-3" aria-hidden="true" />
@@ -769,7 +797,7 @@ export function HomeView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => window.soonyDesktop?.showInFolder(agentLastResult.output_path!)}
+                      onClick={() => void openArtifactPath(agentLastResult.output_path!, true)}
                       className="px-3 py-1 rounded-full chip-neutral font-bold inline-flex items-center gap-1"
                     >
                       <FolderOpen className="w-3 h-3" aria-hidden="true" />

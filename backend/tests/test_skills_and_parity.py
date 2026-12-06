@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,9 +19,9 @@ from router.llm_router import LLMRouter
 
 def test_skill_registry_catalog_and_natural_matching() -> None:
     reg = SkillRegistry()
-    assert reg.count == 166
+    assert reg.count == 169
     catalog = reg.list_catalog({"system.specs": 3})
-    assert len(catalog) == 166
+    assert len(catalog) == 169
     specs_entry = next(item for item in catalog if item["id"] == "system.specs")
     assert specs_entry["runs"] == 3
     for entry in catalog:
@@ -226,7 +228,7 @@ def test_parity_api_routes_and_mode_briefing(monkeypatch: pytest.MonkeyPatch, tm
 
     with TestClient(main_mod.app) as client:
         sk = client.get("/skills?family=system&q=uptime").json()
-        assert sk["total"] == 166
+        assert sk["total"] == 169
         assert any(s["id"] == "system.uptime" for s in sk["skills"])
 
         run_res = client.post("/skills/run", json={"skill_id": "system.specs", "args": {}}).json()
@@ -235,7 +237,7 @@ def test_parity_api_routes_and_mode_briefing(monkeypatch: pytest.MonkeyPatch, tm
 
         # Analytics & Multi-Skill Workflows
         ana = client.get("/skills/analytics").json()
-        assert ana["total_skills"] == 166 and ana["total_runs"] >= 1
+        assert ana["total_skills"] == 169 and ana["total_runs"] >= 1
         wfs = client.get("/workflows").json()
         assert len(wfs) >= 3
         wf_created = client.post(
@@ -305,7 +307,7 @@ def test_github_30_mega_skills_and_connected_accounts_hub(
         full_pc_control=False,
     )
     reg = SkillRegistry()
-    assert reg.count == 166
+    assert reg.count == 169
     mega_specs = [s for s in reg._specs if s.id.startswith(("github_pack.", "accounts."))]
     assert len(mega_specs) == 30
 
@@ -753,4 +755,167 @@ def test_round4_tts_human_media_cloud_learning_and_routes(tmp_path: Path, monkey
         l_st = client.get("/learning/status").json()
         assert int(l_st.get("target_minutes", 0)) >= 60
         assert client.get("/git/status").status_code == 200
+
+
+def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, monkeypatch) -> None:
+    import main as main_mod
+    from agent.religious_knowledge import lookup_religious_knowledge
+    from agent.skills import SkillRegistry
+    from storage.db import SoonyDB
+
+    # 1. 50-code license seeding, 1-IP binding & cross-instance sync
+    db_a = SoonyDB(tmp_path / "lic_a.db")
+    db_b = SoonyDB(tmp_path / "lic_b.db")
+    try:
+        db_a.ensure_license_codes_seeded(50)
+        codes_a = db_a.list_license_codes(include_codes=True)
+        assert len(codes_a) == 50
+        code_strs = [str(c.get("code") or "") for c in codes_a]
+        assert len(set(code_strs)) == 50
+        assert all(re.fullmatch(r"[A-Z0-9]{8}", c) for c in code_strs)
+
+        code0 = code_strs[0]
+        res_ok = db_a.activate_license_code(code0, client_ip="192.168.1.10", current_version="1.4.7")
+        assert res_ok["ok"] is True and res_ok["activated"] is True and res_ok["bound_ip"] == "192.168.1.10"
+
+        # Same IP verification succeeds idempotently
+        res_same = db_a.activate_license_code(code0, client_ip="192.168.1.10", current_version="1.4.7")
+        assert res_same["ok"] is True and res_same["activated"] is True
+
+        # Cross-instance sync transfers bound_ip enforcement to peer instance db_b
+        snap = db_a.export_sync_snapshot()
+        db_b.apply_remote_snapshot(snap)
+
+        # 2. Safe 3-strike IP mismatch escalation on db_b (Attempt 1 -> 2 -> 3 lock)
+        att1 = db_b.activate_license_code(code0, client_ip="10.0.0.99", current_version="1.4.7")
+        assert att1["ok"] is False and att1["error_code"] == "ip_mismatch" and att1["attempt"] == 1 and att1["locked"] is False
+
+        att2 = db_b.activate_license_code(code0, client_ip="10.0.0.99", current_version="1.4.7")
+        assert att2["ok"] is False and att2["error_code"] == "contact_author" and att2["attempt"] == 2
+        assert att2.get("whatsapp") == "@mo7amed3dl" and att2["locked"] is False
+
+        att3 = db_b.activate_license_code(code0, client_ip="10.0.0.99", current_version="1.4.7")
+        assert att3["ok"] is False and att3["error_code"] == "app_locked_violation" and att3["attempt"] >= 3
+        assert att3["locked"] is True and att3["app_locked"] is True and att3.get("whatsapp") == "@mo7amed3dl"
+        assert db_b.is_app_locked() is True
+
+        # 3. Verified Islamic knowledge corpus across all 5 categories + non-religious precision
+        q_quran = lookup_religious_knowledge("ما تفسير وفضل آية الكرسي")
+        assert q_quran["matched"] is True and "quran" in q_quran["categories"]
+        q_azkar = lookup_religious_knowledge("اذكار الصباح كاملة")
+        assert q_azkar["matched"] is True and "azkar" in q_azkar["categories"]
+        q_hadith = lookup_religious_knowledge("حديث عن بر الوالدين")
+        assert q_hadith["matched"] is True and "hadith" in q_hadith["categories"]
+        q_fiqh = lookup_religious_knowledge("شروط وفروض الوضوء")
+        assert q_fiqh["matched"] is True and "fiqh" in q_fiqh["categories"]
+        q_seerah = lookup_religious_knowledge("غزوة بدر والسيرة النبوية")
+        assert q_seerah["matched"] is True and "seerah" in q_seerah["categories"]
+        q_non_rel = lookup_religious_knowledge("اكتب سكريبت بايثون لفرز الملفات")
+        assert q_non_rel["matched"] is False
+
+        # 4. Seeded religious memories use tier="archive" and never crowd non-religious /chat prompts
+        seeded_cnt = db_a.seed_religious_memories_once()
+        assert seeded_cnt >= 20
+        assert db_a.seed_religious_memories_once() == 0
+        arch_mems = db_a.list_memories(tier="archive", limit=200)
+        assert len(arch_mems) >= 20 and all(m["tier"] == "archive" and m["category"] == "religion" for m in arch_mems)
+
+        db_a.add_memory("يفضل المستخدم لغة Python دائماً", tier="core", category="explicit")
+        captured_mem_kwargs: list[list[dict[str, Any]]] = []
+
+        class _StubReply:
+            text = "إليك شرح async في Python."
+            model_used = "stub-fast"
+            provider = "stub"
+            speed_tier = "fast"
+            latency_ms = 12.0
+
+        async def _fake_generate(*_args, **kwargs):
+            captured_mem_kwargs.append(list(kwargs.get("memories") or []))
+            return _StubReply()
+
+        monkeypatch.setattr(main_mod, "db", db_a)
+        monkeypatch.setattr(main_mod, "_export_license_codes_to_file", lambda _codes=None: tmp_path / "license_codes_50.txt")
+        monkeypatch.setattr(main_mod.settings_mgr.current, "auto_memory_extraction", False)
+        monkeypatch.setattr(main_mod.router, "generate", _fake_generate)
+
+        # 5. Skills 169 & Round 5 FastAPI routes + mocked /app/check-updates
+        cfg_r5 = SoonySettings(outputs_dir=str(tmp_path / "outputs"), allowed_directories=[str(tmp_path)])
+        reg = SkillRegistry()
+        assert reg.count == 169
+        assert reg.match_natural_goal("ما فضل آية الكرسي")[0] == "religion.ask"
+        assert reg.match_natural_goal("اذكار الصباح")[0] == "religion.azkar"
+        assert reg.match_natural_goal("حالة التفعيل")[0] == "license.status"
+
+        assert reg.execute("religion.ask", {"query": "آية الكرسي"}, cfg_r5)["ok"] is True
+        assert reg.execute("religion.azkar", {"topic": "الصباح"}, cfg_r5)["ok"] is True
+        assert reg.execute("license.status", {}, cfg_r5)["ok"] is True
+
+        class _FakeResp:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {
+                    "tag_name": f"v{main_mod.SOONY_APP_VERSION}",
+                    "html_url": f"https://github.com/Mohamedadel2008/soony/releases/tag/v{main_mod.SOONY_APP_VERSION}",
+                }
+
+        class _FakeAsyncClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, *_args, **_kwargs):
+                return _FakeResp()
+
+        monkeypatch.setattr(main_mod.httpx, "AsyncClient", _FakeAsyncClient)
+
+        with TestClient(main_mod.app) as client:
+            chat_r = client.post("/chat", json={"prompt": "اشرحلي async في بايثون", "disable_screen": True})
+            assert chat_r.status_code == 200
+            assert captured_mem_kwargs
+            injected = captured_mem_kwargs[-1]
+            assert any("Python" in str(m.get("content") or "") for m in injected)
+            assert all(m.get("tier") != "archive" and m.get("category") != "religion" for m in injected)
+
+            lic_st = client.get("/license/status", params={"client_ip": "192.168.1.10"})
+            assert lic_st.status_code == 200
+            lic_j = lic_st.json()
+            assert lic_j["total_codes"] == 50 and lic_j["activated"] is True
+
+            lic_codes = client.get("/license/codes", params={"export": True})
+            assert lic_codes.status_code == 200 and lic_codes.json()["total"] == 50
+
+            rel_s = client.get("/religion/search", params={"q": "آية الكرسي"})
+            assert rel_s.status_code == 200 and rel_s.json()["matched"] is True
+
+            rel_a = client.post("/religion/ask", json={"q": "أذكار الصباح"})
+            assert rel_a.status_code == 200 and rel_a.json()["ok"] is True and rel_a.json()["matched"] is True
+            assert rel_a.json()["answer"].strip() != ""
+
+            upd_r = client.get("/app/check-updates")
+            assert upd_r.status_code == 200
+            upd_j = upd_r.json()
+            assert upd_j["current_version"] == main_mod.SOONY_APP_VERSION
+            assert upd_j["update_available"] is False and "releases" in upd_j["release_url"]
+
+            # Locked app blocks /chat and /agent/run cleanly with HTTP 403
+            monkeypatch.setattr(main_mod, "db", db_b)
+            locked_chat = client.post("/chat", json={"prompt": "اهلا", "disable_screen": True})
+            assert locked_chat.status_code == 403
+            assert locked_chat.json()["detail"]["error"] == "app_locked"
+            assert locked_chat.json()["detail"]["whatsapp"] == "@mo7amed3dl"
+
+            locked_agent = client.post("/agent/run", json={"goal": "افتح النوتباد", "confirm": True})
+            assert locked_agent.status_code == 403
+            assert locked_agent.json()["detail"]["error"] == "app_locked"
+    finally:
+        db_a.close()
+        db_b.close()
 

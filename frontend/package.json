@@ -1,6 +1,6 @@
 {
   "name": "soony-desktop",
-  "version": "0.1.0",
+  "version": "1.4.7",
   "private": true,
   "type": "module",
   "description": "Soony (سوني) - Open-Source Windows Desktop AI Assistant",
@@ -12,6 +12,7 @@
     "build": "vite build",
     "test": "vitest run",
     "pack:dir": "vite build && electron-builder --win dir",
+    "pack:installer": "vite build && electron-builder --win nsis",
     "preview": "vite preview --port 5179"
   },
   "build": {
@@ -40,8 +41,21 @@
           "arch": [
             "x64"
           ]
+        },
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
         }
       ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Soony-Setup-${version}.exe"
     }
   },
   "dependencies": {

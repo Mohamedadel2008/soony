@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import mimetypes
 import os
 import subprocess
 from pathlib import Path
@@ -154,20 +155,35 @@ def main() -> int:
             if not ap_file.exists() or not ap_file.is_file():
                 continue
             sz = ap_file.stat().st_size
-            print(f"UPLOADING={ap_file.name} BYTES={sz}...", flush=True)
+            ext = ap_file.suffix.lower()
+            if ext == ".zip":
+                ctype = "application/zip"
+            elif ext in {".exe", ".msi", ".bin"}:
+                ctype = "application/octet-stream"
+            else:
+                ctype = mimetypes.guess_type(ap_file.name)[0] or "application/octet-stream"
+            print(f"UPLOADING={ap_file.name} BYTES={sz} MIME={ctype}...", flush=True)
             hdrs = {
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/vnd.github+json",
-                "Content-Type": "application/zip",
+                "Content-Type": ctype,
+                "Content-Length": str(sz),
                 "User-Agent": "SoonyReleaseSync/1.4",
             }
-            payload_bytes = ap_file.read_bytes()
+
+            def _iter_chunks(path_obj: Path, chunk_size: int = 1024 * 1024):
+                with path_obj.open("rb") as fh:
+                    while True:
+                        blk = fh.read(chunk_size)
+                        if not blk:
+                            break
+                        yield blk
+
             up_r = hc.post(
                 f"{upload_base}?name={ap_file.name}",
                 headers=hdrs,
-                content=payload_bytes,
+                content=_iter_chunks(ap_file),
             )
-            del payload_bytes
             if up_r.status_code not in (200, 201):
                 print(f"ASSET_UPLOAD_FAILED ({ap_file.name}): HTTP {up_r.status_code}: {up_r.text[:220]}", flush=True)
                 return 1

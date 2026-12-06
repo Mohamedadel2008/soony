@@ -437,6 +437,122 @@ async def _background_app_catalog_warmup() -> None:
         pass
 
 
+def _read_app_version() -> str:
+    try:
+        pkg_path = Path(__file__).resolve().parent.parent / "frontend" / "package.json"
+        if pkg_path.exists():
+            data = json.loads(pkg_path.read_text(encoding="utf-8"))
+            v = str(data.get("version") or "").strip()
+            if v:
+                return v
+    except Exception:
+        pass
+    return "1.4.7"
+
+
+SOONY_APP_VERSION = _read_app_version()
+
+
+def _export_license_codes_to_file(codes: list[dict[str, Any]] | None = None) -> Path | None:
+    try:
+        items = codes if codes is not None else (db.list_license_codes(include_codes=True) if hasattr(db, "list_license_codes") else [])
+        if not items:
+            return None
+        out_file = settings_mgr.data_dir / "license_codes_50.txt"
+        lines = [
+            f"# Soony Activation Codes (Total={len(items)}, 1 IP per code)",
+            "# Generated locally outside Git — keep private for authorized distribution.",
+            "",
+        ]
+        for idx, row in enumerate(items, start=1):
+            code_val = str(row.get("code") or "").strip()
+            st = str(row.get("status") or "unused").strip()
+            bip = str(row.get("bound_ip") or "").strip()
+            suffix = f" [{st}{f' @ {bip}' if bip else ''}]"
+            lines.append(f"{idx:02d}. {code_val}{suffix}")
+        out_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return out_file
+    except Exception:
+        return None
+
+
+def _seed_startup_data_sync() -> None:
+    try:
+        if hasattr(db, "ensure_license_codes_seeded"):
+            db.ensure_license_codes_seeded(50)
+            _export_license_codes_to_file()
+    except Exception:
+        pass
+    try:
+        if hasattr(db, "seed_religious_memories_once"):
+            db.seed_religious_memories_once()
+    except Exception:
+        pass
+
+
+async def _background_seed_startup() -> None:
+    await asyncio.sleep(0.05)
+    try:
+        await asyncio.to_thread(_seed_startup_data_sync)
+    except Exception:
+        pass
+
+
+def _is_app_locked_now() -> bool:
+    if hasattr(db, "is_app_locked"):
+        try:
+            return bool(db.is_app_locked())
+        except Exception:
+            pass
+    if hasattr(db, "get_license_status"):
+        try:
+            st = db.get_license_status(current_version=SOONY_APP_VERSION) or {}
+            return bool(st.get("app_locked"))
+        except TypeError:
+            try:
+                st = db.get_license_status() or {}
+                return bool(st.get("app_locked"))
+            except Exception:
+                pass
+        except Exception:
+            pass
+    return False
+
+
+def _raise_if_app_locked() -> None:
+    if _is_app_locked_now():
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "app_locked",
+                "app_locked": True,
+                "whatsapp": "@mo7amed3dl",
+                "message": "تم قفل تشغيل تطبيق سوني على هذه النسخة نظراً لمخالفة المعلومات وتكرار محاولة التفعيل على IP مختلف. للمراجعة تواصل مع @mo7amed3dl.",
+            },
+        )
+
+
+def _resolve_client_ip(raw_request: Request | None, explicit_ip: str = "") -> str:
+    clean = (explicit_ip or "").strip()
+    if clean:
+        return clean
+    if raw_request is not None:
+        fwd = (raw_request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        if fwd and fwd not in {"127.0.0.1", "::1", "localhost"}:
+            return fwd
+        host = getattr(getattr(raw_request, "client", None), "host", "") or ""
+        if host and host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
+            return host
+    if hasattr(db, "get_local_primary_ip"):
+        try:
+            ip = str(db.get_local_primary_ip() or "").strip()
+            if ip:
+                return ip
+        except Exception:
+            pass
+    return "127.0.0.1"
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     loop = asyncio.get_running_loop()
@@ -447,9 +563,11 @@ async def lifespan(app: FastAPI):
     health_task = asyncio.create_task(_health_publisher())
     warm_task = asyncio.create_task(_warm_router_clients())
     app_scan_task = asyncio.create_task(_background_app_catalog_warmup())
+    seed_task = asyncio.create_task(_background_seed_startup())
     try:
         yield
     finally:
+        seed_task.cancel()
         app_scan_task.cancel()
         warm_task.cancel()
         health_task.cancel()
@@ -459,7 +577,7 @@ async def lifespan(app: FastAPI):
         db.close()
 
 
-app = FastAPI(title="Soony Backend", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="Soony Backend", version=SOONY_APP_VERSION, lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -639,6 +757,7 @@ async def get_session_messages(session_id: str) -> list[dict[str, Any]]:
 
 @app.post("/chat")
 async def post_chat(req: ChatRequest, raw_request: Request) -> Any:
+    _raise_if_app_locked()
     cfg = settings_mgr.current
     session_id = req.session_id
     if not session_id and not cfg.incognito:
@@ -694,22 +813,31 @@ async def post_chat(req: ChatRequest, raw_request: Request) -> Any:
     if cfg.incognito:
         memories = []
     else:
-        all_mems = db.list_memories(limit=24) or []
-        lesson_cats = {"reflection", "lesson", "learned_skill", "skill", "procedural", "error_fix"}
+        all_mems = db.list_memories(limit=120) or []
+        excluded_cats = {
+            "reflection",
+            "lesson",
+            "learned_skill",
+            "skill",
+            "procedural",
+            "error_fix",
+            "religion",
+        }
         core_mems = [
             m
             for m in all_mems
             if str(m.get("tier") or "").lower() == "core"
-            and str(m.get("category") or "").lower() not in lesson_cats
+            and str(m.get("category") or "").lower() not in excluded_cats
+            and str(m.get("app_context") or "").lower() != "islam"
         ]
-        other_mems = [
+        working_mems = [
             m
             for m in all_mems
-            if m not in core_mems
-            and str(m.get("tier") or "").lower() not in lesson_cats
-            and str(m.get("category") or "").lower() not in lesson_cats
+            if str(m.get("tier") or "").lower() == "working"
+            and str(m.get("category") or "").lower() not in excluded_cats
+            and str(m.get("app_context") or "").lower() != "islam"
         ]
-        memories = (core_mems[:8] + other_mems[:4])[:12]
+        memories = (core_mems[:8] + working_mems[:4])[:12]
 
     snapshot = None
     privacy_note = ""
@@ -906,6 +1034,7 @@ async def _speak_and_reset(text: str) -> None:
 # ---------------- Live Computer Use Agent & Safety Gate ----------------
 @app.post("/agent/run")
 async def run_agent(payload: dict[str, Any]) -> dict[str, Any]:
+    _raise_if_app_locked()
     goal = str(payload.get("goal", "")).strip()
     if not goal:
         return {"ok": False, "message": "اكتب المهمة المطلوب تنفيذها أولاً"}
@@ -2190,6 +2319,198 @@ async def run_git_sync(payload: dict[str, Any] | None = None) -> dict[str, Any]:
 
     result = await asyncio.to_thread(_sync_exec)
     return {**status, **result}
+
+
+@app.get("/license/status")
+async def get_license_status_endpoint(raw_request: Request, client_ip: str = "") -> dict[str, Any]:
+    if hasattr(db, "ensure_license_codes_seeded"):
+        try:
+            db.ensure_license_codes_seeded(50)
+        except Exception:
+            pass
+    ip = _resolve_client_ip(raw_request, client_ip)
+    if hasattr(db, "get_license_status"):
+        try:
+            return db.get_license_status(current_version=SOONY_APP_VERSION, client_ip=ip)
+        except TypeError:
+            return db.get_license_status()
+    return {
+        "total_codes": 0,
+        "activated": True,
+        "activated_code": "",
+        "bound_ip": ip,
+        "current_ip": ip,
+        "needs_activation": False,
+        "app_locked": False,
+        "mismatch_attempts": 0,
+        "version": SOONY_APP_VERSION,
+    }
+
+
+@app.post("/license/activate")
+async def activate_license_endpoint(payload: dict[str, Any], raw_request: Request) -> dict[str, Any]:
+    code = str(payload.get("code") or "").strip().upper()
+    ip = _resolve_client_ip(raw_request, str(payload.get("client_ip") or ""))
+    if hasattr(db, "ensure_license_codes_seeded"):
+        try:
+            db.ensure_license_codes_seeded(50)
+        except Exception:
+            pass
+    # Pull remote central license bindings first when online sync is configured
+    mgr = _get_cloud_sync_instance()
+    if mgr is not None and hasattr(mgr, "sync_pending"):
+        try:
+            st = mgr.sync_pending()
+            if asyncio.iscoroutine(st):
+                await st
+        except Exception:
+            pass
+    if not hasattr(db, "activate_license_code"):
+        return {"ok": False, "activated": False, "message": "نظام الأكواد غير مفعّل في قاعدة البيانات."}
+    res = db.activate_license_code(code, client_ip=ip, current_version=SOONY_APP_VERSION)
+    _export_license_codes_to_file()
+    if mgr is not None and hasattr(mgr, "sync_pending"):
+        try:
+            async def _bg_push():
+                try:
+                    out = mgr.sync_pending()
+                    if asyncio.iscoroutine(out):
+                        await out
+                except Exception:
+                    pass
+
+            asyncio.create_task(_bg_push())
+        except Exception:
+            pass
+    hub.broadcast("license_updated", res)
+    return res
+
+
+@app.get("/license/codes")
+async def list_license_codes_endpoint(export: bool = True) -> dict[str, Any]:
+    if hasattr(db, "ensure_license_codes_seeded"):
+        try:
+            db.ensure_license_codes_seeded(50)
+        except Exception:
+            pass
+    codes = db.list_license_codes(include_codes=True) if hasattr(db, "list_license_codes") else []
+    export_path = _export_license_codes_to_file(codes) if export else None
+    return {
+        "total": len(codes),
+        "export_path": str(export_path) if export_path else "",
+        "codes": codes,
+    }
+
+
+def _lookup_religion(query: str, max_items: int = 5) -> dict[str, Any]:
+    try:
+        from agent.religious_knowledge import lookup_religious_knowledge
+
+        return lookup_religious_knowledge(query, max_items=max_items)
+    except Exception as exc:
+        return {"matched": False, "items": [], "formatted_context": "", "error": str(exc)}
+
+
+@app.get("/religion/search")
+async def search_religious_knowledge_endpoint(q: str = "", limit: int = 5) -> dict[str, Any]:
+    return _lookup_religion(q, max_items=max(1, min(limit, 15)))
+
+
+@app.post("/religion/ask")
+async def ask_religious_knowledge_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
+    query = str(
+        payload.get("q") or payload.get("query") or payload.get("question") or payload.get("prompt") or ""
+    ).strip()
+    if not query:
+        return {"ok": False, "matched": False, "items": [], "answer": "اكتبي سؤالك الديني أو موضوع الذكر المطلوب."}
+    ref = _lookup_religion(query, max_items=5)
+    answer = str(ref.get("formatted_context") or "").strip()
+    use_llm = bool(payload.get("use_llm", False))
+    cfg = settings_mgr.current
+    if use_llm and (cfg.gemini_api_key.strip() or cfg.groq_api_key.strip()):
+        try:
+            rep = await router.generate(
+                prompt=query,
+                settings=cfg,
+                is_voice=False,
+                speed_override="fast",
+            )
+            if rep.text and rep.provider != "none":
+                answer = rep.text
+        except Exception:
+            pass
+    return {
+        "ok": True,
+        "matched": bool(ref.get("matched")),
+        "items": ref.get("items", []),
+        "formatted_context": ref.get("formatted_context", ""),
+        "answer": answer or "لم يتم العثور على مرجع مباشر، جربي صياغة أوضح للسؤال.",
+    }
+
+
+def _parse_semver(ver: str) -> tuple[int, ...]:
+    nums: list[int] = []
+    for part in str(ver or "").lstrip("vV").split("."):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        if digits:
+            nums.append(int(digits))
+        else:
+            break
+    return tuple(nums) or (0,)
+
+
+@app.get("/app/check-updates")
+async def check_app_updates() -> dict[str, Any]:
+    cfg = settings_mgr.current
+    repo = str(cfg.cloud_sync_repo or "").strip()
+    if "/" not in repo or repo.startswith(("http://", "https://")):
+        repo = "Mohamedadel2008/soony"
+    current_v = SOONY_APP_VERSION
+    fallback_url = f"https://github.com/{repo}/releases"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": f"Soony/{current_v}",
+    }
+    if cfg.github_token.strip():
+        headers["Authorization"] = f"Bearer {cfg.github_token.strip()}"
+    try:
+        async with httpx.AsyncClient(timeout=4.5) as client:
+            r = await client.get(f"https://api.github.com/repos/{repo}/releases/latest", headers=headers)
+        if r.status_code == 200:
+            data = r.json() or {}
+            tag = str(data.get("tag_name") or "").strip()
+            latest_v = tag.lstrip("vV") or current_v
+            rel_url = str(data.get("html_url") or fallback_url)
+            update_avail = _parse_semver(latest_v) > _parse_semver(current_v)
+            return {
+                "current_version": current_v,
+                "latest_version": latest_v,
+                "update_available": update_avail,
+                "release_url": rel_url,
+                "repo": repo,
+                "message": (
+                    f"يتوفر تحديث جديد: الإصدار {latest_v}"
+                    if update_avail
+                    else f"أنت على أحدث إصدار حالياً ({current_v})"
+                ),
+            }
+        return {
+            "current_version": current_v,
+            "latest_version": current_v,
+            "update_available": False,
+            "release_url": fallback_url,
+            "repo": repo,
+            "message": f"الإصدار الحالي {current_v} جاهز ومحدّث (حالة المستودع HTTP {r.status_code}).",
+        }
+    except Exception as exc:
+        return {
+            "current_version": current_v,
+            "latest_version": current_v,
+            "update_available": False,
+            "release_url": fallback_url,
+            "repo": repo,
+            "message": f"الإصدار الحالي {current_v} (تعذر فحص GitHub الآن: {type(exc).__name__}).",
+        }
 
 
 @app.post("/system/open")

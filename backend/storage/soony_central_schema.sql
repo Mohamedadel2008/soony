@@ -154,3 +154,29 @@ CREATE TABLE IF NOT EXISTS soony_media_artifacts (
     session_id TEXT DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS soony_license_codes (
+    code TEXT PRIMARY KEY,
+    batch_index INTEGER DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'unused',
+    bound_ip TEXT DEFAULT '',
+    bound_device_id TEXT DEFAULT '',
+    failed_attempts INTEGER DEFAULT 0,
+    last_failed_ip TEXT DEFAULT '',
+    activated_at TEXT DEFAULT '',
+    locked_at TEXT DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_soony_license_status_ip ON soony_license_codes (status, bound_ip);
+
+CREATE TABLE IF NOT EXISTS soony_license_violations (
+    id TEXT PRIMARY KEY,
+    code TEXT NOT NULL,
+    expected_ip TEXT DEFAULT '',
+    attempted_ip TEXT NOT NULL,
+    device_id TEXT DEFAULT '',
+    attempt_number INTEGER DEFAULT 1,
+    status TEXT DEFAULT 'warning',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_soony_license_viol_code ON soony_license_violations (code, created_at DESC);

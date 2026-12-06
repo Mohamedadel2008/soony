@@ -153,21 +153,24 @@ export function WorkspaceView({ settings, workspaceTick, onShowToast }: Props) {
   const addTask = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTaskTitle.trim()) return;
-    await fetch(`${API_BASE}/tasks`, {
+    const res = await fetch(`${API_BASE}/tasks`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title: newTaskTitle, priority: newTaskPriority }),
     });
     setNewTaskTitle("");
+    if (res?.ok) onShowToast("تمت إضافة المهمة ✓");
     loadWorkspace();
   };
 
   const toggleTaskDone = async (t: SoonyTask) => {
+    const nextStatus = t.status === "done" ? "todo" : "done";
     await fetch(`${API_BASE}/tasks/${t.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: t.status === "done" ? "todo" : "done" }),
+      body: JSON.stringify({ status: nextStatus }),
     });
+    if (nextStatus === "done") onShowToast(`أحسنت! تم إنجاز «${t.title}»`);
     loadWorkspace();
   };
 
@@ -203,7 +206,7 @@ export function WorkspaceView({ settings, workspaceTick, onShowToast }: Props) {
   const createRoutine = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!routineName.trim()) return;
-    await fetch(`${API_BASE}/routines`, {
+    const res = await fetch(`${API_BASE}/routines`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -217,7 +220,32 @@ export function WorkspaceView({ settings, workspaceTick, onShowToast }: Props) {
     setRoutineApps("");
     setRoutineUrls("");
     setRoutineGaming(false);
+    if (res?.ok) onShowToast("تم حفظ الوضع في عاداتك ✓");
     loadWorkspace();
+  };
+
+  const openOutputFile = async (filePath: string, reveal: boolean) => {
+    if (reveal && window.soonyDesktop?.showInFolder) {
+      window.soonyDesktop.showInFolder(filePath);
+      return;
+    }
+    if (!reveal && window.soonyDesktop?.openPath) {
+      window.soonyDesktop.openPath(filePath);
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/outputs/open`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: filePath, reveal }),
+      });
+      const d = await res.json();
+      if (!d?.ok) {
+        onShowToast(d?.error || "تعذر فتح المسار");
+      }
+    } catch {
+      onShowToast("تعذر فتح المسار على النظام");
+    }
   };
 
   const runRoutine = async (id: string, name: string) => {
@@ -652,7 +680,7 @@ export function WorkspaceView({ settings, workspaceTick, onShowToast }: Props) {
                   <option value="medium">أولوية متوسطة</option>
                   <option value="low">أولوية بسيطة</option>
                 </select>
-                <button className="px-5 py-2 rounded-full btn-accent font-bold inline-flex items-center gap-1.5">
+                <button type="submit" className="px-5 py-2 rounded-full btn-accent font-bold inline-flex items-center gap-1.5">
                   <Plus className="w-4 h-4" />
                   إضافة
                 </button>
@@ -741,7 +769,7 @@ export function WorkspaceView({ settings, workspaceTick, onShowToast }: Props) {
                   placeholder="متى؟ (مثلاً: بعد 10 دقائق / بكرة الساعة 9)"
                   className={`w-56 px-3.5 py-2 rounded-xl border outline-none ${inputCls}`}
                 />
-                <button className="px-5 py-2 rounded-full btn-accent font-bold inline-flex items-center gap-1.5 transition-all">
+                <button type="submit" className="px-5 py-2 rounded-full btn-accent font-bold inline-flex items-center gap-1.5 transition-all">
                   <Bell className="w-4 h-4" />
                   جدولة بصوت سوني
                 </button>
@@ -772,13 +800,16 @@ export function WorkspaceView({ settings, workspaceTick, onShowToast }: Props) {
                         تأجيل 10 د
                       </button>
                       <button
+                        type="button"
                         onClick={async () => {
                           await fetch(`${API_BASE}/reminders/${r.id}`, { method: "DELETE" });
+                          onShowToast("تم حذف التذكير");
                           loadWorkspace();
                         }}
+                        aria-label={`حذف تذكير ${r.title}`}
                         className="p-1.5 rounded-lg hover:bg-rose-500/20 text-rose-500"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
                       </button>
                     </div>
                   </div>
@@ -845,7 +876,7 @@ export function WorkspaceView({ settings, workspaceTick, onShowToast }: Props) {
                   placeholder="اكتب المحتوى أو جدول Markdown (| عمود 1 | عمود 2 |)..."
                   className={`w-full px-3.5 py-2 rounded-xl border outline-none ${inputCls}`}
                 />
-                <button className="px-4 py-2 rounded-xl btn-accent font-bold">
+                <button type="submit" className="px-4 py-2 rounded-xl btn-accent font-bold">
                   توليد وحفظ الملف
                 </button>
               </form>
@@ -898,14 +929,16 @@ export function WorkspaceView({ settings, workspaceTick, onShowToast }: Props) {
                         {o.file_path && (
                           <>
                             <button
-                              onClick={() => window.soonyDesktop?.openPath(o.file_path)}
+                              type="button"
+                              onClick={() => void openOutputFile(o.file_path, false)}
                               className="px-2.5 py-1 rounded-lg font-bold inline-flex items-center gap-1 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/25"
                             >
                               <ExternalLink className="w-3 h-3" aria-hidden="true" />
                               فتح
                             </button>
                             <button
-                              onClick={() => window.soonyDesktop?.showInFolder(o.file_path)}
+                              type="button"
+                              onClick={() => void openOutputFile(o.file_path, true)}
                               className="px-2.5 py-1 rounded-lg chip-neutral font-bold inline-flex items-center gap-1"
                             >
                               <FolderOpen className="w-3 h-3" aria-hidden="true" />
@@ -970,7 +1003,7 @@ export function WorkspaceView({ settings, workspaceTick, onShowToast }: Props) {
                       accentColor="emerald"
                     />
                   </div>
-                  <button className="px-5 py-2 rounded-full btn-accent font-bold">حفظ الوضع</button>
+                  <button type="submit" className="px-5 py-2 rounded-full btn-accent font-bold">حفظ الوضع</button>
                 </div>
               </form>
 

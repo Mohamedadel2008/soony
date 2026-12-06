@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   Bell,
@@ -38,6 +38,8 @@ import { SkillsView } from "./components/SkillsView";
 import { ModeBriefingOverlay } from "./components/ModeBriefingOverlay";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { SoonyCharacterGuide, type GuidePageKey } from "./components/SoonyCharacterGuide";
+import { LicenseGateOverlay } from "./components/LicenseGateOverlay";
+import type { LicenseStatus } from "./types";
 
 function getViewParam(): string {
   const params = new URLSearchParams(window.location.search);
@@ -52,6 +54,25 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("home");
   const [cmdOpen, setCmdOpen] = useState(false);
   const [characterMode, setCharacterMode] = useState<GuidePageKey | null>(null);
+  const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
+
+  const refreshLicense = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/license/status`);
+      if (!res || !res.ok) return;
+      const data = await res.json();
+      if (data && typeof data === "object" && ("needs_activation" in data || "app_locked" in data || "activated" in data)) {
+        setLicenseStatus(data as LicenseStatus);
+      }
+    } catch {
+      // Fail open smoothly if offline or in mocked test environments
+    }
+  }, []);
+
+  useEffect(() => {
+    if (view !== "dashboard") return;
+    void refreshLicense();
+  }, [view, refreshLicense]);
 
   useEffect(() => {
     if (view !== "dashboard") return;
@@ -477,6 +498,9 @@ export default function App() {
               audioDevices={store.audioDevices}
               onUpdateSettings={store.updateSettings}
               onRefresh={store.refreshAll}
+              licenseStatus={licenseStatus}
+              onRefreshLicense={refreshLicense}
+              onShowToast={store.showToast}
               onReplayTours={() => {
                 try {
                   ["soony_onboarded", "soony_tour_workspace", "soony_tour_memory", "soony_tour_settings"].forEach(
@@ -774,6 +798,15 @@ export default function App() {
           setActiveTab("chat");
           store.sendChat(prompt);
         }}
+      />
+
+      <LicenseGateOverlay
+        status={view === "dashboard" ? licenseStatus : null}
+        onActivated={async () => {
+          await refreshLicense();
+          await store.refreshAll();
+        }}
+        onShowToast={store.showToast}
       />
     </div>
   );

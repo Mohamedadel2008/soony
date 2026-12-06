@@ -6,6 +6,7 @@ import { FeatureGuideView } from "../src/components/FeatureGuideView";
 import { HomeView } from "../src/components/HomeView";
 import { HyperSpeedLoader } from "../src/components/HyperSpeedLoader";
 import { LightRays } from "../src/components/LightRays";
+import { LicenseGateOverlay } from "../src/components/LicenseGateOverlay";
 import { LogsHealthView } from "../src/components/LogsHealthView";
 import { MiniOrbOverlay } from "../src/components/MiniOrbOverlay";
 import { ModeBriefingOverlay } from "../src/components/ModeBriefingOverlay";
@@ -495,5 +496,230 @@ describe("AYO parity features (Skills, Mermaid, Transform, Affordances, Island, 
     expect(screen.getByText(/ربط كل نسخ Soony بقاعدة بيانات سحابية واحدة/)).toBeInTheDocument();
     expect(screen.getByText(/التعلم الذاتي والتصفح التلقائي لـ GitHub/)).toBeInTheDocument();
     expect(screen.getByText(/مستودع المشروع/)).toBeInTheDocument();
+  });
+
+  it("LicenseGateOverlay enforces 3-strike IP mismatch flow and unlocks with valid code", async () => {
+    let callCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/license/activate") && init?.method === "POST") {
+        callCount += 1;
+        if (callCount === 1) {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: false,
+              activated: false,
+              locked: false,
+              app_locked: false,
+              attempt: 1,
+              error_code: "ip_mismatch",
+              message: "الكود ده مربوط بـ IP تاني حالياً.",
+            }),
+          } as Response;
+        }
+        if (callCount === 2) {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: false,
+              activated: false,
+              locked: false,
+              app_locked: false,
+              attempt: 2,
+              whatsapp: "@mo7amed3dl",
+              error_code: "contact_author",
+              message: "لو أنت مختبر مصرّح بيه تواصل مع @mo7amed3dl.",
+            }),
+          } as Response;
+        }
+        if (callCount === 3) {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: false,
+              activated: false,
+              locked: true,
+              app_locked: true,
+              attempt: 3,
+              whatsapp: "@mo7amed3dl",
+              error_code: "app_locked_violation",
+              message: "تم قفل تشغيل تطبيق سوني على هذه النسخة.",
+            }),
+          } as Response;
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            activated: true,
+            attempt: 0,
+            code: "ZX89CV12",
+            bound_ip: "192.168.1.50",
+            message: "تم تفعيل النسخة بنجاح على هذا الجهاز!",
+          }),
+        } as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onActivated = vi.fn(async () => {});
+    const onShowToast = vi.fn();
+    render(
+      <LicenseGateOverlay
+        status={{
+          activated: false,
+          bound_ip: "",
+          current_ip: "192.168.1.50",
+          needs_activation: true,
+          app_locked: false,
+          mismatch_attempts: 0,
+          total_codes: 50,
+          version: "1.4.7",
+        }}
+        onActivated={onActivated}
+        onShowToast={onShowToast}
+      />,
+    );
+
+    const input = screen.getByPlaceholderText(/A7B9K2M4/i) as HTMLInputElement;
+    // Lowercase and dashes normalize cleanly to 8 uppercase alphanumeric chars
+    fireEvent.change(input, { target: { value: "ab-12cd34" } });
+    expect(input.value).toBe("AB12CD34");
+
+    fireEvent.click(screen.getByRole("button", { name: /تفعيل النسخة وفتح التطبيق/ }));
+    await waitFor(() => {
+      expect(screen.getByText(/الكود ده مربوط بـ IP تاني/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /تفعيل النسخة وفتح التطبيق/ }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /نسخ @mo7amed3dl/ })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /تفعيل النسخة وفتح التطبيق/ }));
+    await waitFor(() => {
+      expect(screen.getByText(/تم قفل تشغيل هذه النسخة من سوني/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /فتح القفل بكود مصرّح/ })).toBeInTheDocument();
+    });
+
+    fireEvent.change(input, { target: { value: "zx89cv12" } });
+    fireEvent.click(screen.getByRole("button", { name: /فتح القفل بكود مصرّح/ }));
+    await waitFor(() => {
+      expect(onActivated).toHaveBeenCalledTimes(4);
+      expect(onActivated).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          ok: true,
+          activated: true,
+          code: "ZX89CV12",
+          bound_ip: "192.168.1.50",
+        }),
+      );
+      expect(onShowToast).toHaveBeenCalledWith("تم تفعيل النسخة بنجاح على هذا الجهاز!");
+    });
+  });
+
+  it("SettingsView displays 50-code 1-IP license telemetry and checks app updates", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/license/status")) {
+        return {
+          ok: true,
+          json: async () => ({
+            total_codes: 50,
+            activated: true,
+            activated_code: "AB12CD34",
+            bound_ip: "192.168.1.50",
+            current_ip: "192.168.1.50",
+            needs_activation: false,
+            app_locked: false,
+            mismatch_attempts: 0,
+            version: "1.4.7",
+          }),
+        } as Response;
+      }
+      if (url.includes("/app/check-updates")) {
+        return {
+          ok: true,
+          json: async () => ({
+            current_version: "1.4.7",
+            latest_version: "1.4.7",
+            update_available: false,
+            release_url: "https://github.com/Mohamedadel2008/soony/releases/tag/v1.4.7",
+            message: "أنت على أحدث إصدار حالياً (1.4.7)",
+          }),
+        } as Response;
+      }
+      if (url.includes("/license/activate") && init?.method === "POST") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            activated: true,
+            attempt: 0,
+            code: "EF56GH78",
+            bound_ip: "192.168.1.50",
+            message: "تم تفعيل النسخة بنجاح!",
+          }),
+        } as Response;
+      }
+      if (url.includes("/skills/catalog")) return { ok: true, json: async () => ({ total: 169, skills: [] }) } as Response;
+      if (url.includes("/apps/catalog")) return { ok: true, json: async () => ({ total: 10 }) } as Response;
+      if (url.includes("/db/stats")) return { ok: true, json: async () => ({ fts5_enabled: true, memories: 10 }) } as Response;
+      if (url.includes("/cloud-db/status")) return { ok: true, json: async () => ({ configured: false }) } as Response;
+      if (url.includes("/learning/status")) return { ok: true, json: async () => ({ target_minutes: 60 }) } as Response;
+      if (url.includes("/learning/directives") || url.includes("/learning/repos")) return { ok: true, json: async () => ({ items: [] }) } as Response;
+      if (url.includes("/git/status")) return { ok: true, json: async () => ({ initialized: true }) } as Response;
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onRefresh = vi.fn(async () => {});
+    const onShowToast = vi.fn();
+    render(
+      <SettingsView
+        settings={{
+          theme: "superdesign-void",
+          user_name: "محمد",
+          privacy_blacklist: [],
+          hotkeys: {
+            wake: "Ctrl+Shift+Space",
+            silent_ask: "Alt+Shift+S",
+            incognito: "Ctrl+Shift+P",
+            mute_mic: "Ctrl+Shift+M",
+            gaming_mode: "Ctrl+Shift+G",
+            cancel: "Escape",
+          },
+        } as any}
+        micLevel={0}
+        audioDevices={{ input_name: "Mic", output_name: "Speaker" }}
+        onUpdateSettings={async () => {}}
+        onRefresh={onRefresh}
+        onShowToast={onShowToast}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/التفعيل والترخيص - 50 كود \/ IP واحد/)).toBeInTheDocument();
+      expect(screen.getByText("AB12CD34")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /التحقق من التحديثات/ }));
+    await waitFor(() => {
+      expect(screen.getByText("أنت على أحدث إصدار")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /صفحة الإصدار على GitHub/ })).toHaveAttribute(
+        "href",
+        "https://github.com/Mohamedadel2008/soony/releases/tag/v1.4.7",
+      );
+    });
+
+    const licInput = screen.getByLabelText("كود التفعيل اليدوي") as HTMLInputElement;
+    fireEvent.change(licInput, { target: { value: "ef56gh78" } });
+    fireEvent.click(screen.getByRole("button", { name: /تفعيل الكود/ }));
+    await waitFor(() => {
+      expect(screen.getByText("تم تفعيل النسخة بنجاح!")).toBeInTheDocument();
+      expect(onShowToast).toHaveBeenCalledWith("تم تفعيل النسخة بنجاح!");
+    });
   });
 });

@@ -462,6 +462,10 @@ class SkillRegistry:
             SkillSpec("cloud.sync_now", "system", "مزامنة قاعدة البيانات السحابية الموحدة", "يدفع كل المحادثات والتفضيلات والتعلمات لطابور المزامنة المركزية الأونلاين", ("زامن قاعدة البيانات الأونلاين", "sync cloud db")),
             SkillSpec("cloud.status", "system", "حالة الربط بقاعدة البيانات المركزية", "يعرض معرّف النسخة وحالة المزامنة السحابية وعدد العناصر المنتظرة في outbox", ("حالة المزامنة السحابية", "cloud db status")),
             SkillSpec("git.sync_now", "project", "رفع التعديلات لمستودع soony على GitHub", "يفحص ويجهّز ويرفع آخر التعديلات والنسخ لمستودع soony عند تفعيل المصادقة", ("ارفع التعديلات على جيت هاب", "sync github repo"), args_hint="رسالة الـ commit (اختياري)"),
+            # Verified Islamic Knowledge Base & License Enforcement Status (3)
+            SkillSpec("religion.ask", "tools", "الإجابة الدينية الموثقة من القرآن والسنة والفقه", "يبحث في قاعدة المعرفة الإسلامية الموثقة (القرآن، الأحاديث الصحيحة، الفقه، السيرة، الآداب)", ("ما فضل آية الكرسي", "حديث عن بر الوالدين", "شروط الوضوء", "religion ask"), args_hint="السؤال أو الموضوع الديني"),
+            SkillSpec("religion.azkar", "tools", "أذكار الصباح والمساء والنوم والصلاة", "يعرض الأذكار والأدعية الصحيحة المأثورة كاملة ومنظمة", ("اذكار الصباح", "اذكار المساء", "اذكار النوم", "اذكار بعد الصلاة"), args_hint="الصباح | المساء | النوم | الصلاة"),
+            SkillSpec("license.status", "system", "حالة تفعيل وترخيص النسخة", "يعرض حالة كود التفعيل، الـ IP المرتبط، وعدد الأكواد المتاحة بالنظام", ("حالة التفعيل", "license status")),
         )
         self._by_id = {s.id: s for s in self._specs}
 
@@ -775,6 +779,39 @@ class SkillRegistry:
             return "cloud.status", {}
         if any(k in low for k in ("ارفع على جيت هاب", "ارفع التعديلات على جيت هاب", "اعمل بوش لجيت هاب", "sync github repo")):
             return "git.sync_now", {"message": raw.strip()[:80]}
+
+        if any(
+            k in low
+            for k in (
+                "اذكار الصباح",
+                "اذكار المساء",
+                "اذكار النوم",
+                "اذكار بعد الصلاه",
+                "اذكار الصلاه",
+                "دعاء الصباح",
+                "دعاء المساء",
+                "morning azkar",
+                "evening azkar",
+            )
+        ) or re.fullmatch(r"(?:ال)?اذكار", low):
+            return "religion.azkar", {"query": raw.strip()}
+        if any(
+            k in low
+            for k in (
+                "ايه الكرسي",
+                "سؤال ديني",
+                "حديث عن",
+                "شروط الوضوء",
+                "اركان الاسلام",
+                "اركان الايمان",
+                "فضل الصدقه",
+                "احكام الصيام",
+                "religion ask",
+            )
+        ):
+            return "religion.ask", {"query": raw.strip()}
+        if any(k in low for k in ("حاله التفعيل", "حالة التفعيل", "كود التفعيل", "حاله الترخيص", "license status", "activation status")):
+            return "license.status", {}
 
         if any(k in low for k in ("فحص قاعده البيانات", "صحه قاعده البيانات", "db health")):
             return "db.health_check", {}
@@ -2232,7 +2269,7 @@ class SkillRegistry:
                 "text": str(fres.get("text") or ""),
             }
 
-        if skill_id in {"creative.generate_image", "creative.generate_video", "learning.study_now", "learning.status", "cloud.sync_now", "cloud.status", "git.sync_now"}:
+        if skill_id in {"creative.generate_image", "creative.generate_video", "learning.study_now", "learning.status", "cloud.sync_now", "cloud.status", "git.sync_now", "religion.ask", "religion.azkar", "license.status"}:
             import asyncio as _asyncio
             from concurrent.futures import ThreadPoolExecutor
 
@@ -2309,9 +2346,47 @@ class SkillRegistry:
                     "text": str(vres.get("text") or "تعذر إنشاء الفيديو."),
                 }
 
+            if skill_id in {"religion.ask", "religion.azkar"}:
+                q_rel = str(p.get("query") or p.get("topic") or raw_input or ("أذكار الصباح والمساء" if skill_id == "religion.azkar" else "")).strip()
+                if skill_id == "religion.azkar" and "اذكار" not in q_rel and "أذكار" not in q_rel:
+                    q_rel = f"أذكار {q_rel}"
+                try:
+                    from agent.religious_knowledge import lookup_religious_knowledge
+
+                    rel_res = lookup_religious_knowledge(q_rel, max_items=int(p.get("limit") or 5))
+                    txt_rel = str(rel_res.get("formatted_context") or "").strip()
+                    if not txt_rel and rel_res.get("items"):
+                        txt_rel = "\n\n".join(
+                            f"• {it.get('title', '')}: {it.get('content', it.get('summary', ''))}"
+                            for it in rel_res["items"][:5]
+                            if isinstance(it, dict)
+                        )
+                    return {
+                        "ok": bool(rel_res.get("matched") or txt_rel),
+                        "skill_id": skill_id,
+                        "matched": bool(rel_res.get("matched")),
+                        "items": rel_res.get("items") or [],
+                        "text": txt_rel or f"لم يتم العثور على مرجع مباشر لـ «{q_rel}» في قاعدة المعرفة الدينية.",
+                    }
+                except ImportError:
+                    return {"ok": False, "skill_id": skill_id, "text": "وحدة المعرفة الدينية غير مفعلة حالياً."}
+
             from agent.github_skills import _open_db
             db_l, should_c = _open_db(settings)
             try:
+                if skill_id == "license.status":
+                    st_lic = db_l.get_license_status()
+                    act_txt = "مفعّل ✓" if st_lic.get("activated") else ("مقفل ⚠" if st_lic.get("app_locked") else "غير مفعّل")
+                    return {
+                        "ok": True,
+                        "skill_id": skill_id,
+                        "license": st_lic,
+                        "text": (
+                            f"حالة الترخيص: {act_txt} · الإصدار: {st_lic.get('version')}\n"
+                            f"IP الحالي: {st_lic.get('current_ip')} · IP المربوط: {st_lic.get('bound_ip') or 'غير مربوط بعد'}\n"
+                            f"الأكواد المسجلة بالنظام: {st_lic.get('total_codes', 0)} كود · محاولات التجاوز: {st_lic.get('mismatch_attempts', 0)}"
+                        ),
+                    }
                 if skill_id == "learning.status":
                     from agent.self_trainer import get_self_trainer
                     st = get_self_trainer(db=db_l).status()

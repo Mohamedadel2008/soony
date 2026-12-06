@@ -64,13 +64,18 @@ export function MemoryMapView({ settings, workspaceTick, onShowToast }: Props) {
   const addMemory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newContent.trim()) return;
-    await fetch(`${API_BASE}/memories`, {
+    const res = await fetch(`${API_BASE}/memories`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content: newContent, tier: newTier, category: "manual" }),
     });
-    setNewContent("");
-    loadGraph();
+    if (res.ok) {
+      setNewContent("");
+      onShowToast("تمت إضافة الذكرى إلى خريطة الذاكرة ✓");
+      loadGraph();
+    } else {
+      onShowToast("تعذر حفظ الذكرى الآن");
+    }
   };
 
   const handleImport = async () => {
@@ -91,10 +96,11 @@ export function MemoryMapView({ settings, workspaceTick, onShowToast }: Props) {
 
   const handleWipeAll = async () => {
     if (wipeConfirm.trim() !== "DELETE") return;
-    await fetch(`${API_BASE}/memories`, { method: "DELETE" });
+    const res = await fetch(`${API_BASE}/memories`, { method: "DELETE" });
     setShowWipe(false);
     setWipeConfirm("");
     setSelected(null);
+    if (res.ok) onShowToast("تم مسح جميع الذكريات");
     loadGraph();
   };
 
@@ -195,7 +201,7 @@ export function MemoryMapView({ settings, workspaceTick, onShowToast }: Props) {
           <option value="episodic">Episodic</option>
           <option value="archive">Archive</option>
         </select>
-        <button className="px-4 py-2 rounded-full btn-accent font-bold inline-flex items-center gap-1">
+        <button type="submit" className="px-4 py-2 rounded-full btn-accent font-bold inline-flex items-center gap-1">
           <Plus className="w-3.5 h-3.5" aria-hidden="true" />
           إضافة
         </button>
@@ -393,9 +399,11 @@ export function MemoryMapView({ settings, workspaceTick, onShowToast }: Props) {
             </div>
 
             <button
+              type="button"
               onClick={async () => {
-                await fetch(`${API_BASE}/memories/${selected.id}`, { method: "DELETE" });
+                const res = await fetch(`${API_BASE}/memories/${selected.id}`, { method: "DELETE" });
                 setSelected(null);
+                if (res.ok) onShowToast("تم حذف الذكرى");
                 loadGraph();
               }}
               className="w-full py-2 rounded-xl bg-rose-500/20 text-rose-400 font-bold hover:bg-rose-500/30"

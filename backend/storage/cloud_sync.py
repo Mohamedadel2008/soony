@@ -255,7 +255,60 @@ class CloudSyncManager:
                     },
                 )
 
-            # 3. Pull cross-instance directives & learned repos from other Soony devices
+            # 2b. Push typed license_codes (bound/locked) and license_violations to central license tables
+            lic_upserts: dict[str, dict[str, Any]] = {}
+            for lc in snapshot.get("license_codes") or []:
+                if isinstance(lc, dict) and str(lc.get("status") or "unused") != "unused":
+                    c = str(lc.get("code") or "").strip().upper()
+                    if c:
+                        lic_upserts[c] = {
+                            "code": c,
+                            "batch_index": int(lc.get("batch_index") or 0),
+                            "status": str(lc.get("status") or "bound"),
+                            "bound_ip": str(lc.get("bound_ip") or ""),
+                            "bound_device_id": str(lc.get("bound_device_id") or ""),
+                            "failed_attempts": int(lc.get("failed_attempts") or 0),
+                            "last_failed_ip": str(lc.get("last_failed_ip") or ""),
+                            "activated_at": str(lc.get("activated_at") or ""),
+                            "locked_at": str(lc.get("locked_at") or ""),
+                            "updated_at": str(lc.get("updated_at") or now),
+                        }
+            viol_rows: list[dict[str, Any]] = []
+            for ev in pending:
+                pl = ev.get("payload") or {}
+                if ev.get("entity_type") == "license_code" and pl.get("code"):
+                    c = str(pl["code"]).strip().upper()
+                    lic_upserts[c] = {
+                        "code": c,
+                        "batch_index": int(pl.get("batch_index") or 0),
+                        "status": str(pl.get("status") or "bound"),
+                        "bound_ip": str(pl.get("bound_ip") or ""),
+                        "bound_device_id": str(pl.get("bound_device_id") or dev_id),
+                        "failed_attempts": int(pl.get("failed_attempts") or 0),
+                        "last_failed_ip": str(pl.get("last_failed_ip") or ""),
+                        "activated_at": str(pl.get("activated_at") or ""),
+                        "locked_at": str(pl.get("locked_at") or ""),
+                        "updated_at": str(pl.get("updated_at") or now),
+                    }
+                elif ev.get("entity_type") == "license_violation" and pl.get("code"):
+                    viol_rows.append(
+                        {
+                            "id": str(pl.get("id") or ev["entity_id"]),
+                            "code": str(pl["code"]).strip().upper(),
+                            "expected_ip": str(pl.get("expected_ip") or ""),
+                            "attempted_ip": str(pl.get("attempted_ip") or ""),
+                            "device_id": str(pl.get("device_id") or dev_id),
+                            "attempt_number": int(pl.get("attempt_number") or 1),
+                            "status": str(pl.get("status") or "warning"),
+                            "created_at": str(pl.get("created_at") or now),
+                        }
+                    )
+            if lic_upserts:
+                await hc.post(f"{rest_base}/soony_license_codes", headers=headers, json=list(lic_upserts.values()))
+            if viol_rows:
+                await hc.post(f"{rest_base}/soony_license_violations", headers=headers, json=viol_rows)
+
+            # 3. Pull cross-instance directives, learned repos & bound license codes from other Soony devices
             pull_dirs = await hc.get(
                 f"{rest_base}/soony_self_directives?select=*&enabled=eq.true&order=priority.desc&limit=40",
                 headers={"apikey": key, "Authorization": f"Bearer {key}"},
@@ -264,11 +317,16 @@ class CloudSyncManager:
                 f"{rest_base}/soony_learned_repos?select=*&order=last_studied_at.desc&limit=40",
                 headers={"apikey": key, "Authorization": f"Bearer {key}"},
             )
+            pull_licenses = await hc.get(
+                f"{rest_base}/soony_license_codes?select=*&status=neq.unused&limit=100",
+                headers={"apikey": key, "Authorization": f"Bearer {key}"},
+            )
             merged = self.db.apply_remote_snapshot(
                 {
                     "device_id": "remote-supabase",
                     "self_directives": pull_dirs.json() if pull_dirs.status_code == 200 else [],
                     "learned_repos": pull_repos.json() if pull_repos.status_code == 200 else [],
+                    "license_codes": pull_licenses.json() if pull_licenses.status_code == 200 else [],
                 }
             )
             pulled = int(merged.get("applied", 0))
@@ -306,6 +364,23 @@ class CloudSyncManager:
                 f"{_sql_lit(ev['entity_id'])}, {_sql_lit(ev.get('operation', 'upsert'))}, {_sql_lit(p_json)}::jsonb, {_sql_lit(ev.get('created_at') or now)}) "
                 "ON CONFLICT (id) DO NOTHING;"
             )
+            pl = ev.get("payload") or {}
+            if ev.get("entity_type") == "license_code" and pl.get("code"):
+                stmts.append(
+                    "INSERT INTO soony_license_codes (code, batch_index, status, bound_ip, bound_device_id, failed_attempts, last_failed_ip, activated_at, locked_at, updated_at) "
+                    f"VALUES ({_sql_lit(pl['code'])}, {int(pl.get('batch_index') or 0)}, {_sql_lit(pl.get('status') or 'bound')}, "
+                    f"{_sql_lit(pl.get('bound_ip') or '')}, {_sql_lit(pl.get('bound_device_id') or dev_id)}, {int(pl.get('failed_attempts') or 0)}, "
+                    f"{_sql_lit(pl.get('last_failed_ip') or '')}, {_sql_lit(pl.get('activated_at') or '')}, {_sql_lit(pl.get('locked_at') or '')}, {_sql_lit(pl.get('updated_at') or now)}) "
+                    "ON CONFLICT (code) DO UPDATE SET status = EXCLUDED.status, bound_ip = EXCLUDED.bound_ip, bound_device_id = EXCLUDED.bound_device_id, failed_attempts = GREATEST(soony_license_codes.failed_attempts, EXCLUDED.failed_attempts), last_failed_ip = EXCLUDED.last_failed_ip, locked_at = EXCLUDED.locked_at, updated_at = EXCLUDED.updated_at;"
+                )
+            elif ev.get("entity_type") == "license_violation" and pl.get("code"):
+                stmts.append(
+                    "INSERT INTO soony_license_violations (id, code, expected_ip, attempted_ip, device_id, attempt_number, status, created_at) "
+                    f"VALUES ({_sql_lit(pl.get('id') or ev['entity_id'])}, {_sql_lit(pl['code'])}, {_sql_lit(pl.get('expected_ip') or '')}, "
+                    f"{_sql_lit(pl.get('attempted_ip') or '')}, {_sql_lit(pl.get('device_id') or dev_id)}, {int(pl.get('attempt_number') or 1)}, "
+                    f"{_sql_lit(pl.get('status') or 'warning')}, {_sql_lit(pl.get('created_at') or now)}) "
+                    "ON CONFLICT (id) DO NOTHING;"
+                )
         sql_script = "\n".join(stmts)
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 

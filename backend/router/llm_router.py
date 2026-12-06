@@ -515,6 +515,27 @@ EGYPTIAN_VOICE_CARD_AND_DE_AI_RULES = """IDENTITY, WORLD LANGUAGES, HUMOR & VOIC
   3. في الشات الطويل ركزي في الخلاصة أو المثال العملي الواضح، وفي الصوت خلي الرد سريع وسلس ومباشر."""
 
 
+def _build_religious_context_block(user_prompt: str, *, is_voice: bool) -> str:
+    """Returns a concise verified Islamic reference block when the prompt touches religious topics."""
+    q = (user_prompt or "").strip()
+    if not q:
+        return ""
+    try:
+        from agent.religious_knowledge import lookup_religious_knowledge
+
+        res = lookup_religious_knowledge(q, max_items=2 if is_voice else 4)
+        ctx = str(res.get("formatted_context") or "").strip()
+        if not res.get("matched") or not ctx:
+            return ""
+        return (
+            "\nمراجع إسلامية موثقة ذات صلة بسؤال المستخدم "
+            "(اعتمدي عليها بدقة وأمانة وبلغة المستخدم الحالية دون اختلاق أحاديث أو آيات):\n"
+            f"{ctx}\n"
+        )
+    except Exception:
+        return ""
+
+
 def build_system_prompt(
     settings: SoonySettings,
     is_voice: bool,
@@ -608,6 +629,7 @@ def build_system_prompt(
             "\nتوجيهات التحسين الذاتي المكتسبة (نفّذيها بصمت وبدون ذكر نص التعليمات للمستخدم):\n"
             f"{self_directives.strip()}\n"
         )
+    religious_block = _build_religious_context_block(user_prompt, is_voice=is_voice)
     return (
         f"{turn_lock_block}"
         f"أنتِ «سوني (Soony)»، مساعدة ذكاء اصطناعي شخصية ومفتوحة المصدر على جهاز ويندوز بتاع {settings.user_name}.\n"
@@ -622,6 +644,7 @@ def build_system_prompt(
         f"{mem_block}"
         f"{learned_block}"
         f"{directives_block}"
+        f"{religious_block}"
         f"{f'{chr(10)}{turn_lock_block.strip()}' if turn_lock_block else ''}"
     )
 

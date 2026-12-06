@@ -361,3 +361,37 @@ export interface DbStatsSummary {
   installed_apps?: number;
   fts5_enabled?: boolean;
 }
+
+export interface LicenseStatus {
+  ok?: boolean;
+  total_codes?: number;
+  activated: boolean;
+  activated_code?: string;
+  bound_ip: string;
+  current_ip: string;
+  needs_activation: boolean;
+  app_locked: boolean;
+  mismatch_attempts: number;
+  version: string;
+}
+
+export interface LicenseActivateResult {
+  ok: boolean;
+  activated: boolean;
+  locked?: boolean;
+  app_locked?: boolean;
+  attempt: number;
+  error_code?: string;
+  whatsapp?: string;
+  code?: string;
+  bound_ip?: string;
+  message: string;
+}
+
+export interface AppUpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  message: string;
+}
