@@ -32,6 +32,11 @@ def _iter_file(path: Path, chunk_size: int = 1024 * 1024) -> Iterator[bytes]:
             yield chunk
 
 
+def _file_payload(path: Path) -> bytes:
+    """Loads release asset bytes so HTTP/1.1 sends exact Content-Length without Transfer-Encoding: chunked."""
+    return path.read_bytes()
+
+
 def _headers(token: str, content_type: str = "application/vnd.github+json") -> dict[str, str]:
     return {
         "Authorization": f"Bearer {token}",
@@ -124,7 +129,7 @@ def main() -> int:
         print(f"GIT_PUSH_TAGS_FAILED: {push_tags.stderr.strip()[:300]}")
         return 1
 
-    with httpx.Client(timeout=300.0) as hc:
+    with httpx.Client(timeout=httpx.Timeout(30.0, write=360.0, read=180.0)) as hc:
         rel_get = hc.get(
             f"{api_base}/repos/{owner}/{args.repo_name}/releases/tags/{args.tag}",
             headers=_headers(token),
@@ -163,24 +168,26 @@ def main() -> int:
                     headers=_headers(token),
                 )
             sz = ap_file.stat().st_size
+            print(f"UPLOADING={ap_file.name} BYTES={sz}...", flush=True)
             hdrs = {
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/vnd.github+json",
                 "Content-Type": "application/zip",
-                "Content-Length": str(sz),
                 "User-Agent": "SoonyReleaseSync/1.4",
             }
+            payload_bytes = _file_payload(ap_file)
             up_r = hc.post(
                 f"{upload_base}?name={ap_file.name}",
                 headers=hdrs,
-                content=_iter_file(ap_file),
+                content=payload_bytes,
             )
+            del payload_bytes
             if up_r.status_code not in (200, 201):
-                print(f"ASSET_UPLOAD_FAILED ({ap_file.name}): HTTP {up_r.status_code}: {up_r.text[:220]}")
+                print(f"ASSET_UPLOAD_FAILED ({ap_file.name}): HTTP {up_r.status_code}: {up_r.text[:220]}", flush=True)
                 return 1
-            print(f"ASSET_UPLOADED={ap_file.name} BYTES={sz}")
+            print(f"ASSET_UPLOADED={ap_file.name} BYTES={sz}", flush=True)
 
-    print(f"GITHUB_RELEASE_PUSHED={args.tag} URL=https://github.com/{owner}/{args.repo_name}/releases/tag/{args.tag}")
+    print(f"GITHUB_RELEASE_PUSHED={args.tag} URL=https://github.com/{owner}/{args.repo_name}/releases/tag/{args.tag}", flush=True)
     return 0
 
 

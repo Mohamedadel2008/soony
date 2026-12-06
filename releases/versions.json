@@ -1,14 +1,25 @@
 ﻿[
     {
-        "version":  "v1.4.4",
-        "message":  "release(soony): v1.4.4 verified source and packaged Windows build",
-        "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.4.zip",
-        "created_at":  "2026-12-06T13:56:38.3929797+02:00"
+        "version":  "v1.4.5",
+        "message":  "release(soony): v1.4.5 non-chunked asset upload and verified Windows bundle",
+        "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.5.zip",
+        "created_at":  "2026-12-06T14:07:55.9671485+02:00"
     },
     {
-        "version":  "v1.4.3",
-        "message":  "fix(soony): v1.4.3 self_trainer closed-DB recovery \u0026 paused scheduler fix",
-        "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.3.zip",
-        "created_at":  "2026-12-06T13:42:36.3454188+02:00"
+        "value":  [
+                      {
+                          "version":  "v1.4.4",
+                          "message":  "release(soony): v1.4.4 verified source and packaged Windows build",
+                          "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.4.zip",
+                          "created_at":  "2026-12-06T13:56:38.3929797+02:00"
+                      },
+                      {
+                          "version":  "v1.4.3",
+                          "message":  "fix(soony): v1.4.3 self_trainer closed-DB recovery \u0026 paused scheduler fix",
+                          "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.3.zip",
+                          "created_at":  "2026-12-06T13:42:36.3454188+02:00"
+                      }
+                  ],
+        "Count":  2
     }
 ]
