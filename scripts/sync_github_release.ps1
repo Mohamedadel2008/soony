@@ -19,10 +19,11 @@ if (-not (git config user.email)) {
     git config user.email "soony@local.mam" | Out-Null
 }
 
-# Safety guard: never stage live secrets in data/settings.json
+# Safety guard: never stage live secrets in data/settings.json or active .swarm runtime files
 if (Test-Path "data\settings.json") {
     git rm -r --cached --ignore-unmatch "data/settings.json" | Out-Null
 }
+git rm -r --cached --ignore-unmatch ".swarm" | Out-Null
 
 if (-not $Version) {
     $stamp = Get-Date -Format "yyyy.MM.dd-HHmm"
@@ -55,8 +56,8 @@ if ($staged) {
     Write-Output "NO_NEW_CHANGES_TO_COMMIT"
 }
 
-$filesToZip = git ls-files
-if ($filesToZip) {
+$filesToZip = @(git ls-files | Where-Object { $_ -and $_ -notlike ".swarm/*" -and $_ -ne ".swarm" -and (Test-Path $_) })
+if ($filesToZip.Count -gt 0) {
     if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
     Compress-Archive -Path $filesToZip -DestinationPath $zipPath -Force
 }

@@ -1,38 +1,6 @@
-﻿[
-    {
-        "version":  "v1.4.3",
-        "message":  "fix(soony): v1.4.3 self_trainer closed-DB recovery \u0026 paused scheduler fix",
-        "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.3.zip",
-        "created_at":  "2026-12-06T13:39:42.1114261+02:00"
-    },
-    {
-        "value":  [
-                      {
-                          "version":  "v1.4.2",
-                          "message":  "chore(soony): clean git release manifest v1.4.2",
-                          "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.2.zip",
-                          "created_at":  "2026-12-06T13:05:06.5645601+02:00"
-                      },
-                      {
-                          "value":  [
-                                        {
-                                            "version":  "v1.4.1",
-                                            "commit":  "4bb858d",
-                                            "message":  "chore(soony): finalize v1.4.1 release automation and verified build",
-                                            "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.1.zip",
-                                            "created_at":  "2026-12-06T13:04:41.4704576+02:00"
-                                        },
-                                        {
-                                            "version":  "v1.4.0",
-                                            "commit":  "defd67e",
-                                            "message":  "feat(soony): v1.4.0 leak-free TTS, Fitts human sim, chat image/video UI, central DB sync \u0026 \u003e=60m/day GitHub learner",
-                                            "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.0.zip",
-                                            "created_at":  "2026-12-06T12:53:20.5843824+02:00"
-                                        }
-                                    ],
-                          "Count":  2
-                      }
-                  ],
-        "Count":  2
-    }
-]
+﻿{
+    "version":  "v1.4.3",
+    "message":  "fix(soony): v1.4.3 self_trainer closed-DB recovery \u0026 paused scheduler fix",
+    "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.3.zip",
+    "created_at":  "2026-12-06T13:42:36.3454188+02:00"
+}
