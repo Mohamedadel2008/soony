@@ -75,6 +75,13 @@ if ($IncludePackagedZip -and (Test-Path "D:\Soony\release-app\win-unpacked\Soony
     Write-Output "PACKAGED_ZIP=$exeZip"
 }
 
+$pyHelper = Join-Path $Root "scripts\github_release_helper.py"
+$pyExe = "D:\Soony\backend\.venv\Scripts\python.exe"
+if ((Test-Path $pyHelper) -and (Test-Path $pyExe)) {
+    & $pyExe $pyHelper --repo-dir $Root --repo-name $RepoName --tag $Version --notes $Message @assets
+    exit $LASTEXITCODE
+}
+
 $gh = Get-Command gh -ErrorAction SilentlyContinue
 if (-not $gh) {
     Write-Output "GITHUB_SYNC_BLOCKED: gh CLI not found"
@@ -93,7 +100,7 @@ if ($authExit -ne 0) {
 
 $remoteUrl = (git remote get-url origin 2>$null)
 if (-not $remoteUrl) {
-    gh repo create $RepoName --private --source $Root --remote origin --push
+    gh repo create $RepoName --public --source $Root --remote origin --push
 } else {
     git push -u origin main
 }
