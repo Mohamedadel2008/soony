@@ -14,6 +14,7 @@ import {
   Network,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Wifi,
@@ -21,7 +22,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { API_BASE } from "../store/useSoonyStore";
+import { apiFetch, apiJson, formatArabicNumber } from "../utils/api";
 import { isDarkTheme } from "./Sidebar";
 import type { SoonySettings, SoonySkill, SoonyWorkflow } from "../types";
 
@@ -52,6 +53,10 @@ function familyKey(family: string) {
   return family.split(".")[0];
 }
 
+function getErr(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message.trim() ? err.message.trim() : fallback;
+}
+
 export function SkillsView({ settings, onShowToast }: Props) {
   const isDark = isDarkTheme(settings?.theme);
   const [subMode, setSubMode] = useState<"skills" | "workflows">("skills");
@@ -59,9 +64,13 @@ export function SkillsView({ settings, onShowToast }: Props) {
   const [allCatalogSkills, setAllCatalogSkills] = useState<SoonySkill[]>([]);
   const [workflows, setWorkflows] = useState<SoonyWorkflow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [workflowsLoading, setWorkflowsLoading] = useState(true);
+  const [workflowsError, setWorkflowsError] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const [familyFilter, setFamilyFilter] = useState<string>("all");
   const [runModal, setRunModal] = useState<{ skill: SoonySkill; input: string } | null>(null);
+  const [confirmDangerous, setConfirmDangerous] = useState<{ skill: SoonySkill; input: string } | null>(null);
   const [running, setRunning] = useState(false);
   const [runResult, setRunResult] = useState<string | null>(null);
 
@@ -79,46 +88,53 @@ export function SkillsView({ settings, onShowToast }: Props) {
     results: { skill_id: string; title_ar: string; ok: boolean; text: string }[];
   } | null>(null);
   const [wfRunningId, setWfRunningId] = useState<string | null>(null);
+  const [creatingWf, setCreatingWf] = useState(false);
+  const [confirmDeleteWf, setConfirmDeleteWf] = useState<SoonyWorkflow | null>(null);
+  const [deletingWfId, setDeletingWfId] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const r = await fetch(`${API_BASE}/skills?family=${encodeURIComponent(familyFilter)}&q=${encodeURIComponent(q)}`);
-      if (r && r.ok) {
-        const d = await r.json();
-        const loaded: SoonySkill[] = d.skills ?? [];
-        setSkills(loaded);
-        if (familyFilter === "all" && !q.trim()) {
-          setAllCatalogSkills(loaded);
-        }
+      const d = await apiJson<{ skills?: SoonySkill[] }>(
+        `/skills?family=${encodeURIComponent(familyFilter)}&q=${encodeURIComponent(q)}`
+      );
+      const loaded: SoonySkill[] = d.skills ?? [];
+      setSkills(loaded);
+      if (familyFilter === "all" && !q.trim()) {
+        setAllCatalogSkills(loaded);
       }
-    } catch {
-      // ignore offline
+    } catch (err) {
+      setLoadError(getErr(err, "تعذر تحميل كتالوج المهارات حالياً"));
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }, [q, familyFilter]);
 
   const loadWorkflows = useCallback(async () => {
+    setWorkflowsLoading(true);
+    setWorkflowsError(null);
     try {
-      const r = await fetch(`${API_BASE}/workflows`);
-      if (r && r.ok) {
-        const list = await r.json();
-        if (Array.isArray(list)) setWorkflows(list);
-      }
-    } catch {
-      // ignore
+      const list = await apiJson<SoonyWorkflow[]>("/workflows");
+      if (Array.isArray(list)) setWorkflows(list);
+    } catch (err) {
+      setWorkflowsError(getErr(err, "تعذر تحميل سلاسل الأتمتة حالياً"));
+    } finally {
+      setWorkflowsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    const t = setTimeout(load, 120);
+    const t = setTimeout(() => {
+      void load();
+    }, 120);
     return () => clearTimeout(t);
   }, [load]);
 
   useEffect(() => {
-    loadWorkflows();
+    void loadWorkflows();
   }, [loadWorkflows]);
 
   useEffect(() => {
@@ -135,12 +151,6 @@ export function SkillsView({ settings, onShowToast }: Props) {
     new Set([...Object.keys(familyCounts), ...Object.keys(FAMILY_META).filter((k) => familyCounts[k] > 0)])
   ).sort((a, b) => (familyCounts[b] || 0) - (familyCounts[a] || 0));
 
-  const grouped: Record<string, SoonySkill[]> = {};
-  for (const s of skills) {
-    const fk = familyKey(s.family);
-    if (!grouped[fk]) grouped[fk] = [];
-    grouped[fk].push(s);
-  }
   const visibleSkills =
     familyFilter === "all" || q.trim()
       ? skills
@@ -148,48 +158,67 @@ export function SkillsView({ settings, onShowToast }: Props) {
   const activeCategoryLabel =
     familyFilter === "all" ? "كل المهارات" : FAMILY_META[familyFilter]?.label || familyFilter;
 
-  async function runSkill(targetSkill?: SoonySkill, customInput?: string) {
-    const activeSkill = targetSkill || runModal?.skill;
-    const argInput = customInput !== undefined ? customInput : runModal?.input || "";
-    if (!activeSkill) return;
+  async function executeSkill(activeSkill: SoonySkill, argInput: string) {
+    if (running) return;
     setRunning(true);
     setRunResult(null);
     try {
-      const r = await fetch(`${API_BASE}/skills/run`, {
+      const r = await apiFetch("/skills/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ skill_id: activeSkill.id, args: { input: argInput } }),
       });
-      const d = await r.json();
+      const d = await r.json().catch(() => ({}));
       if (r.ok && d.ok !== false) {
         const result = d.text || (typeof d.result === "string" ? d.result : JSON.stringify(d, null, 2));
         setRunResult(result);
         onShowToast(`${activeSkill.title_ar}: تمت بنجاح`);
-        load();
+        void load();
       } else {
-        const errTxt = d.text || d.detail || d.error || "فشلت المهارة";
+        const errTxt = d.text || d.detail || d.error || `فشلت المهارة (رمز ${r.status})`;
         setRunResult(`❌ ${errTxt}`);
+        onShowToast(errTxt);
       }
-    } catch {
-      setRunResult("❌ خطأ في الاتصال بالخادم");
+    } catch (err) {
+      const errTxt = getErr(err, "خطأ في الاتصال بالخادم");
+      setRunResult(`❌ ${errTxt}`);
+      onShowToast(errTxt);
+    } finally {
+      setRunning(false);
     }
-    setRunning(false);
+  }
+
+  function handleRunSkillRequested(targetSkill?: SoonySkill, customInput?: string) {
+    const activeSkill = targetSkill || runModal?.skill;
+    const argInput = customInput !== undefined ? customInput : runModal?.input || "";
+    if (!activeSkill || running) return;
+    if (activeSkill.dangerous || activeSkill.requires_confirm) {
+      setConfirmDangerous({ skill: activeSkill, input: argInput });
+      return;
+    }
+    void executeSkill(activeSkill, argInput);
   }
 
   async function runSavedWorkflow(wf: SoonyWorkflow) {
+    if (wfRunningId) return;
     setWfRunningId(wf.id);
     setWfOutput(null);
     try {
-      const r = await fetch(`${API_BASE}/workflows/${wf.id}/run`, { method: "POST" });
-      if (r.ok) {
-        const d = await r.json();
-        setWfOutput({ name: wf.name, results: d.results || [] });
-        onShowToast(`تم تشغيل سلسلة «${wf.name}»`);
-        loadWorkflows();
-        load();
+      const d = await apiJson<{
+        ok?: boolean;
+        error?: string;
+        results?: { skill_id: string; title_ar: string; ok: boolean; text: string }[];
+      }>(`/workflows/${wf.id}/run`, { method: "POST" });
+      if (d?.ok === false && (!d.results || d.results.length === 0)) {
+        onShowToast(d.error || `تعذر تشغيل سلسلة «${wf.name}»`);
+        return;
       }
-    } catch {
-      onShowToast("تعذر تشغيل السلسلة حالياً");
+      setWfOutput({ name: wf.name, results: d.results || [] });
+      onShowToast(`تم تشغيل سلسلة «${wf.name}»`);
+      void loadWorkflows();
+      void load();
+    } catch (err) {
+      onShowToast(getErr(err, "تعذر تشغيل السلسلة حالياً"));
     } finally {
       setWfRunningId(null);
     }
@@ -197,24 +226,44 @@ export function SkillsView({ settings, onShowToast }: Props) {
 
   async function createWorkflow(e: React.FormEvent) {
     e.preventDefault();
-    if (!wfName.trim() || wfSteps.length === 0) return;
-    const res = await fetch(`${API_BASE}/workflows`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: wfName.trim(),
-        description: wfDesc.trim() || `${wfSteps.length} خطوات متتالية`,
-        steps: wfSteps.map((st) => ({
-          skill_id: st.skill_id,
-          args: st.input?.trim() ? { input: st.input.trim() } : {},
-        })),
-      }),
-    });
-    if (res.ok) {
+    if (!wfName.trim() || wfSteps.length === 0 || creatingWf) return;
+    setCreatingWf(true);
+    try {
+      await apiJson("/workflows", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: wfName.trim(),
+          description: wfDesc.trim() || `${wfSteps.length} خطوات متتالية`,
+          steps: wfSteps.map((st) => ({
+            skill_id: st.skill_id,
+            args: st.input?.trim() ? { input: st.input.trim() } : {},
+          })),
+        }),
+      });
       setWfName("");
       setWfDesc("");
       onShowToast("تم حفظ سلسلة الأتمتة بنجاح ✓");
-      loadWorkflows();
+      await loadWorkflows();
+    } catch (err) {
+      onShowToast(getErr(err, "تعذر حفظ سلسلة الأتمتة الآن"));
+    } finally {
+      setCreatingWf(false);
+    }
+  }
+
+  async function deleteWorkflow(wf: SoonyWorkflow) {
+    if (deletingWfId) return;
+    setDeletingWfId(wf.id);
+    try {
+      await apiJson(`/workflows/${wf.id}`, { method: "DELETE" });
+      setConfirmDeleteWf(null);
+      onShowToast(`تم حذف سلسلة «${wf.name}» ✓`);
+      await loadWorkflows();
+    } catch (err) {
+      onShowToast(getErr(err, "تعذر حذف السلسلة الآن"));
+    } finally {
+      setDeletingWfId(null);
     }
   }
 
@@ -230,7 +279,7 @@ export function SkillsView({ settings, onShowToast }: Props) {
 
   return (
     <div className="flex flex-col h-full overflow-hidden view-enter" dir="rtl">
-      {/* Header (PDF Page 15 exact layout with dynamic live total across all categories) */}
+      {/* Header */}
       <div className="shrink-0 px-6 pt-3 pb-3 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -239,7 +288,9 @@ export function SkillsView({ settings, onShowToast }: Props) {
             </span>
             <div>
               <h2 className={`text-2xl font-black leading-tight ${textPrimary}`}>مهارات سوني الفورية</h2>
-              <p className={`text-xs ${textSub}`}>{catalogSource.length || skills.length} أداة وأتمتة</p>
+              <p className={`text-xs ${textSub}`}>
+                {formatArabicNumber(catalogSource.length || skills.length)} أداة وأتمتة
+              </p>
             </div>
           </div>
 
@@ -291,7 +342,7 @@ export function SkillsView({ settings, onShowToast }: Props) {
       {subMode === "workflows" ? (
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {/* Workflow Composer */}
-          <form onSubmit={createWorkflow} className={`rounded-2xl border p-4 space-y-3 text-xs ${bg}`}>
+          <form onSubmit={(e) => void createWorkflow(e)} className={`rounded-2xl border p-4 space-y-3 text-xs ${bg}`}>
             <div className="font-bold text-sm flex items-center gap-2">
               <Plus className="w-4 h-4 text-accent" aria-hidden="true" />
               تأليف سلسلة مهارات جديدة (تقدر تشغلها بالصوت: «سوني شغّلي سلسلة ...»)
@@ -299,13 +350,17 @@ export function SkillsView({ settings, onShowToast }: Props) {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
               <input
                 value={wfName}
+                disabled={creatingWf}
                 onChange={(e) => setWfName(e.target.value)}
+                aria-label="اسم السلسلة"
                 placeholder="اسم السلسلة (مثلاً: روتين بداية اليوم)"
                 className={`h-9 px-3 rounded-xl border outline-none ${inputCls}`}
               />
               <input
                 value={wfDesc}
+                disabled={creatingWf}
                 onChange={(e) => setWfDesc(e.target.value)}
+                aria-label="وصف السلسلة"
                 placeholder="وصف مختصر (اختياري)"
                 className={`h-9 px-3 rounded-xl border outline-none ${inputCls}`}
               />
@@ -314,6 +369,7 @@ export function SkillsView({ settings, onShowToast }: Props) {
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={selectedSkillAdd}
+                disabled={creatingWf}
                 onChange={(e) => {
                   setSelectedSkillAdd(e.target.value);
                   setStepArgInput("");
@@ -329,6 +385,7 @@ export function SkillsView({ settings, onShowToast }: Props) {
               </select>
               <input
                 value={stepArgInput}
+                disabled={creatingWf}
                 onChange={(e) => setStepArgInput(e.target.value)}
                 placeholder={skills.find((s) => s.id === selectedSkillAdd)?.args_hint || "معامل الخطوة (اختياري)"}
                 aria-label="معامل الخطوة"
@@ -336,6 +393,7 @@ export function SkillsView({ settings, onShowToast }: Props) {
               />
               <button
                 type="button"
+                disabled={creatingWf}
                 onClick={() => {
                   setWfSteps((prev) => [
                     ...prev,
@@ -343,16 +401,17 @@ export function SkillsView({ settings, onShowToast }: Props) {
                   ]);
                   setStepArgInput("");
                 }}
-                className="h-9 px-3 rounded-xl border pill-accent font-bold inline-flex items-center gap-1"
+                className="h-9 px-3 rounded-xl border pill-accent font-bold inline-flex items-center gap-1 disabled:opacity-50"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 أضف خطوة
               </button>
               <button
                 type="submit"
-                className="h-9 px-4 rounded-xl btn-accent font-bold"
+                disabled={creatingWf || !wfName.trim() || wfSteps.length === 0}
+                className="h-9 px-4 rounded-xl btn-accent font-bold disabled:opacity-50"
               >
-                حفظ السلسلة
+                {creatingWf ? "جاري الحفظ..." : "حفظ السلسلة"}
               </button>
             </div>
 
@@ -373,6 +432,7 @@ export function SkillsView({ settings, onShowToast }: Props) {
                       type="button"
                       onClick={() => setWfSteps((prev) => prev.filter((_, i) => i !== idx))}
                       aria-label={`إزالة الخطوة ${st.skill_id}`}
+                      title={`إزالة الخطوة ${st.skill_id}`}
                       className="hover:text-rose-500"
                     >
                       ×
@@ -382,6 +442,31 @@ export function SkillsView({ settings, onShowToast }: Props) {
               </div>
             )}
           </form>
+
+          {workflowsLoading && workflows.length === 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {[0, 1].map((i) => (
+                <div key={i} className={`rounded-2xl border p-4 space-y-2.5 animate-pulse ${cardBg}`}>
+                  <div className="h-4 w-1/2 rounded bg-current/10" />
+                  <div className="h-3 w-3/4 rounded bg-current/10" />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {!workflowsLoading && workflowsError && workflows.length === 0 && (
+            <div className={`rounded-2xl border p-5 flex items-center justify-between gap-3 text-xs ${bg}`}>
+              <span className="text-rose-400 font-bold">{workflowsError}</span>
+              <button
+                type="button"
+                onClick={() => void loadWorkflows()}
+                className="px-3.5 py-1.5 rounded-full btn-accent font-bold inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                إعادة المحاولة
+              </button>
+            </div>
+          )}
 
           {/* Saved Workflows List */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -400,9 +485,10 @@ export function SkillsView({ settings, onShowToast }: Props) {
                     )}
                     <button
                       type="button"
-                      onClick={() => runSavedWorkflow(wf)}
+                      onClick={() => void runSavedWorkflow(wf)}
                       disabled={wfRunningId === wf.id}
                       aria-label={`تشغيل سلسلة ${wf.name}`}
+                      title={`تشغيل سلسلة ${wf.name}`}
                       className="px-3 py-1.5 rounded-xl btn-accent text-xs font-bold inline-flex items-center gap-1 disabled:opacity-50"
                     >
                       <Play className="w-3 h-3" aria-hidden="true" />
@@ -410,12 +496,11 @@ export function SkillsView({ settings, onShowToast }: Props) {
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        await fetch(`${API_BASE}/workflows/${wf.id}`, { method: "DELETE" });
-                        loadWorkflows();
-                      }}
+                      disabled={deletingWfId === wf.id}
+                      onClick={() => setConfirmDeleteWf(wf)}
                       aria-label={`حذف سلسلة ${wf.name}`}
-                      className="p-1.5 rounded-xl hover:bg-rose-500/20 text-rose-500"
+                      title={`حذف سلسلة ${wf.name}`}
+                      className="p-1.5 rounded-xl hover:bg-rose-500/20 text-rose-500 disabled:opacity-50"
                     >
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
@@ -446,6 +531,7 @@ export function SkillsView({ settings, onShowToast }: Props) {
                   onClick={() => setWfOutput(null)}
                   className="p-1 rounded hover:bg-current/10"
                   aria-label="إغلاق نتائج السلسلة"
+                  title="إغلاق نتائج السلسلة"
                 >
                   <X className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -473,9 +559,9 @@ export function SkillsView({ settings, onShowToast }: Props) {
           )}
         </div>
       ) : (
-        /* PDF Page 15 Two-Column Layout: Right Vertical Category Rail + Left Skill Cards Grid */
+        /* Two-Column Layout: Right Vertical Category Rail + Left Skill Cards Grid */
         <div className="flex-1 overflow-hidden px-6 pb-4 flex flex-col md:flex-row gap-4">
-          {/* Right Category Rail (Shows ALL real categories and exact live counts) */}
+          {/* Right Category Rail */}
           <aside className="md:w-72 shrink-0 rounded-[24px] glass-card p-3 overflow-y-auto">
             <div className="flex md:flex-col gap-1.5 overflow-x-auto md:overflow-x-visible">
               <button
@@ -541,13 +627,41 @@ export function SkillsView({ settings, onShowToast }: Props) {
             </div>
 
             {loading && (
-              <div className={`text-center text-sm ${textSub} py-12`}>
-                <Network className="w-6 h-6 mx-auto mb-2 animate-spin opacity-50" aria-hidden="true" />
-                جاري التحميل...
+              <div className="space-y-4">
+                <div className={`text-center text-sm ${textSub} py-4`}>
+                  <Network className="w-6 h-6 mx-auto mb-2 animate-spin opacity-50" aria-hidden="true" />
+                  جاري تحميل المهارات...
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {[0, 1, 2, 3, 4, 5].map((idx) => (
+                    <div key={idx} className="rounded-[20px] glass-card p-4 space-y-3 animate-pulse">
+                      <div className="flex items-center justify-between">
+                        <div className="h-4 w-1/2 rounded bg-current/10" />
+                        <div className="w-8 h-8 rounded-full bg-current/10" />
+                      </div>
+                      <div className="h-3 w-5/6 rounded bg-current/10" />
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
-            {!loading && visibleSkills.length === 0 && (
+            {!loading && loadError && visibleSkills.length === 0 && (
+              <div className={`rounded-[22px] border p-8 text-center space-y-3 ${bg}`}>
+                <AlertTriangle className="w-7 h-7 text-rose-400 mx-auto" aria-hidden="true" />
+                <div className="text-sm font-bold text-rose-300">{loadError}</div>
+                <button
+                  type="button"
+                  onClick={() => void load()}
+                  className="px-4 py-2 rounded-full btn-accent text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  إعادة المحاولة
+                </button>
+              </div>
+            )}
+
+            {!loading && !loadError && visibleSkills.length === 0 && (
               <div className={`text-center text-sm ${textSub} py-12`}>
                 <Zap className="w-6 h-6 mx-auto mb-2 opacity-30" aria-hidden="true" />
                 مفيش مهارات بالبحث ده
@@ -578,8 +692,12 @@ export function SkillsView({ settings, onShowToast }: Props) {
                               <span className={`text-sm font-extrabold truncate ${textPrimary}`}>
                                 {skill.title_ar}
                               </span>
-                              {skill.dangerous && (
-                                <span title="مهارة خطرة — ستحتاج تأكيد" aria-label="خطرة" className="inline-flex">
+                              {(skill.dangerous || skill.requires_confirm) && (
+                                <span
+                                  title="مهارة خطرة — تتطلب تأكيداً صريحاً قبل التنفيذ"
+                                  aria-label="مهارة خطرة"
+                                  className="inline-flex"
+                                >
                                   <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" aria-hidden="true" />
                                 </span>
                               )}
@@ -593,12 +711,13 @@ export function SkillsView({ settings, onShowToast }: Props) {
                         </div>
 
                         <button
+                          type="button"
                           onClick={() => {
                             setRunResult(null);
                             setRunModal({ skill, input: "" });
                           }}
                           aria-label={`تشغيل ${skill.title_ar}`}
-                          title="تشغيل المهارة"
+                          title={`تشغيل ${skill.title_ar}`}
                           className="shrink-0 w-8 h-8 rounded-full btn-accent flex items-center justify-center transition-all shadow"
                         >
                           <Play className="w-3.5 h-3.5" aria-hidden="true" />
@@ -643,31 +762,34 @@ export function SkillsView({ settings, onShowToast }: Props) {
           aria-label={`تشغيل ${runModal.skill.title_ar}`}
           className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={(e) => {
-            if (e.target === e.currentTarget) {
+            if (e.target === e.currentTarget && !running) {
               setRunModal(null);
               setRunResult(null);
+              setConfirmDangerous(null);
             }
           }}
         >
-          <div
-            className="w-full max-w-md rounded-[22px] surface-modal border-accent p-5 space-y-3 view-enter"
-          >
+          <div className="w-full max-w-md rounded-[22px] surface-modal border-accent p-5 space-y-3 view-enter">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Zap className="w-4 h-4 text-amber-400" aria-hidden="true" />
                 <span className="font-bold text-sm">{runModal.skill.title_ar}</span>
-                {runModal.skill.dangerous && (
+                {(runModal.skill.dangerous || runModal.skill.requires_confirm) && (
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-400 font-bold border border-rose-400/30">
                     خطرة
                   </span>
                 )}
               </div>
               <button
+                type="button"
+                disabled={running}
                 onClick={() => {
                   setRunModal(null);
                   setRunResult(null);
+                  setConfirmDangerous(null);
                 }}
-                aria-label="إغلاق"
+                aria-label="إغلاق نافذة تشغيل المهارة"
+                title="إغلاق"
                 className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
                   isDark ? "hover:bg-white/10 text-slate-400" : "hover:bg-slate-100 text-slate-500"
                 }`}
@@ -684,10 +806,11 @@ export function SkillsView({ settings, onShowToast }: Props) {
               <input
                 ref={inputRef}
                 type="text"
+                disabled={running}
                 value={runModal.input}
                 onChange={(e) => setRunModal({ ...runModal, input: e.target.value })}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") runSkill();
+                  if (e.key === "Enter") handleRunSkillRequested();
                 }}
                 placeholder={runModal.skill.args_hint}
                 className={`w-full h-9 px-3 rounded-xl border text-sm outline-none transition-colors ${inputCls}`}
@@ -710,9 +833,13 @@ export function SkillsView({ settings, onShowToast }: Props) {
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(runResult);
-                      onShowToast("تم نسخ النتيجة للحافظة");
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard?.writeText(runResult);
+                        onShowToast("تم نسخ النتيجة للحافظة ✓");
+                      } catch {
+                        onShowToast("تعذر نسخ النتيجة تلقائياً");
+                      }
                     }}
                     className="text-[11px] px-2.5 py-1 rounded-lg bg-current/10 hover:bg-current/15 inline-flex items-center gap-1"
                   >
@@ -725,9 +852,12 @@ export function SkillsView({ settings, onShowToast }: Props) {
 
             <div className="flex gap-2 justify-end text-xs font-bold">
               <button
+                type="button"
+                disabled={running}
                 onClick={() => {
                   setRunModal(null);
                   setRunResult(null);
+                  setConfirmDangerous(null);
                 }}
                 className={`px-3 py-2 rounded-xl transition-colors ${
                   isDark ? "bg-white/10 hover:bg-white/20" : "bg-slate-100 hover:bg-slate-200"
@@ -736,7 +866,8 @@ export function SkillsView({ settings, onShowToast }: Props) {
                 إغلاق
               </button>
               <button
-                onClick={() => runSkill()}
+                type="button"
+                onClick={() => handleRunSkillRequested()}
                 disabled={running}
                 className="px-4 py-2 rounded-xl btn-accent inline-flex items-center gap-1.5 disabled:opacity-50"
               >
@@ -751,6 +882,89 @@ export function SkillsView({ settings, onShowToast }: Props) {
           </div>
         </div>
       )}
+
+      {/* Explicit Dangerous Skill Confirmation Dialog (#47) */}
+      {confirmDangerous && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-label={`تأكيد تشغيل مهارة خطرة: ${confirmDangerous.skill.title_ar}`}
+          className="fixed inset-0 z-[60] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-[22px] surface-modal border-rose-500/50 p-5 space-y-3.5 text-xs view-enter">
+            <div className="flex items-center gap-2 text-rose-400 font-extrabold text-sm">
+              <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span>تحذير أمان: مهارة حساسة أو خطرة</span>
+            </div>
+            <p className="leading-relaxed opacity-90">
+              المهارة <strong className="text-white">{confirmDangerous.skill.title_ar}</strong> (
+              <span className="font-mono">{confirmDangerous.skill.id}</span>) قد تقوم بتعديل أو حذف ملفات أو إغلاق
+              برامج أو تغيير حالة النظام.
+              {confirmDangerous.input ? ` المعامل المدخل: «${confirmDangerous.input}».` : ""}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1 font-bold">
+              <button
+                type="button"
+                disabled={running}
+                onClick={() => setConfirmDangerous(null)}
+                className="px-4 py-2 rounded-xl chip-neutral"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={running}
+                onClick={() => {
+                  const target = confirmDangerous;
+                  setConfirmDangerous(null);
+                  void executeSkill(target.skill, target.input);
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                تأكيد التنفيذ الخطر
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Workflow Delete Confirmation (#37) */}
+      {confirmDeleteWf && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-label={`تأكيد حذف سلسلة ${confirmDeleteWf.name}`}
+          className="fixed inset-0 z-[60] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm rounded-[22px] surface-modal border-rose-500/40 p-5 space-y-3 text-xs view-enter">
+            <div className="text-sm font-extrabold text-rose-400">حذف سلسلة الأتمتة؟</div>
+            <p className="opacity-85 leading-relaxed">
+              هل تريد حذف السلسلة <strong>«{confirmDeleteWf.name}»</strong> نهائياً؟
+            </p>
+            <div className="flex justify-end gap-2 font-bold">
+              <button
+                type="button"
+                disabled={Boolean(deletingWfId)}
+                onClick={() => setConfirmDeleteWf(null)}
+                className="px-3.5 py-1.5 rounded-xl chip-neutral"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingWfId)}
+                onClick={() => void deleteWorkflow(confirmDeleteWf)}
+                className="px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50"
+              >
+                {deletingWfId ? "جاري الحذف..." : "تأكيد الحذف"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+
+export default SkillsView;

@@ -21,6 +21,11 @@ release-app/
 *.blockmap
 
 # Secrets & Live Runtime User Data
+data/.api_token
+data/.runtime.json
+data/*.bak
+data/*.tmp
+data/license_codes_50.txt
 data/settings.json
 data/soony.db
 data/soony.db-wal

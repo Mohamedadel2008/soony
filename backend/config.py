@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import string
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Literal
@@ -10,26 +11,171 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
-def default_allowed_directories() -> list[str]:
-    """Returns full access to local outputs, user home, and all mounted Windows drives."""
-    dirs: list[str] = [r"D:\Soony\data\outputs", str(Path.home())]
-    for letter in string.ascii_uppercase:
-        drive_root = Path(f"{letter}:\\")
+def get_project_root() -> Path:
+    """Resolves the Soony project or bundle root dynamically without hardcoded drive paths."""
+    if getattr(sys, "frozen", False):
+        exe = getattr(sys, "executable", "")
+        if exe:
+            return Path(exe).resolve().parent
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return Path(meipass).resolve()
+    return Path(__file__).resolve().parent.parent
+
+
+def get_repo_root() -> Path:
+    """Finds the nearest ancestor directory containing .git, or falls back to get_project_root()."""
+    if not getattr(sys, "frozen", False):
+        here = Path(__file__).resolve().parent
+        for candidate in (here, *here.parents):
+            try:
+                if (candidate / ".git").exists():
+                    return candidate
+            except Exception:
+                continue
+    return get_project_root()
+
+
+def get_assets_dir() -> Path:
+    """Locates the backend assets directory across dev checkout, PyInstaller _MEIPASS, and exe_dir."""
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "assets")
+    candidates.append(Path(__file__).resolve().parent / "assets")
+    repo_root = get_repo_root()
+    proj_root = get_project_root()
+    candidates.extend(
+        [
+            repo_root / "backend" / "assets",
+            proj_root / "backend" / "assets",
+        ]
+    )
+    exe = getattr(sys, "executable", "")
+    if exe:
+        candidates.append(Path(exe).resolve().parent / "assets")
+    candidates.append(proj_root / "assets")
+
+    for candidate in candidates:
         try:
-            if drive_root.exists():
-                dirs.append(str(drive_root))
+            if candidate.exists() and candidate.is_dir():
+                return candidate
         except Exception:
             continue
-    return dirs
+    return Path(__file__).resolve().parent / "assets"
+
+
+def get_app_version() -> str:
+    """Reads the application version from VERSION (else frontend/package.json, fallback '1.4.8')."""
+    version_candidates: list[Path] = [
+        get_repo_root() / "VERSION",
+        get_project_root() / "VERSION",
+    ]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        version_candidates.append(Path(meipass) / "VERSION")
+    exe = getattr(sys, "executable", "")
+    if exe:
+        exe_dir = Path(exe).resolve().parent
+        version_candidates.extend([exe_dir / "VERSION", exe_dir.parent / "VERSION"])
+    version_candidates.append(Path(__file__).resolve().parent / "VERSION")
+
+    for vf in version_candidates:
+        try:
+            if vf.is_file():
+                raw = vf.read_text(encoding="utf-8-sig").strip().lstrip("vV")
+                if raw:
+                    return raw
+        except Exception:
+            continue
+
+    pkg_candidates: list[Path] = [
+        get_repo_root() / "frontend" / "package.json",
+        get_project_root() / "frontend" / "package.json",
+    ]
+    if exe:
+        pkg_candidates.append(Path(exe).resolve().parent.parent / "app" / "package.json")
+    for pf in pkg_candidates:
+        try:
+            if pf.is_file():
+                data = json.loads(pf.read_text(encoding="utf-8-sig"))
+                ver = str((data or {}).get("version") or "").strip().lstrip("vV")
+                if ver:
+                    return ver
+        except Exception:
+            continue
+
+    return "1.4.8"
+
+
+def _platform_app_data_dir() -> Path:
+    if sys.platform == "win32" or os.name == "nt":
+        local_app = (os.environ.get("LOCALAPPDATA") or "").strip()
+        if local_app:
+            return Path(local_app) / "Soony" / "data"
+        return Path.home() / "AppData" / "Local" / "Soony" / "data"
+    xdg = (os.environ.get("XDG_DATA_HOME") or "").strip()
+    if xdg:
+        return Path(xdg).expanduser() / "soony"
+    return Path.home() / ".local" / "share" / "soony"
+
+
+def _is_dir_writable(path: Path) -> bool:
+    try:
+        if not path.exists() or not path.is_dir():
+            return False
+        probe = path / f".soony_write_probe_{os.getpid()}"
+        probe.write_text("", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return True
+    except Exception:
+        return False
 
 
 def get_data_dir() -> Path:
-    custom = os.environ.get("SOONY_DATA_DIR")
-    base = Path(custom) if custom else Path(r"D:\Soony\data")
+    """Resolves persistent Soony data directory across env override, portable bundle, dev checkout, and OS app data."""
+    custom = (os.environ.get("SOONY_DATA_DIR") or "").strip()
+    if custom:
+        base = Path(custom).expanduser()
+    elif getattr(sys, "frozen", False):
+        exe = getattr(sys, "executable", "")
+        exe_dir = Path(exe).resolve().parent if exe else get_project_root()
+        portable_data = exe_dir / "data"
+        base = portable_data if _is_dir_writable(portable_data) else _platform_app_data_dir()
+    else:
+        repo_root = get_repo_root()
+        base = (repo_root / "data") if (repo_root / ".git").exists() else _platform_app_data_dir()
+
     base.mkdir(parents=True, exist_ok=True)
     (base / "cache").mkdir(parents=True, exist_ok=True)
     (base / "logs").mkdir(parents=True, exist_ok=True)
     return base
+
+
+def get_outputs_dir() -> Path:
+    """Returns and ensures the persistent outputs directory inside get_data_dir()."""
+    out = get_data_dir() / "outputs"
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def get_ollama_models_dir() -> Path:
+    """Returns the local Ollama models directory inside get_data_dir()."""
+    return get_data_dir() / "ollama_models"
+
+
+def default_allowed_directories() -> list[str]:
+    """Returns full access to local outputs, user home, and all mounted Windows drives."""
+    dirs: list[str] = [str(get_outputs_dir()), str(Path.home())]
+    if sys.platform == "win32":
+        for letter in string.ascii_uppercase:
+            drive_root = Path(f"{letter}:\\")
+            try:
+                if drive_root.exists():
+                    dirs.append(str(drive_root))
+            except Exception:
+                continue
+    return dirs
 
 
 DEFAULT_PRIVACY_BLACKLIST: list[str] = [
@@ -126,7 +272,7 @@ class SoonySettings(BaseModel):
         "friendly-egyptian"
     )
     allow_casual_slang: bool = True
-    outputs_dir: str = r"D:\Soony\data\outputs"
+    outputs_dir: str = Field(default_factory=lambda: str(get_outputs_dir()))
     allowed_directories: list[str] = Field(default_factory=default_allowed_directories)
     full_pc_control: bool = True
     agent_confirm_mode: Literal[
@@ -262,6 +408,27 @@ class SettingsManager:
                 elif "startup_with_windows" in raw and "auto_launch" not in raw:
                     raw["auto_launch"] = bool(raw["startup_with_windows"])
                     changed = True
+
+                def _is_stale_legacy_outputs(val: Any) -> bool:
+                    if not isinstance(val, str) or not val.strip():
+                        return False
+                    parts = [p.lower() for p in val.strip().replace("\\", "/").split("/") if p]
+                    if parts == ["d:", "soony", "data", "outputs"]:
+                        return not Path(f"{parts[0]}/{parts[1]}").exists()
+                    return False
+
+                if _is_stale_legacy_outputs(raw.get("outputs_dir")):
+                    raw["outputs_dir"] = str(get_outputs_dir())
+                    changed = True
+                if isinstance(raw.get("allowed_directories"), list):
+                    cur_outputs = str(get_outputs_dir())
+                    migrated_dirs = [
+                        (cur_outputs if _is_stale_legacy_outputs(item) else item)
+                        for item in raw["allowed_directories"]
+                    ]
+                    if migrated_dirs != raw["allowed_directories"]:
+                        raw["allowed_directories"] = migrated_dirs
+                        changed = True
                 cfg = SoonySettings.model_validate(raw)
                 if changed:
                     self._write(cfg)

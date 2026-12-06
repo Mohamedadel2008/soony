@@ -1,7 +1,7 @@
 import { Sparkles, Volume2, X } from "lucide-react";
 import { useState } from "react";
 import soonyOrbImg from "../../assets/soony-icon.png";
-import { API_BASE } from "../store/useSoonyStore";
+import { apiJson } from "../utils/api";
 
 export type GuidePageKey = "onboarding" | "explain" | "workspace" | "memory" | "settings";
 
@@ -14,7 +14,7 @@ const PAGE_TOURS: Record<GuidePageKey, TourStep[]> = {
   onboarding: [
     {
       title: "أهلاً بيك في سوني! أنا مساعدتك الشخصية",
-      body: "ناديني بـ «سوني» مباشرة أو اضغطي Ctrl+Shift+Space، وهرد عليك بصوت بنت مصري وعبارة متجددة زي «أيوه، معاك / يلا بينا! / جاهزة للشغل» وأشوف الشاشة والكاميرا كمان.",
+      body: "ناديني بـ «سوني» مباشرة أو اضغط Ctrl+Shift+Space، وهرد عليك بصوت بنت مصري وعبارة متجددة زي «أيوه، معاك / يلا بينا! / جاهزة للشغل» وأشوف الشاشة والكاميرا كمان.",
     },
     {
       title: "السؤال الصامت والقص بالماوس",
@@ -28,7 +28,7 @@ const PAGE_TOURS: Record<GuidePageKey, TourStep[]> = {
   explain: [
     {
       title: "جولة سريعة داخل سوني",
-      body: "تقدر تتبدل بين 3 سرعات للتفكير، تستخدم الوضع الخفي أو وضع اللعب، وتتابع تنفيذ المهام خطوة بخطوة من الرئيسية.",
+      body: "تقدر تتبدل بين سرعات التفكير، تستخدم الوضع الخفي أو وضع اللعب، وتتنقل بسرعة عبر Alt+1 حتى Alt+8 أو علامة ؟ للاختصارات.",
     },
     {
       title: "حفظ أي رد بضغطة واحدة",
@@ -62,7 +62,7 @@ const PAGE_TOURS: Record<GuidePageKey, TourStep[]> = {
   settings: [
     {
       title: "ظبط سوني على مزاجك",
-      body: "اختر بين 7 ثيمات (أولهم Superdesign Void مع أشعة LightRays)، شوف اختبار المايك الحي، خصص المجلدات، وعدّل وضع اللعب.",
+      body: "اختر بين 7 ثيمات، شوف اختبار المايك الحي، خصص المجلدات، وأدر النسخ الاحتياطي أو وضع اللعب.",
     },
   ],
 };
@@ -73,22 +73,44 @@ interface Props {
   userName?: string;
   theme?: string;
   onClose: () => void;
+  onShowToast?: (msg: string) => void;
 }
 
-export function SoonyCharacterGuide({ open, mode, userName = "باشمهندس محمد", onClose }: Props) {
+export function SoonyCharacterGuide({
+  open,
+  mode,
+  userName = "باشمهندس محمد",
+  onClose,
+  onShowToast,
+}: Props) {
   const [stepIdx, setStepIdx] = useState(0);
   if (!open) return null;
 
   const steps = PAGE_TOURS[mode] || PAGE_TOURS.onboarding;
   const activeIdx = Math.min(stepIdx, steps.length - 1);
   const current = steps[activeIdx];
-  const headline = mode === "onboarding" && activeIdx === 0 ? `أهلاً يا ${userName}! ${current.title}` : current.title;
+  const headline =
+    mode === "onboarding" && activeIdx === 0 ? `أهلاً يا ${userName}! ${current.title}` : current.title;
+
+  const speakGuide = async () => {
+    try {
+      await apiJson("/voice/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: `${headline}. ${current.body}` }),
+      });
+    } catch (err) {
+      onShowToast?.(
+        err instanceof Error && err.message ? err.message : "تعذر تشغيل القراءة الصوتية"
+      );
+    }
+  };
 
   return (
     <aside
       role="dialog"
       aria-label={headline}
-      className="fixed bottom-5 left-5 z-50 w-[356px] max-w-[calc(100vw-2rem)] rounded-[24px] surface-modal border-accent p-4.5 view-enter"
+      className="fixed bottom-16 end-5 z-50 w-[356px] max-w-[calc(100vw-2.5rem)] max-h-[calc(100vh-7rem)] overflow-y-auto rounded-[24px] surface-modal border-accent view-enter"
       style={{ padding: "18px" }}
     >
       <div className="flex items-start gap-3.5">
@@ -124,14 +146,8 @@ export function SoonyCharacterGuide({ open, mode, userName = "باشمهندس �
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() =>
-                  fetch(`${API_BASE}/voice/speak`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ text: `${headline}. ${current.body}` }),
-                  })
-                }
-                aria-label="اسمعي الشرح"
+                onClick={() => void speakGuide()}
+                aria-label="اسمع الشرح"
                 className="p-1.5 rounded-lg pill-accent border transition-colors hover:brightness-110"
                 title="سماع الشرح بصوت سوني"
               >

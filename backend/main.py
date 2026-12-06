@@ -2,14 +2,24 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import datetime
+import email.parser
+import io
 import json
+import logging
 import mimetypes
 import os
 import re
+import secrets
 import shutil
+import sqlite3
 import subprocess
+import sys
+import tempfile
 import threading
 import time
+import uuid
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -18,8 +28,9 @@ from urllib.parse import quote
 import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
+from starlette.datastructures import Headers, QueryParams
 
 from agent.cua import ComputerUseAgent
 from agent.downloader import (
@@ -32,17 +43,29 @@ from agent.launcher import discover_installed_apps, open_anything_on_device
 from agent.safety import SafetyGate
 from agent.web_search import web_search_and_fact_check
 from audio.manager import VoiceManager, is_app_quit_command, is_camera_vision_query, is_stop_command
-from config import SettingsManager
+from config import SettingsManager, get_app_version, get_outputs_dir, get_repo_root
 from logging_hub import EventHub
 from powershell import open_powershell_visible, run_powershell_capture
 from router.llm_router import (
+    LLMReply,
     LLMRouter,
+    build_system_prompt,
     detect_dominant_input_language,
     enforce_honest_execution_claims,
-    ensure_ollama_running,
+    enforce_soony_identity,
     extract_exec_goal_tag,
     strip_leaked_ai_instructions,
 )
+
+_log = logging.getLogger("soony.main")
+
+MAX_HTTP_BODY_BYTES = 24 * 1024 * 1024
+MAX_ATTACHMENT_B64_BYTES = 15 * 1024 * 1024
+_ALLOWED_ORIGIN_RE = re.compile(
+    r"^(?:https?://(?:127\.0\.0\.1|localhost)(?::\d+)?|file:///?|app://[a-z0-9._-]+)$",
+    re.IGNORECASE,
+)
+from router.llm_router import ensure_ollama_running
 from storage.db import SoonyDB
 from vision.camera import capture_webcam_frame, list_cameras
 from vision.capture import capture_active_screen, capture_cursor_focus, capture_region
@@ -101,7 +124,8 @@ def _format_connected_accounts_summary() -> str:
             f"- {a['display_name']} ({a['provider']}): {a.get('account_label') or 'متصل'} — {a.get('capabilities_ar', '')}"
             for a in active[:12]
         )
-    except Exception:
+    except Exception as exc:
+        _log.debug("Connected accounts summary skipped: %s", exc)
         return ""
 
 
@@ -131,8 +155,8 @@ def _format_learned_context_summary() -> str:
             for item in (db.list_reflections(limit=4) or []):
                 txt = item.get("lesson") or item.get("summary") or item.get("content") or ""
                 _add(f"[درس] {txt}" if txt else "")
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("Learned context reflections load skipped: %s", exc)
 
     try:
         if hasattr(db, "list_learned_skills"):
@@ -140,8 +164,8 @@ def _format_learned_context_summary() -> str:
                 name = item.get("name") or item.get("skill_id") or ""
                 desc = item.get("description") or item.get("summary") or ""
                 _add(f"[مهارة مكتسبة: {name}] {desc}".strip() if (name or desc) else "")
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("Learned skills load skipped: %s", exc)
 
     try:
         mems = db.list_memories(limit=30) or []
@@ -153,8 +177,8 @@ def _format_learned_context_summary() -> str:
                 _add(str(m.get("content") or ""))
             if len(lines) >= 6:
                 break
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("Learned memories load skipped: %s", exc)
 
     try:
         skills_reg = getattr(cua_agent, "skills", None)
@@ -174,8 +198,8 @@ def _format_learned_context_summary() -> str:
                         _add(f"[مهارة: {sid}] {getattr(spec, 'title', '')}".strip())
                         if len(lines) >= 8:
                             break
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("Dynamic skill summary skipped: %s", exc)
 
     try:
         if hasattr(db, "list_installed_apps"):
@@ -183,8 +207,8 @@ def _format_learned_context_summary() -> str:
             app_names = [str(a.get("name") or "").strip() for a in apps if a.get("name")]
             if app_names:
                 _add(f"[برامج مثبتة] {', '.join(app_names[:10])}")
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("Installed apps summary skipped: %s", exc)
 
     out = "\n".join(lines[:8])
     return out[:850].rstrip() if len(out) > 850 else out
@@ -257,7 +281,8 @@ def _format_self_directives_summary() -> str:
                 lines.append(f"- {clean[:120]}")
         out = "\n".join(lines[:8])
         return out[:750].rstrip() if len(out) > 750 else out
-    except Exception:
+    except Exception as exc:
+        _log.debug("Self directives summary skipped: %s", exc)
         return ""
 
 
@@ -370,8 +395,8 @@ def schedule_full_app_quit(reason: str = "طلب المستخدم إغلاق ا�
     _quit_cancel_event.clear()
     try:
         cua_agent.cancel()
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("cua_agent.cancel during quit skipped: %s", exc)
     hub.log("system", "shutdown", f"{reason} — جاري إغلاق سوني بالكامل...")
     hub.broadcast("app_quit", {"reason": reason})
 
@@ -384,8 +409,10 @@ def schedule_full_app_quit(reason: str = "طلب المستخدم إغلاق ا�
             voice_mgr.stop()
             scheduler.stop()
             db.close()
-        except Exception:
-            pass
+            hub.close()
+        except Exception as exc:
+            _log.warning("Shutdown cleanup warning: %s", exc)
+        _cleanup_runtime_file_if_owned()
         _perform_process_exit()
 
     threading.Thread(target=_delayed, daemon=True, name="soony-app-quit").start()
@@ -412,8 +439,8 @@ async def _warm_router_clients() -> None:
                 client.aio.models.get(model=cfg.gemini_fast_model or "gemini-3.1-flash-lite"),
                 timeout=3.0,
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("Gemini TLS warmup skipped: %s", exc)
     try:
         if cfg.groq_api_key.strip():
             await router._get_http_client().get(
@@ -421,8 +448,8 @@ async def _warm_router_clients() -> None:
                 headers={"Authorization": f"Bearer {cfg.groq_api_key.strip()}"},
                 timeout=3.0,
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("Groq TLS warmup skipped: %s", exc)
 
 
 async def _background_app_catalog_warmup() -> None:
@@ -433,24 +460,69 @@ async def _background_app_catalog_warmup() -> None:
     try:
         apps = await asyncio.to_thread(_scan_app_catalog_sync, False)
         hub.log("system", "apps", f"فهرسة البرامج المثبتة في الخلفية: {len(apps)} تطبيق")
-    except Exception:
-        pass
+    except Exception as exc:
+        hub.log("warn", "apps", f"تعذر فهرسة البرامج في الخلفية: {exc}")
 
 
-def _read_app_version() -> str:
+SOONY_APP_VERSION = get_app_version()
+
+
+def _load_or_create_api_token(data_dir: Path) -> str:
+    """Loads SOONY_API_TOKEN from env or persists a secure >=32-char token in data_dir/.api_token."""
+    env_tok = (os.environ.get("SOONY_API_TOKEN") or "").strip()
+    if env_tok:
+        return env_tok
+    token_path = Path(data_dir) / ".api_token"
     try:
-        pkg_path = Path(__file__).resolve().parent.parent / "frontend" / "package.json"
-        if pkg_path.exists():
-            data = json.loads(pkg_path.read_text(encoding="utf-8"))
-            v = str(data.get("version") or "").strip()
-            if v:
-                return v
-    except Exception:
-        pass
-    return "1.4.7"
+        if token_path.is_file():
+            existing = token_path.read_text(encoding="utf-8").strip()
+            if len(existing) >= 32:
+                return existing
+    except Exception as exc:
+        _log.warning("Could not read existing .api_token at %s: %s", token_path, exc)
+    generated = secrets.token_hex(24)
+    try:
+        token_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = token_path.with_suffix(".tmp")
+        tmp_path.write_text(generated, encoding="utf-8")
+        try:
+            os.chmod(tmp_path, 0o600)
+        except Exception as exc:
+            _log.debug("chmod .api_token.tmp skipped: %s", exc)
+        os.replace(tmp_path, token_path)
+        try:
+            os.chmod(token_path, 0o600)
+        except Exception as exc:
+            _log.debug("chmod .api_token skipped: %s", exc)
+    except Exception as exc:
+        _log.warning("Failed persisting .api_token to %s: %s", token_path, exc)
+    return generated
 
 
-SOONY_APP_VERSION = _read_app_version()
+def _cleanup_runtime_file_if_owned() -> None:
+    rt_path = settings_mgr.data_dir / ".runtime.json"
+    try:
+        if not rt_path.is_file():
+            return
+        data = json.loads(rt_path.read_text(encoding="utf-8"))
+        if int((data or {}).get("pid") or -1) == os.getpid():
+            rt_path.unlink(missing_ok=True)
+    except Exception as exc:
+        _log.debug("Runtime metadata cleanup skipped: %s", exc)
+
+
+def _is_allowed_origin(origin: str) -> bool:
+    return bool(_ALLOWED_ORIGIN_RE.match((origin or "").strip()))
+
+
+def _extract_auth_token(headers: Headers, query_params: QueryParams) -> str:
+    tok = (headers.get("x-soony-token") or "").strip()
+    if tok:
+        return tok
+    auth = (headers.get("authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return (query_params.get("token") or "").strip()
 
 
 def _export_license_codes_to_file(codes: list[dict[str, Any]] | None = None) -> Path | None:
@@ -472,7 +544,8 @@ def _export_license_codes_to_file(codes: list[dict[str, Any]] | None = None) -> 
             lines.append(f"{idx:02d}. {code_val}{suffix}")
         out_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return out_file
-    except Exception:
+    except Exception as exc:
+        _log.warning("Failed exporting license codes file: %s", exc)
         return None
 
 
@@ -481,29 +554,29 @@ def _seed_startup_data_sync() -> None:
         if hasattr(db, "ensure_license_codes_seeded"):
             db.ensure_license_codes_seeded(50)
             _export_license_codes_to_file()
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.warning("License seeding startup warning: %s", exc)
     try:
         if hasattr(db, "seed_religious_memories_once"):
             db.seed_religious_memories_once()
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.warning("Religious memory seed warning: %s", exc)
 
 
 async def _background_seed_startup() -> None:
     await asyncio.sleep(0.05)
     try:
         await asyncio.to_thread(_seed_startup_data_sync)
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.warning("Background seed startup failed: %s", exc)
 
 
 def _is_app_locked_now() -> bool:
     if hasattr(db, "is_app_locked"):
         try:
             return bool(db.is_app_locked())
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug("db.is_app_locked check failed: %s", exc)
     if hasattr(db, "get_license_status"):
         try:
             st = db.get_license_status(current_version=SOONY_APP_VERSION) or {}
@@ -512,10 +585,10 @@ def _is_app_locked_now() -> bool:
             try:
                 st = db.get_license_status() or {}
                 return bool(st.get("app_locked"))
-            except Exception:
-                pass
-        except Exception:
-            pass
+            except Exception as exc:
+                _log.debug("db.get_license_status fallback check failed: %s", exc)
+        except Exception as exc:
+            _log.debug("db.get_license_status check failed: %s", exc)
     return False
 
 
@@ -548,8 +621,8 @@ def _resolve_client_ip(raw_request: Request | None, explicit_ip: str = "") -> st
             ip = str(db.get_local_primary_ip() or "").strip()
             if ip:
                 return ip
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug("get_local_primary_ip failed: %s", exc)
     return "127.0.0.1"
 
 
@@ -575,12 +648,102 @@ async def lifespan(app: FastAPI):
         cua_agent.cancel()
         voice_mgr.stop()
         db.close()
+        hub.close()
+        _cleanup_runtime_file_if_owned()
+
+
+class _PayloadTooLargeError(Exception):
+    pass
+
+
+class _SoonySecurityMiddleware:
+    """Pure ASGI auth, strict local-origin guard, and 24 MB body size cap (preserves StreamingResponse)."""
+
+    def __init__(self, asgi_app: Any) -> None:
+        self.asgi_app = asgi_app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.asgi_app(scope, receive, send)
+            return
+
+        method = str(scope.get("method") or "GET").upper()
+        path = str(scope.get("path") or "")
+        if method == "OPTIONS" or (path == "/health" and method in {"GET", "HEAD"}):
+            await self.asgi_app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        origin = (headers.get("origin") or "").strip()
+        if origin and not _is_allowed_origin(origin):
+            resp = JSONResponse(
+                status_code=403,
+                content={"detail": "مصدر الطلب (Origin) غير مصرح به."},
+            )
+            await resp(scope, receive, send)
+            return
+
+        expected = str(getattr(app.state, "api_token", "") or "")
+        provided = _extract_auth_token(headers, QueryParams(scope.get("query_string", b"")))
+        if not expected or not provided or not secrets.compare_digest(provided, expected):
+            resp = JSONResponse(
+                status_code=401,
+                content={"detail": "مطلوب رمز مصادقة صالح (X-Soony-Token)."},
+            )
+            await resp(scope, receive, send)
+            return
+
+        cl_raw = (headers.get("content-length") or "").strip()
+        if cl_raw:
+            try:
+                if int(cl_raw) > MAX_HTTP_BODY_BYTES:
+                    resp = JSONResponse(
+                        status_code=413,
+                        content={"detail": "حجم الطلب يتجاوز الحد الأقصى المسموح به (24 ميجابايت)."},
+                    )
+                    await resp(scope, receive, send)
+                    return
+            except ValueError:
+                pass
+
+        total_bytes = 0
+        response_started = False
+
+        async def _guarded_receive() -> dict[str, Any]:
+            nonlocal total_bytes
+            msg = await receive()
+            if msg.get("type") == "http.request":
+                total_bytes += len(msg.get("body") or b"")
+                if total_bytes > MAX_HTTP_BODY_BYTES:
+                    raise _PayloadTooLargeError()
+            return msg
+
+        async def _tracked_send(msg: dict[str, Any]) -> None:
+            nonlocal response_started
+            if msg.get("type") == "http.response.start":
+                response_started = True
+            await send(msg)
+
+        try:
+            await self.asgi_app(scope, _guarded_receive, _tracked_send)
+        except _PayloadTooLargeError:
+            if not response_started:
+                resp = JSONResponse(
+                    status_code=413,
+                    content={"detail": "حجم الطلب يتجاوز الحد الأقصى المسموح به (24 ميجابايت)."},
+                )
+                await resp(scope, receive, send)
+            return
 
 
 app = FastAPI(title="Soony Backend", version=SOONY_APP_VERSION, lifespan=lifespan)
+app.state.api_token = _load_or_create_api_token(settings_mgr.data_dir)
+app.add_middleware(_SoonySecurityMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["file://", "app://-"],
+    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -594,6 +757,7 @@ class ChatRequest(BaseModel):
     speed_override: str | None = None
     speak_reply: bool = False
     stream: bool = False
+    stream_id: str | None = None
     attachment_name: str | None = None
     attachment_base64: str | None = None
 
@@ -611,6 +775,7 @@ async def get_health() -> dict[str, Any]:
     cfg = settings_mgr.current
     return {
         **hub.get_health(),
+        "version": SOONY_APP_VERSION,
         "wake_model_ready": voice_mgr.wake.is_ready,
         "wake_model_downloaded": voice_mgr.wake.is_downloaded,
         "custom_wake_ready": voice_mgr.custom_wake.is_ready,
@@ -647,9 +812,21 @@ async def get_settings() -> dict[str, Any]:
 
 
 @app.patch("/settings")
-async def patch_settings(patch: dict[str, Any]) -> dict[str, Any]:
+async def patch_settings(patch: dict[str, Any], raw_request: Request) -> dict[str, Any]:
+    confirm_hdr = (raw_request.headers.get("x-soony-confirm") or "").strip().lower()
+    user_confirmed_autonomous = patch.get("_user_confirmed_autonomous") is True
+    if str(patch.get("agent_confirm_mode") or "").strip() == "full_autonomous":
+        if confirm_hdr != "user-ui" and not user_confirmed_autonomous:
+            hub.log("warn", "security", "تم حظر تفعيل الوضع التلقائي الكامل بدون تأكيد من واجهة المستخدم")
+            raise HTTPException(
+                status_code=403,
+                detail="تفعيل الوضع التلقائي الكامل (full_autonomous) يتطلب تأكيداً صريحاً من واجهة المستخدم.",
+            )
+
     cleaned: dict[str, Any] = {}
     for k, v in patch.items():
+        if k == "_user_confirmed_autonomous":
+            continue
         if k in {
             "gemini_api_key",
             "groq_api_key",
@@ -755,60 +932,78 @@ async def get_session_messages(session_id: str) -> list[dict[str, Any]]:
     return db.get_messages(session_id)
 
 
-@app.post("/chat")
-async def post_chat(req: ChatRequest, raw_request: Request) -> Any:
-    _raise_if_app_locked()
-    cfg = settings_mgr.current
-    session_id = req.session_id
-    if not session_id and not cfg.incognito:
-        session_id = db.create_session(title=req.prompt[:42] or "محادثة جديدة")["id"]
-    session_id = session_id or "incognito-session"
+class _ActiveChatStream:
+    def __init__(self, stream_id: str, session_id: str) -> None:
+        self.stream_id = stream_id
+        self.session_id = session_id
+        self.cancel_event = asyncio.Event()
+        self.task: asyncio.Task[Any] | None = None
 
-    if is_stop_command(req.prompt):
-        voice_mgr.cancel_current_turn()
-        if cua_agent.is_running:
-            cua_agent.cancel()
-        if not cfg.incognito:
-            user_msg = db.add_message(
-                session_id=session_id,
-                role="user",
-                content=req.prompt,
-                has_screen=False,
-            )
-            hub.broadcast("chat_message", user_msg)
-        stop_lang = detect_dominant_input_language(req.prompt)
-        stop_text = (
-            "حاضر، وقفت الصوت والطلب حالياً."
-            if stop_lang == "ar"
-            else "Stopped voice and active tasks."
+
+_active_chat_streams: dict[str, _ActiveChatStream] = {}
+
+
+def _validate_attachment_b64_size(attachment_base64: str | None) -> str | None:
+    if not attachment_base64:
+        return None
+    raw_b64 = attachment_base64.strip()
+    if raw_b64.lower().startswith("data:") and "," in raw_b64[:96]:
+        raw_b64 = raw_b64.split(",", 1)[1].strip()
+    if len(raw_b64) > MAX_ATTACHMENT_B64_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="حجم المرفق يتجاوز الحد الأقصى المسموح به (15 ميجابايت).",
         )
-        if not cfg.incognito:
-            ai_msg = db.add_message(
-                session_id=session_id,
-                role="assistant",
-                content=stop_text,
-                provider="soony-system",
-                model_used="stopped",
-                speed_tier="fast",
-                latency_ms=1.0,
-                has_screen=False,
-            )
-        else:
-            ai_msg = {
-                "id": "incognito",
-                "session_id": session_id,
-                "role": "assistant",
-                "content": stop_text,
-                "provider": "soony-system",
-                "model_used": "stopped",
-                "speed_tier": "fast",
-                "latency_ms": 1.0,
-                "has_screen": False,
-            }
-        hub.broadcast("chat_message", ai_msg)
-        hub.set_phase("standby")
-        return {"session_id": session_id, "message": ai_msg, "privacy_note": "", "stopped": True}
+    return raw_b64
 
+
+def _build_stop_chat_response(req: ChatRequest, session_id: str, cfg: Any) -> dict[str, Any]:
+    voice_mgr.cancel_current_turn()
+    if cua_agent.is_running:
+        cua_agent.cancel()
+    if not cfg.incognito:
+        user_msg = db.add_message(
+            session_id=session_id,
+            role="user",
+            content=req.prompt,
+            has_screen=False,
+        )
+        hub.broadcast("chat_message", user_msg)
+    stop_lang = detect_dominant_input_language(req.prompt)
+    stop_text = (
+        "حاضر، وقفت الصوت والطلب حالياً."
+        if stop_lang == "ar"
+        else "Stopped voice and active tasks."
+    )
+    if not cfg.incognito:
+        ai_msg = db.add_message(
+            session_id=session_id,
+            role="assistant",
+            content=stop_text,
+            provider="soony-system",
+            model_used="stopped",
+            speed_tier="fast",
+            latency_ms=1.0,
+            has_screen=False,
+        )
+    else:
+        ai_msg = {
+            "id": "incognito",
+            "session_id": session_id,
+            "role": "assistant",
+            "content": stop_text,
+            "provider": "soony-system",
+            "model_used": "stopped",
+            "speed_tier": "fast",
+            "latency_ms": 1.0,
+            "has_screen": False,
+        }
+    hub.broadcast("chat_message", ai_msg)
+    hub.set_phase("standby")
+    return {"session_id": session_id, "message": ai_msg, "privacy_note": "", "stopped": True}
+
+
+async def _prepare_chat_context(req: ChatRequest, session_id: str, cfg: Any, validated_b64: str | None) -> dict[str, Any]:
     history = [] if cfg.incognito else db.get_messages(session_id, limit=24)
     if cfg.incognito:
         memories = []
@@ -859,9 +1054,9 @@ async def post_chat(req: ChatRequest, raw_request: Request) -> Any:
     effective_prompt = req.prompt
     extra_img_bytes: bytes | None = None
     extra_img_mime = "image/png"
-    if req.attachment_base64 and req.attachment_name:
+    if validated_b64 and req.attachment_name:
         try:
-            raw = base64.b64decode(req.attachment_base64)
+            raw = base64.b64decode(validated_b64)
             ext = Path(req.attachment_name).suffix.lower()
             if ext in {".png", ".jpg", ".jpeg", ".webp"}:
                 extra_img_bytes = raw
@@ -894,7 +1089,6 @@ async def post_chat(req: ChatRequest, raw_request: Request) -> Any:
     display_user_text = (
         f"📎 {req.attachment_name}\n{req.prompt}" if req.attachment_name else req.prompt
     )
-
     if not cfg.incognito:
         user_msg = db.add_message(
             session_id=session_id,
@@ -912,37 +1106,22 @@ async def post_chat(req: ChatRequest, raw_request: Request) -> Any:
     hub.set_phase("thinking", "جاري التفكير...")
     direct_hit = (
         await voice_mgr.dispatch_direct_intent(req.prompt, cfg, session_id=session_id)
-        if not req.attachment_base64
+        if not validated_b64
         else None
     )
-    try:
-        if direct_hit is not None:
-            d_text, d_prov, d_model, d_tier, d_lat = direct_hit
-            from router.llm_router import LLMReply
+    return {
+        "history": history,
+        "memories": memories,
+        "snapshot": snapshot,
+        "privacy_note": privacy_note,
+        "effective_prompt": effective_prompt,
+        "extra_img_bytes": extra_img_bytes,
+        "extra_img_mime": extra_img_mime,
+        "direct_hit": direct_hit,
+    }
 
-            reply = LLMReply(
-                text=d_text,
-                provider=d_prov,
-                model_used=d_model,
-                speed_tier=d_tier,
-                latency_ms=d_lat,
-            )
-        else:
-            reply = await router.generate(
-                prompt=effective_prompt,
-                settings=cfg,
-                history=history,
-                screen=snapshot,
-                is_voice=req.speak_reply,
-                speed_override=req.speed_override,
-                memories=memories,
-                extra_image_bytes=extra_img_bytes,
-                extra_image_mime=extra_img_mime,
-            )
-    finally:
-        if not req.speak_reply and not voice_mgr._is_agent_busy():
-            hub.set_phase("standby")
 
+def _clean_chat_reply_text(req: ChatRequest, session_id: str, cfg: Any, reply: LLMReply) -> tuple[str, str]:
     spoken_raw, exec_goal = extract_exec_goal_tag(reply.text)
     if exec_goal and reply.provider not in {"soony-agent", "soony-skills", "soony-presentation"}:
         voice_mgr._agent_task_active = True
@@ -961,11 +1140,23 @@ async def post_chat(req: ChatRequest, raw_request: Request) -> Any:
     elif reply.provider not in {"soony-agent", "soony-skills", "soony-presentation", "soony-workflows"}:
         spoken_raw = enforce_honest_execution_claims(spoken_raw, req.prompt, agent_ran=voice_mgr._is_agent_busy())
 
-    import re as _re
-
-    display_text = _re.sub(r"\[sfx:[a-z0-9_-]+\]", " ", spoken_raw or "", flags=_re.I)
+    display_text = re.sub(r"\[sfx:[a-z0-9_-]+\]", " ", spoken_raw or "", flags=re.I)
     display_text = " ".join(display_text.split()) if "[sfx:" in (spoken_raw or "").lower() else spoken_raw
     display_text = strip_leaked_ai_instructions(display_text or "", strip_exec_tags=True)
+    return display_text, spoken_raw
+
+
+def _finalize_chat_reply(
+    req: ChatRequest,
+    session_id: str,
+    cfg: Any,
+    reply: LLMReply,
+    snapshot: Any,
+    privacy_note: str,
+    *,
+    cleaned_pair: tuple[str, str] | None = None,
+) -> dict[str, Any]:
+    display_text, spoken_raw = cleaned_pair or _clean_chat_reply_text(req, session_id, cfg, reply)
     attachments, output_files = _extract_media_attachments(display_text)
 
     ai_msg: dict[str, Any]
@@ -1002,21 +1193,314 @@ async def post_chat(req: ChatRequest, raw_request: Request) -> Any:
         hub.set_phase("speaking", display_text[:70])
         asyncio.create_task(_speak_and_reset(speak_clean))
 
-    payload_out = {
+    return {
         "session_id": session_id,
         "message": ai_msg,
         "privacy_note": privacy_note,
         "attachments": attachments,
         "output_files": output_files,
     }
+
+
+def _chunk_text_for_stream(text: str, chunk_size: int = 24) -> list[str]:
+    if not text:
+        return []
+    parts: list[str] = []
+    idx = 0
+    while idx < len(text):
+        end = min(len(text), idx + chunk_size)
+        if end < len(text):
+            sp = text.rfind(" ", idx, end + 1)
+            if sp > idx:
+                end = sp + 1
+        parts.append(text[idx:end])
+        idx = end
+    return parts
+
+
+@app.post("/chat")
+async def post_chat(req: ChatRequest, raw_request: Request) -> Any:
+    _raise_if_app_locked()
+    validated_b64 = _validate_attachment_b64_size(req.attachment_base64)
+    cfg = settings_mgr.current
+    session_id = req.session_id
+    if not session_id and not cfg.incognito:
+        session_id = db.create_session(title=req.prompt[:42] or "محادثة جديدة")["id"]
+    session_id = session_id or "incognito-session"
+
+    if is_stop_command(req.prompt):
+        return _build_stop_chat_response(req, session_id, cfg)
+
+    ctx = await _prepare_chat_context(req, session_id, cfg, validated_b64)
+    try:
+        if ctx["direct_hit"] is not None:
+            d_text, d_prov, d_model, d_tier, d_lat = ctx["direct_hit"]
+            reply = LLMReply(
+                text=d_text,
+                provider=d_prov,
+                model_used=d_model,
+                speed_tier=d_tier,
+                latency_ms=d_lat,
+            )
+        else:
+            reply = await router.generate(
+                prompt=ctx["effective_prompt"],
+                settings=cfg,
+                history=ctx["history"],
+                screen=ctx["snapshot"],
+                is_voice=req.speak_reply,
+                speed_override=req.speed_override,
+                memories=ctx["memories"],
+                extra_image_bytes=ctx["extra_img_bytes"],
+                extra_image_mime=ctx["extra_img_mime"],
+            )
+    finally:
+        if not req.speak_reply and not voice_mgr._is_agent_busy():
+            hub.set_phase("standby")
+
+    payload_out = _finalize_chat_reply(req, session_id, cfg, reply, ctx["snapshot"], ctx["privacy_note"])
     accept_hdr = (raw_request.headers.get("accept") or "").lower()
     if req.stream or "text/event-stream" in accept_hdr:
+        display_text = payload_out["message"]["content"]
+
         async def _sse_gen():
-            yield f"data: {json.dumps({'type': 'chunk', 'text': display_text}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'delta', 'text': display_text}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type': 'done', **payload_out}, ensure_ascii=False)}\n\n"
 
         return StreamingResponse(_sse_gen(), media_type="text/event-stream")
     return payload_out
+
+
+@app.post("/chat/stream")
+async def post_chat_stream(req: ChatRequest, raw_request: Request) -> StreamingResponse:
+    _raise_if_app_locked()
+    validated_b64 = _validate_attachment_b64_size(req.attachment_base64)
+    cfg = settings_mgr.current
+    session_id = req.session_id
+    if not session_id and not cfg.incognito:
+        session_id = db.create_session(title=req.prompt[:42] or "محادثة جديدة")["id"]
+    session_id = session_id or "incognito-session"
+
+    stream_id = (req.stream_id or "").strip() or str(uuid.uuid4())
+    stream_ctx = _ActiveChatStream(stream_id=stream_id, session_id=session_id)
+    _active_chat_streams[stream_id] = stream_ctx
+
+    async def _sse_event_generator():
+        try:
+            yield f"data: {json.dumps({'type': 'meta', 'stream_id': stream_id, 'session_id': session_id}, ensure_ascii=False)}\n\n"
+            if is_stop_command(req.prompt):
+                stop_out = _build_stop_chat_response(req, session_id, cfg)
+                stop_text = stop_out["message"]["content"]
+                yield f"data: {json.dumps({'type': 'delta', 'text': stop_text}, ensure_ascii=False)}\n\n"
+                yield f"data: {json.dumps({'type': 'done', **stop_out}, ensure_ascii=False)}\n\n"
+                return
+
+            ctx = await _prepare_chat_context(req, session_id, cfg, validated_b64)
+            if stream_ctx.cancel_event.is_set() or await raw_request.is_disconnected():
+                yield f"data: {json.dumps({'type': 'cancelled', 'stream_id': stream_id, 'session_id': session_id}, ensure_ascii=False)}\n\n"
+                return
+
+            reply: LLMReply | None = None
+            streamed_live_chunks = False
+
+            if ctx["direct_hit"] is not None:
+                d_text, d_prov, d_model, d_tier, d_lat = ctx["direct_hit"]
+                reply = LLMReply(
+                    text=d_text,
+                    provider=d_prov,
+                    model_used=d_model,
+                    speed_tier=d_tier,
+                    latency_ms=d_lat,
+                )
+            else:
+                # If router.generate isn't monkeypatched and Gemini key exists, stream real Gemini tokens live
+                router_unpatched = getattr(router.generate, "__func__", None) is LLMRouter.generate
+                if router_unpatched and cfg.gemini_api_key.strip():
+                    try:
+                        from google.genai import types as _genai_types
+                        from router.complexity import classify_complexity
+                        from router.llm_router import _thinking_config_for
+
+                        dec = classify_complexity(
+                            prompt=ctx["effective_prompt"],
+                            has_image=ctx["snapshot"] is not None or ctx["extra_img_bytes"] is not None,
+                            mode_override=req.speed_override or cfg.speed_mode,
+                            history_len=len(ctx["history"]),
+                        )
+                        sys_prompt = build_system_prompt(
+                            cfg,
+                            is_voice=req.speak_reply,
+                            has_screen=ctx["snapshot"] is not None,
+                            memories=ctx["memories"],
+                            agent_status=router._get_agent_status_text(),
+                            accounts_summary=router._get_accounts_summary_text(),
+                            user_prompt=ctx["effective_prompt"],
+                            history=ctx["history"],
+                            learned_context="" if cfg.incognito else router._get_learned_context_text(),
+                            self_directives="" if cfg.incognito else router._get_self_directives_text(),
+                        )
+                        client = router._get_gemini_client(cfg.gemini_api_key.strip())
+                        contents: list[Any] = []
+                        for h in ctx["history"][-20:]:
+                            role = "user" if h.get("role") == "user" else "model"
+                            contents.append(_genai_types.Content(role=role, parts=[_genai_types.Part.from_text(text=h.get("content", ""))]))
+                        u_parts: list[Any] = [_genai_types.Part.from_text(text=ctx["effective_prompt"])]
+                        if ctx["extra_img_bytes"] is not None:
+                            u_parts.append(_genai_types.Part.from_bytes(data=ctx["extra_img_bytes"], mime_type=ctx["extra_img_mime"]))
+                        if ctx["snapshot"] is not None:
+                            u_parts.append(_genai_types.Part.from_bytes(data=ctx["snapshot"].jpeg_bytes, mime_type="image/jpeg"))
+                        contents.append(_genai_types.Content(role="user", parts=u_parts))
+
+                        model_name = (
+                            cfg.gemini_deep_model if dec.tier == "deep" else (cfg.gemini_balanced_model if dec.tier == "balanced" else cfg.gemini_fast_model)
+                        ) or "gemini-3.1-flash-lite"
+                        cfg_kwargs: dict[str, Any] = {"system_instruction": sys_prompt, "temperature": 0.7}
+                        tcfg = _thinking_config_for(model_name, dec.tier)
+                        if tcfg is not None:
+                            cfg_kwargs["thinking_config"] = tcfg
+                        started_t = time.perf_counter()
+                        collected: list[str] = []
+                        gem_stream = await asyncio.wait_for(
+                            client.aio.models.generate_content_stream(
+                                model=model_name,
+                                contents=contents,
+                                config=_genai_types.GenerateContentConfig(**cfg_kwargs),
+                            ),
+                            timeout=6.0,
+                        )
+                        async for ch in gem_stream:
+                            if stream_ctx.cancel_event.is_set() or await raw_request.is_disconnected():
+                                yield f"data: {json.dumps({'type': 'cancelled', 'stream_id': stream_id, 'session_id': session_id, 'partial_text': ''.join(collected)}, ensure_ascii=False)}\n\n"
+                                return
+                            piece = getattr(ch, "text", None) or ""
+                            if piece:
+                                streamed_live_chunks = True
+                                collected.append(piece)
+                                yield f"data: {json.dumps({'type': 'delta', 'text': piece}, ensure_ascii=False)}\n\n"
+                        if collected:
+                            full_txt = enforce_soony_identity("".join(collected), prompt=req.prompt)
+                            lat_ms = round((time.perf_counter() - started_t) * 1000.0, 1)
+                            hub.record_ai_metrics("gemini", lat_ms)
+                            reply = LLMReply(
+                                text=full_txt,
+                                provider="gemini",
+                                model_used=model_name,
+                                speed_tier=dec.tier,
+                                latency_ms=lat_ms,
+                            )
+                    except asyncio.CancelledError:
+                        yield f"data: {json.dumps({'type': 'cancelled', 'stream_id': stream_id, 'session_id': session_id}, ensure_ascii=False)}\n\n"
+                        return
+                    except Exception as exc:
+                        if streamed_live_chunks:
+                            _log.warning("Gemini stream aborted after partial output: %s", exc)
+                            yield f"data: {json.dumps({'type': 'error', 'error': str(exc)}, ensure_ascii=False)}\n\n"
+                            return
+                        _log.debug("Gemini live stream fallback to router.generate: %s", exc)
+
+                if reply is None:
+                    gen_task = asyncio.create_task(
+                        router.generate(
+                            prompt=ctx["effective_prompt"],
+                            settings=cfg,
+                            history=ctx["history"],
+                            screen=ctx["snapshot"],
+                            is_voice=req.speak_reply,
+                            speed_override=req.speed_override,
+                            memories=ctx["memories"],
+                            extra_image_bytes=ctx["extra_img_bytes"],
+                            extra_image_mime=ctx["extra_img_mime"],
+                        )
+                    )
+                    stream_ctx.task = gen_task
+                    cancel_wait = asyncio.create_task(stream_ctx.cancel_event.wait())
+                    try:
+                        done, _ = await asyncio.wait(
+                            {gen_task, cancel_wait},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if cancel_wait in done or stream_ctx.cancel_event.is_set():
+                            gen_task.cancel()
+                            try:
+                                await gen_task
+                            except (asyncio.CancelledError, Exception):
+                                pass
+                            yield f"data: {json.dumps({'type': 'cancelled', 'stream_id': stream_id, 'session_id': session_id}, ensure_ascii=False)}\n\n"
+                            return
+                        reply = gen_task.result()
+                    finally:
+                        if not cancel_wait.done():
+                            cancel_wait.cancel()
+                            try:
+                                await cancel_wait
+                            except (asyncio.CancelledError, Exception):
+                                pass
+
+            if reply is None:
+                yield f"data: {json.dumps({'type': 'error', 'error': 'تعذر توليد الرد'}, ensure_ascii=False)}\n\n"
+                return
+
+            cleaned_pair = _clean_chat_reply_text(req, session_id, cfg, reply)
+            display_text = cleaned_pair[0]
+
+            if not streamed_live_chunks:
+                for delta_piece in _chunk_text_for_stream(display_text):
+                    if stream_ctx.cancel_event.is_set() or await raw_request.is_disconnected():
+                        yield f"data: {json.dumps({'type': 'cancelled', 'stream_id': stream_id, 'session_id': session_id}, ensure_ascii=False)}\n\n"
+                        return
+                    yield f"data: {json.dumps({'type': 'delta', 'text': delta_piece}, ensure_ascii=False)}\n\n"
+                    await asyncio.sleep(0)
+
+            payload_out = _finalize_chat_reply(
+                req,
+                session_id,
+                cfg,
+                reply,
+                ctx["snapshot"],
+                ctx["privacy_note"],
+                cleaned_pair=cleaned_pair,
+            )
+            yield f"data: {json.dumps({'type': 'done', 'stream_id': stream_id, **payload_out}, ensure_ascii=False)}\n\n"
+        except asyncio.CancelledError:
+            yield f"data: {json.dumps({'type': 'cancelled', 'stream_id': stream_id, 'session_id': session_id}, ensure_ascii=False)}\n\n"
+        except Exception as exc:
+            _log.error("Chat stream error: %s", exc)
+            yield f"data: {json.dumps({'type': 'error', 'error': str(exc)}, ensure_ascii=False)}\n\n"
+        finally:
+            _active_chat_streams.pop(stream_id, None)
+            if not req.speak_reply and not voice_mgr._is_agent_busy():
+                hub.set_phase("standby")
+
+    return StreamingResponse(
+        _sse_event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "X-Stream-Id": stream_id,
+        },
+    )
+
+
+@app.post("/chat/cancel")
+async def cancel_chat_stream(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    body = payload or {}
+    target_stream_id = str(body.get("stream_id") or "").strip()
+    target_session_id = str(body.get("session_id") or "").strip()
+    cancelled_ids: list[str] = []
+    for sid, ctx in list(_active_chat_streams.items()):
+        if target_stream_id and sid != target_stream_id:
+            continue
+        if target_session_id and ctx.session_id != target_session_id:
+            continue
+        ctx.cancel_event.set()
+        if ctx.task is not None and not ctx.task.done():
+            ctx.task.cancel()
+        cancelled_ids.append(sid)
+    if cancelled_ids:
+        hub.log("system", "chat", f"تم إيقاف البث النشط للدردشة ({len(cancelled_ids)})")
+    hub.set_phase("standby")
+    return {"ok": True, "cancelled": len(cancelled_ids), "stream_ids": cancelled_ids}
 
 
 async def _speak_and_reset(text: str) -> None:
@@ -1311,8 +1795,8 @@ async def search_database_fts(q: str = "", limit: int = 20) -> dict[str, Any]:
             return db.search_all_fts(clean_q, limit=limit)
         except TypeError:
             return db.search_all_fts(clean_q)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug("FTS search fallback to standard search: %s", exc)
     return db.search_all(clean_q)
 
 
@@ -1620,10 +2104,16 @@ async def open_output_path(payload: dict[str, Any]) -> dict[str, Any]:
     if not target or not os.path.exists(target):
         return {"ok": False, "error": "المسار غير موجود"}
     try:
-        if reveal:
-            subprocess.Popen(["explorer", "/select,", os.path.normpath(target)])
+        norm = os.path.normpath(target)
+        if sys.platform == "win32":
+            if reveal:
+                subprocess.Popen(["explorer", "/select,", norm])
+            else:
+                os.startfile(norm)  # type: ignore[attr-defined]
         else:
-            os.startfile(os.path.normpath(target))  # type: ignore[attr-defined]
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            open_target = str(Path(norm).parent) if reveal else norm
+            subprocess.Popen([opener, open_target])
         return {"ok": True}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -1965,8 +2455,8 @@ async def generate_video_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
                 db.record_media_artifact(kind="video", path=vpath, prompt=prompt, metadata=res)
             elif hasattr(db, "add_media_artifact"):
                 db.add_media_artifact(kind="video", path=vpath, prompt=prompt, metadata=res)
-        except Exception:
-            pass
+        except Exception as exc:
+            hub.log("warn", "media", f"تعذر حفظ سجل الفيديو في قاعدة البيانات: {exc}")
         hub.log("ai", "media", f"تم توليد فيديو: {Path(vpath).name}")
         hub.broadcast("workspace_updated", {"kind": "media", "path": vpath})
     return res
@@ -2182,6 +2672,41 @@ async def stop_learning_session() -> dict[str, Any]:
     return {"ok": False, "running": False}
 
 
+@app.post("/learning/pause")
+async def pause_learning_session(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    trainer = _get_self_trainer_instance()
+    if trainer is None:
+        return {"ok": False, "paused": False, "message": "محرك التعلم الذاتي غير محمل حالياً."}
+    reason = str((payload or {}).get("reason") or "manual").strip() or "manual"
+    fn = getattr(trainer, "pause", None)
+    if callable(fn):
+        res = fn(reason=reason)
+        if asyncio.iscoroutine(res):
+            res = await res
+        return res if isinstance(res, dict) else {"ok": True, "paused": True, "paused_reason": reason}
+    return {"ok": False, "message": "pause unavailable"}
+
+
+@app.post("/learning/resume")
+async def resume_learning_session(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    trainer = _get_self_trainer_instance()
+    if trainer is None:
+        return {"ok": False, "paused": False, "message": "محرك التعلم الذاتي غير محمل حالياً."}
+    body = payload or {}
+    fn = getattr(trainer, "resume", None)
+    if callable(fn):
+        res = fn(
+            start=bool(body.get("start", False)),
+            reset_counters=bool(body.get("reset_counters", False)),
+            max_daily_requests=body.get("max_daily_requests"),
+            max_daily_tokens=body.get("max_daily_tokens"),
+        )
+        if asyncio.iscoroutine(res):
+            res = await res
+        return res if isinstance(res, dict) else {"ok": True, "paused": False}
+    return {"ok": False, "message": "resume unavailable"}
+
+
 @app.get("/learning/directives")
 async def list_learning_directives(limit: int = 50) -> dict[str, Any]:
     if not hasattr(db, "list_self_directives"):
@@ -2262,14 +2787,14 @@ def _inspect_git_repo_sync(repo_dir: Path) -> dict[str, Any]:
 
 @app.get("/git/status")
 async def get_git_status() -> dict[str, Any]:
-    repo_dir = Path(r"D:\Soony") if Path(r"D:\Soony").exists() else Path.cwd()
+    repo_dir = get_repo_root()
     return await asyncio.to_thread(_inspect_git_repo_sync, repo_dir)
 
 
 @app.post("/git/sync")
 async def run_git_sync(payload: dict[str, Any] | None = None) -> dict[str, Any]:
     body = payload or {}
-    repo_dir = Path(r"D:\Soony") if Path(r"D:\Soony").exists() else Path.cwd()
+    repo_dir = get_repo_root()
     status = await asyncio.to_thread(_inspect_git_repo_sync, repo_dir)
     if not status["git_installed"]:
         return {"ok": False, "auth_required": True, "message": "أداة git غير مثبتة على الجهاز.", **status}
@@ -2326,8 +2851,8 @@ async def get_license_status_endpoint(raw_request: Request, client_ip: str = "")
     if hasattr(db, "ensure_license_codes_seeded"):
         try:
             db.ensure_license_codes_seeded(50)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.warning("License seeding skipped in status endpoint: %s", exc)
     ip = _resolve_client_ip(raw_request, client_ip)
     if hasattr(db, "get_license_status"):
         try:
@@ -2354,8 +2879,8 @@ async def activate_license_endpoint(payload: dict[str, Any], raw_request: Reques
     if hasattr(db, "ensure_license_codes_seeded"):
         try:
             db.ensure_license_codes_seeded(50)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.warning("License seeding skipped in activate endpoint: %s", exc)
     # Pull remote central license bindings first when online sync is configured
     mgr = _get_cloud_sync_instance()
     if mgr is not None and hasattr(mgr, "sync_pending"):
@@ -2363,8 +2888,8 @@ async def activate_license_endpoint(payload: dict[str, Any], raw_request: Reques
             st = mgr.sync_pending()
             if asyncio.iscoroutine(st):
                 await st
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug("Pre-activation cloud sync skipped: %s", exc)
     if not hasattr(db, "activate_license_code"):
         return {"ok": False, "activated": False, "message": "نظام الأكواد غير مفعّل في قاعدة البيانات."}
     res = db.activate_license_code(code, client_ip=ip, current_version=SOONY_APP_VERSION)
@@ -2376,12 +2901,12 @@ async def activate_license_endpoint(payload: dict[str, Any], raw_request: Reques
                     out = mgr.sync_pending()
                     if asyncio.iscoroutine(out):
                         await out
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log.debug("Post-activation cloud sync skipped: %s", exc)
 
             asyncio.create_task(_bg_push())
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug("Could not schedule post-activation sync: %s", exc)
     hub.broadcast("license_updated", res)
     return res
 
@@ -2391,8 +2916,8 @@ async def list_license_codes_endpoint(export: bool = True) -> dict[str, Any]:
     if hasattr(db, "ensure_license_codes_seeded"):
         try:
             db.ensure_license_codes_seeded(50)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.warning("License seeding skipped in codes endpoint: %s", exc)
     codes = db.list_license_codes(include_codes=True) if hasattr(db, "list_license_codes") else []
     export_path = _export_license_codes_to_file(codes) if export else None
     return {
@@ -2437,8 +2962,8 @@ async def ask_religious_knowledge_endpoint(payload: dict[str, Any]) -> dict[str,
             )
             if rep.text and rep.provider != "none":
                 answer = rep.text
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug("Religious LLM enrichment skipped: %s", exc)
     return {
         "ok": True,
         "matched": bool(ref.get("matched")),
@@ -2621,10 +3146,224 @@ async def get_logs(level: str = "all", q: str = "") -> list[dict[str, Any]]:
     return hub.get_logs(level=level, query=q)
 
 
+@app.get("/logs/export")
+async def export_logs_endpoint(format: str = "text", level: str = "all", q: str = "") -> Response:
+    fmt = (format or "text").strip().lower()
+    if fmt == "zip":
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            files = hub.list_log_files() if hasattr(hub, "list_log_files") else []
+            if files:
+                for fp in files:
+                    zf.write(fp, arcname=fp.name)
+            else:
+                txt = hub.export_logs_text(level=level, query=q) if hasattr(hub, "export_logs_text") else ""
+                zf.writestr("soony.log", txt.encode("utf-8"))
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="soony-logs.zip"'},
+        )
+    text = hub.export_logs_text(level=level, query=q) if hasattr(hub, "export_logs_text") else ""
+    return Response(
+        content=text.encode("utf-8"),
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="soony-logs.log"'},
+    )
+
+
 @app.delete("/logs")
 async def clear_logs() -> dict[str, bool]:
     hub.clear_logs()
     return {"ok": True}
+
+
+# ── Full Database + Settings Backup Export & Restore ─────────────────────────
+def _extract_backup_zip_bytes(raw_body: bytes, content_type: str) -> bytes:
+    ct_low = (content_type or "").lower()
+    if raw_body.startswith(b"PK\x03\x04"):
+        return raw_body
+    if "multipart/form-data" in ct_low:
+        msg = email.parser.BytesParser().parsebytes(
+            f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1", errors="ignore") + raw_body
+        )
+        for part in msg.walk():
+            if part.get_content_maintype() == "multipart":
+                continue
+            cd = str(part.get("Content-Disposition") or "")
+            payload = part.get_payload(decode=True)
+            if payload and ('name="file"' in cd or part.get_filename() or payload.startswith(b"PK\x03\x04")):
+                return payload
+        raise HTTPException(status_code=400, detail="لم يتم العثور على ملف النسخة الاحتياطية في الطلب.")
+    if "application/json" in ct_low or raw_body.lstrip().startswith(b"{"):
+        try:
+            obj = json.loads(raw_body.decode("utf-8"))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"بيانات JSON غير صالحة: {exc}") from exc
+        b64_val = str(
+            (obj or {}).get("zip_base64")
+            or (obj or {}).get("backup_base64")
+            or (obj or {}).get("data_base64")
+            or ""
+        ).strip()
+        if b64_val.lower().startswith("data:") and "," in b64_val[:96]:
+            b64_val = b64_val.split(",", 1)[1].strip()
+        if not b64_val:
+            raise HTTPException(status_code=400, detail="حقل zip_base64 مطلوب للاستعادة.")
+        try:
+            return base64.b64decode(b64_val)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"ترميز base64 غير صالح: {exc}") from exc
+    return raw_body
+
+
+@app.get("/backup/export")
+async def export_full_backup() -> Response:
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    with tempfile.TemporaryDirectory(prefix="soony_backup_") as tmp_dir_s:
+        tmp_db = Path(tmp_dir_s) / "soony.db"
+        bk_res = db.backup_db(tmp_db)
+        if not bk_res.get("ok") or not tmp_db.is_file():
+            raise HTTPException(status_code=500, detail="تعذر إنشاء نسخة احتياطية من قاعدة البيانات.")
+        db_bytes = tmp_db.read_bytes()
+
+    settings_json = settings_mgr.current.model_dump_json(indent=2)
+    manifest_json = json.dumps(
+        {
+            "version": SOONY_APP_VERSION,
+            "exported_at": datetime.utcnow().isoformat() + "Z",
+            "files": ["soony.db", "settings.json"],
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("soony.db", db_bytes)
+        zf.writestr("settings.json", settings_json.encode("utf-8"))
+        zf.writestr("manifest.json", manifest_json.encode("utf-8"))
+    hub.log("system", "backup", f"تم تصدير نسخة احتياطية كاملة ({len(db_bytes)} بايت)")
+    return Response(
+        content=zip_buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="soony_backup_{stamp}.zip"'},
+    )
+
+
+@app.post("/backup/import")
+async def import_full_backup(raw_request: Request) -> dict[str, Any]:
+    raw_body = await raw_request.body()
+    if not raw_body:
+        raise HTTPException(status_code=400, detail="لم يتم إرفاق ملف النسخة الاحتياطية.")
+    zip_bytes = _extract_backup_zip_bytes(raw_body, raw_request.headers.get("content-type", ""))
+    try:
+        zf_ctx = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(status_code=400, detail="ملف النسخة الاحتياطية غير صالح (ليس أرشيف ZIP صحيحاً).") from exc
+
+    with zf_ctx as zf:
+        db_member: zipfile.ZipInfo | None = None
+        settings_member: zipfile.ZipInfo | None = None
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            parts = Path(info.filename).parts
+            if ".." in parts:
+                raise HTTPException(status_code=400, detail="مسار غير آمن داخل أرشيف النسخة الاحتياطية.")
+            if info.file_size > 128 * 1024 * 1024:
+                raise HTTPException(status_code=400, detail="حجم الملف المفكوك يتجاوز الحد الآمن.")
+            fname = Path(info.filename).name.lower()
+            if fname == "soony.db" and db_member is None:
+                db_member = info
+            elif fname == "settings.json" and settings_member is None:
+                settings_member = info
+
+        if db_member is None:
+            raise HTTPException(status_code=400, detail="الأرشيف لا يحتوي على قاعدة بيانات soony.db.")
+
+        raw_db_bytes = zf.read(db_member)
+        if not raw_db_bytes.startswith(b"SQLite format 3\x00"):
+            raise HTTPException(status_code=400, detail="ملف soony.db ليس قاعدة بيانات SQLite صالحة.")
+
+        restored_settings_dict: dict[str, Any] | None = None
+        if settings_member is not None:
+            try:
+                parsed_cfg = json.loads(zf.read(settings_member).decode("utf-8-sig"))
+                if isinstance(parsed_cfg, dict):
+                    restored_settings_dict = parsed_cfg
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"ملف settings.json داخل النسخة تالف: {exc}") from exc
+
+    with tempfile.TemporaryDirectory(prefix="soony_restore_") as tmp_dir_s:
+        tmp_db = Path(tmp_dir_s) / "validated.db"
+        tmp_db.write_bytes(raw_db_bytes)
+        check_conn = sqlite3.connect(str(tmp_db))
+        try:
+            integrity_rows = check_conn.execute("PRAGMA integrity_check;").fetchall()
+            if [str(r[0]) for r in integrity_rows] != ["ok"]:
+                raise HTTPException(status_code=400, detail="فشل فحص سلامة قاعدة البيانات (PRAGMA integrity_check).")
+            tables = {
+                str(r[0])
+                for r in check_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if not {"sessions", "messages", "app_meta"}.issubset(tables):
+                raise HTTPException(status_code=400, detail="قاعدة البيانات لا تحتوي على جداول سوني الأساسية.")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"تعذر التحقق من سلامة قاعدة البيانات: {exc}") from exc
+        finally:
+            check_conn.close()
+
+        target_db_path = Path(db._db_path)
+        target_db_path.parent.mkdir(parents=True, exist_ok=True)
+        staged_path = target_db_path.with_suffix(".db.restore_tmp")
+        shutil.copyfile(tmp_db, staged_path)
+
+        with db._lock:
+            try:
+                db._conn.close()
+            except Exception as exc:
+                _log.debug("Closing DB prior to restore: %s", exc)
+            if target_db_path.exists():
+                try:
+                    shutil.copy2(target_db_path, target_db_path.with_suffix(".db.pre_restore.bak"))
+                except Exception as exc:
+                    _log.warning("Pre-restore backup copy skipped: %s", exc)
+            for suffix in ("-wal", "-shm"):
+                side_file = Path(f"{target_db_path}{suffix}")
+                try:
+                    side_file.unlink(missing_ok=True)
+                except Exception as exc:
+                    _log.warning("Failed removing stale %s: %s", side_file.name, exc)
+            os.replace(staged_path, target_db_path)
+            db._conn = sqlite3.connect(str(target_db_path), check_same_thread=False)
+            db._conn.row_factory = sqlite3.Row
+            db._device_id = ""
+            db._init_schema()
+
+    restored_settings = False
+    if restored_settings_dict is not None:
+        safe_patch = {
+            k: v
+            for k, v in restored_settings_dict.items()
+            if k in type(settings_mgr.current).model_fields
+        }
+        out_val = str(safe_patch.get("outputs_dir") or "").strip()
+        if out_val and not Path(out_val).parent.exists():
+            safe_patch["outputs_dir"] = str(get_outputs_dir())
+        settings_mgr.update(safe_patch)
+        restored_settings = True
+        hub.broadcast("settings", settings_mgr.masked_public_view())
+
+    hub.broadcast("workspace_updated", {"kind": "backup_restored"})
+    hub.log("system", "backup", "تمت استعادة النسخة الاحتياطية لقاعدة البيانات والإعدادات بنجاح")
+    return {
+        "ok": True,
+        "message": "تمت استعادة النسخة الاحتياطية بنجاح.",
+        "restored_settings": restored_settings,
+        "stats": db.get_db_stats(),
+    }
 
 
 # ── Text Transform (AYO contextTransformText equivalent) ─────────────────────
@@ -2731,6 +3470,16 @@ async def get_current_affordances() -> dict[str, Any]:
 
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket) -> None:
+    origin = (ws.headers.get("origin") or "").strip()
+    if origin and not _is_allowed_origin(origin):
+        await ws.close(code=4403)
+        return
+    expected = str(getattr(app.state, "api_token", "") or "")
+    provided = _extract_auth_token(ws.headers, ws.query_params)
+    if not expected or not provided or not secrets.compare_digest(provided, expected):
+        await ws.close(code=4401)
+        return
+
     await ws.accept()
     q = hub.subscribe()
     try:
@@ -2741,7 +3490,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             await ws.send_json(msg)
     except WebSocketDisconnect:
         pass
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("WebSocket session ended: %s", exc)
     finally:
         hub.unsubscribe(q)

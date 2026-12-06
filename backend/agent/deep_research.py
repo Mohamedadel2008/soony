@@ -26,7 +26,7 @@ from agent.web_search import (
     fetch_url_full_text,
     unwrap_search_url,
 )
-from config import SoonySettings, get_data_dir
+from config import SoonySettings, get_data_dir, get_outputs_dir
 from logging_hub import EventHub
 from router.llm_router import LLMRouter
 from workspace.outputs_gen import _words_per_page_for_font, estimate_document_pages, export_research_bundle
@@ -1763,7 +1763,9 @@ async def run_deep_research(
     )
     need_n = scope.min_sources
     site_hints = scope.site_hints
-    out_dir = outputs_dir or Path(getattr(settings, "outputs_dir", "") or r"D:\Soony\data\outputs")
+    out_dir = outputs_dir or (
+        Path(settings.outputs_dir) if getattr(settings, "outputs_dir", "") else get_outputs_dir()
+    )
 
     hub.set_phase("researching", f"بدء البحث العميق ({scope.target_pages} صفحة / {need_n} مصادر)...")
     hub.broadcast(

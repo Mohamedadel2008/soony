@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,10 +19,14 @@ from agent.github_skills import (
     fetch_repo_readme_and_meta,
     search_github_repositories,
 )
-from config import SettingsManager, SoonySettings
+from config import SettingsManager, SoonySettings, get_data_dir, get_outputs_dir
 from storage.cloud_sync import get_cloud_sync
 from storage.db import SoonyDB
 
+_log = logging.getLogger("soony.agent.self_trainer")
+
+DEFAULT_MAX_DAILY_REQUESTS = 60
+DEFAULT_MAX_DAILY_TOKENS = 200_000
 
 _TRAINER_INSTANCE: SelfTrainer | None = None
 
@@ -37,14 +43,13 @@ DEFAULT_STUDY_TOPICS: tuple[str, ...] = (
 
 
 def _learned_repos_root(settings: SoonySettings) -> Path:
-    default_out = os.path.normcase(os.path.normpath(r"D:\Soony\data\outputs"))
-    env_data = (os.environ.get("SOONY_DATA_DIR") or "").strip()
     raw_out = (getattr(settings, "outputs_dir", "") or "").strip()
-    norm_out = os.path.normcase(os.path.normpath(raw_out)) if raw_out else ""
-    if env_data and (not norm_out or norm_out == default_out):
-        base = Path(env_data).resolve(strict=False)
+    if raw_out:
+        base = Path(raw_out).expanduser().resolve(strict=False).parent
     else:
-        base = Path(raw_out or r"D:\Soony\data\outputs").resolve(strict=False).parent
+        base = get_outputs_dir().resolve(strict=False).parent
+    if not base.exists() and not raw_out:
+        base = get_data_dir().resolve(strict=False)
     root = base / "learned_repos"
     root.mkdir(parents=True, exist_ok=True)
     return root
@@ -65,7 +70,8 @@ def _is_db_usable(db: SoonyDB | None) -> bool:
         else:
             conn.execute("SELECT 1")
         return True
-    except Exception:
+    except Exception as exc:
+        _log.debug("DB usability check failed: %s", exc)
         return False
 
 
@@ -113,6 +119,9 @@ class SelfTrainer:
         db: SoonyDB | None = None,
         settings_mgr: Any = None,
         hub: Any = None,
+        *,
+        max_daily_requests: int = DEFAULT_MAX_DAILY_REQUESTS,
+        max_daily_tokens: int = DEFAULT_MAX_DAILY_TOKENS,
     ) -> None:
         self.db = db
         self.settings_mgr = settings_mgr or SettingsManager()
@@ -125,6 +134,158 @@ class SelfTrainer:
         self._last_error = ""
         self._last_cycle_report: dict[str, Any] = {}
         self._topic_idx = 0
+        self._default_max_requests = max(1, int(max_daily_requests))
+        self._default_max_tokens = max(100, int(max_daily_tokens))
+        self._mem_meta: dict[str, str] = {}
+        self._init_budget_meta()
+
+    def _today(self) -> str:
+        return datetime.now().strftime("%Y-%m-%d")
+
+    def _meta_get(self, key: str, default: str = "") -> str:
+        if _is_db_usable(self.db) and hasattr(self.db, "_get_app_meta"):
+            try:
+                return str(self.db._get_app_meta(key, default))
+            except Exception as exc:
+                _log.debug("app_meta read failed for %s: %s", key, exc)
+        return self._mem_meta.get(key, default)
+
+    def _meta_set(self, key: str, value: Any) -> None:
+        sval = str(value)
+        self._mem_meta[key] = sval
+        if _is_db_usable(self.db) and hasattr(self.db, "_set_app_meta"):
+            try:
+                self.db._set_app_meta(key, sval)
+            except Exception as exc:
+                _log.debug("app_meta write failed for %s: %s", key, exc)
+
+    def _init_budget_meta(self) -> None:
+        if self._meta_get("learning_max_daily_requests", "") == "":
+            self._meta_set("learning_max_daily_requests", self._default_max_requests)
+        elif self._default_max_requests != DEFAULT_MAX_DAILY_REQUESTS:
+            self._meta_set("learning_max_daily_requests", self._default_max_requests)
+        if self._meta_get("learning_max_daily_tokens", "") == "":
+            self._meta_set("learning_max_daily_tokens", self._default_max_tokens)
+        elif self._default_max_tokens != DEFAULT_MAX_DAILY_TOKENS:
+            self._meta_set("learning_max_daily_tokens", self._default_max_tokens)
+        self._ensure_today_budget()
+
+    def _ensure_today_budget(self) -> None:
+        today = self._today()
+        stored_date = self._meta_get("learning_budget_date", "")
+        if stored_date != today:
+            self._meta_set("learning_budget_date", today)
+            self._meta_set("learning_daily_requests", 0)
+            self._meta_set("learning_daily_tokens", 0)
+            if self._meta_get("learning_paused_reason", "") in {"budget_cap", "rate_limit"}:
+                self._meta_set("learning_paused", "false")
+                self._meta_set("learning_paused_reason", "")
+
+    def _safe_int(self, key: str, default: int) -> int:
+        try:
+            return int(self._meta_get(key, str(default)) or default)
+        except Exception:
+            return default
+
+    def _get_budget_state(self) -> dict[str, Any]:
+        self._ensure_today_budget()
+        paused = self._meta_get("learning_paused", "false").strip().lower() in {"1", "true", "yes"}
+        paused_reason = self._meta_get("learning_paused_reason", "").strip()
+        daily_req = max(0, self._safe_int("learning_daily_requests", 0))
+        daily_tok = max(0, self._safe_int("learning_daily_tokens", 0))
+        max_req = max(1, self._safe_int("learning_max_daily_requests", self._default_max_requests))
+        max_tok = max(100, self._safe_int("learning_max_daily_tokens", self._default_max_tokens))
+        return {
+            "budget_date": self._meta_get("learning_budget_date", self._today()),
+            "paused": paused,
+            "paused_reason": paused_reason,
+            "daily_requests": daily_req,
+            "daily_tokens": daily_tok,
+            "max_daily_requests": max_req,
+            "max_daily_tokens": max_tok,
+        }
+
+    def _set_paused(self, paused: bool, reason: str = "") -> None:
+        self._meta_set("learning_paused", "true" if paused else "false")
+        self._meta_set("learning_paused_reason", reason if paused else "")
+        if paused and self.hub is not None:
+            self.hub.log("warn", "learning", f"تم إيقاف التعلم الذاتي مؤقتاً ({reason or 'manual'})")
+            self.hub.broadcast("learning_updated", self.status())
+
+    def set_budget_limits(
+        self,
+        *,
+        max_daily_requests: int | None = None,
+        max_daily_tokens: int | None = None,
+    ) -> dict[str, Any]:
+        if max_daily_requests is not None:
+            val = max(1, int(max_daily_requests))
+            self._default_max_requests = val
+            self._meta_set("learning_max_daily_requests", val)
+        if max_daily_tokens is not None:
+            val = max(100, int(max_daily_tokens))
+            self._default_max_tokens = val
+            self._meta_set("learning_max_daily_tokens", val)
+        return self._get_budget_state()
+
+    def record_usage(
+        self,
+        *,
+        requests: int = 0,
+        tokens: int = 0,
+        status_code: int | None = None,
+    ) -> dict[str, Any]:
+        st = self._get_budget_state()
+        new_req = st["daily_requests"] + max(0, int(requests))
+        new_tok = st["daily_tokens"] + max(0, int(tokens))
+        self._meta_set("learning_daily_requests", new_req)
+        self._meta_set("learning_daily_tokens", new_tok)
+        if status_code == 429:
+            self._set_paused(True, "rate_limit")
+        elif new_req >= st["max_daily_requests"] or new_tok >= st["max_daily_tokens"]:
+            self._set_paused(True, "budget_cap")
+        return self._get_budget_state()
+
+    def _can_spend_budget(self) -> tuple[bool, str]:
+        st = self._get_budget_state()
+        if st["paused"]:
+            return False, st["paused_reason"] or "manual"
+        if st["daily_requests"] >= st["max_daily_requests"] or st["daily_tokens"] >= st["max_daily_tokens"]:
+            self._set_paused(True, "budget_cap")
+            return False, "budget_cap"
+        return True, ""
+
+    async def pause(self, reason: str = "manual") -> dict[str, Any]:
+        """Pauses autonomous self-learning and persists the paused reason."""
+        self._set_paused(True, reason or "manual")
+        if self._running or (self._task is not None and not self._task.done()):
+            await self.stop_session()
+        return {"ok": True, **self.status()}
+
+    async def resume(
+        self,
+        *,
+        start: bool = False,
+        reset_counters: bool = False,
+        max_daily_requests: int | None = None,
+        max_daily_tokens: int | None = None,
+    ) -> dict[str, Any]:
+        """Resumes autonomous self-learning from a paused/budget-capped state."""
+        if max_daily_requests is not None or max_daily_tokens is not None:
+            self.set_budget_limits(
+                max_daily_requests=max_daily_requests,
+                max_daily_tokens=max_daily_tokens,
+            )
+        if reset_counters:
+            self._meta_set("learning_daily_requests", 0)
+            self._meta_set("learning_daily_tokens", 0)
+        self._set_paused(False, "")
+        if self.hub is not None:
+            self.hub.log("system", "learning", "تم استئناف محرك التعلم الذاتي")
+            self.hub.broadcast("learning_updated", self.status())
+        if start:
+            return await self.start_daily_session(force=False)
+        return {"ok": True, **self.status()}
 
     def _cfg(self) -> SoonySettings:
         return self.settings_mgr.current
@@ -145,8 +306,8 @@ class SelfTrainer:
                     if g:
                         self._topic_idx += 1
                         return f"{g[:60]} python automation"
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.debug("Failed picking reflection topic: %s", exc)
         topic = DEFAULT_STUDY_TOPICS[self._topic_idx % len(DEFAULT_STUDY_TOPICS)]
         self._topic_idx += 1
         return topic
@@ -164,12 +325,24 @@ class SelfTrainer:
         recent = self.db.list_study_sessions(limit=7) if self.db is not None else []
         directives_cnt = len(self.db.list_self_directives(limit=50)) if self.db is not None else 0
         repos_cnt = len(self.db.list_learned_repos(limit=50)) if self.db is not None else 0
+        budget = self._get_budget_state()
+        computed_status = (
+            "paused"
+            if budget["paused"]
+            else ("studying" if self._running else session.get("status", "idle"))
+        )
         return {
             "ok": True,
             "running": self._running,
+            "paused": budget["paused"],
+            "paused_reason": budget["paused_reason"],
+            "daily_requests": budget["daily_requests"],
+            "daily_tokens": budget["daily_tokens"],
+            "max_daily_requests": budget["max_daily_requests"],
+            "max_daily_tokens": budget["max_daily_tokens"],
             "paused_for_user": self._paused_for_user,
             "study_date": session.get("study_date", ""),
-            "status": "studying" if self._running else session.get("status", "idle"),
+            "status": computed_status,
             "current_topic": self._current_topic or session.get("topic", ""),
             "active_seconds": round(active_sec, 1),
             "active_minutes": round(active_sec / 60.0, 2),
@@ -198,6 +371,8 @@ class SelfTrainer:
                     params={"query": topic, "tags": "story", "hitsPerPage": 4},
                     headers={"User-Agent": "SoonySelfLearner/1.4"},
                 )
+                est_tokens = max(20, len(getattr(r, "text", "") or "") // 4)
+                self.record_usage(requests=1, tokens=est_tokens, status_code=r.status_code)
                 if r.status_code == 200:
                     hits = (r.json() or {}).get("hits") or []
                     return [
@@ -209,8 +384,10 @@ class SelfTrainer:
                         for h in hits
                         if h.get("title")
                     ]
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug("HN search failed for %s: %s", topic, exc)
+            if "429" in str(exc):
+                self._set_paused(True, "rate_limit")
         return []
 
     async def run_study_cycle(
@@ -225,6 +402,15 @@ class SelfTrainer:
         if self.db is None:
             return {"ok": False, "error": "Database not bound"}
 
+        allowed, pause_reason = self._can_spend_budget()
+        if not allowed:
+            return {
+                "ok": False,
+                "paused": True,
+                "paused_reason": pause_reason,
+                "error": f"التعلم الذاتي متوقف مؤقتاً ({pause_reason}).",
+            }
+
         t0 = time.monotonic()
         cfg = self._cfg()
         chosen_topic = self._pick_next_topic(topic)
@@ -235,7 +421,17 @@ class SelfTrainer:
         self.db.update_daily_study_session(session["id"], topic=chosen_topic, status="studying")
 
         gh_token = (getattr(cfg, "github_token", "") or "").strip()
-        repos_found = await search_github_repositories(chosen_topic, token=gh_token, limit=4)
+        try:
+            repos_found = await search_github_repositories(chosen_topic, token=gh_token, limit=4)
+            self.record_usage(requests=1, tokens=max(30, len(chosen_topic) * 2 + len(repos_found) * 60))
+        except Exception as exc:
+            if "429" in str(exc) or "rate limit" in str(exc).lower():
+                self._set_paused(True, "rate_limit")
+                return {"ok": False, "paused": True, "paused_reason": "rate_limit", "error": str(exc)}
+            raise
+        if not self._can_spend_budget()[0]:
+            st = self._get_budget_state()
+            return {"ok": False, "paused": True, "paused_reason": st["paused_reason"], "error": "Budget cap reached"}
         hn_stories = await self._search_hn_tech_stories(chosen_topic)
 
         repos_downloaded = 0
@@ -247,6 +443,8 @@ class SelfTrainer:
         for repo in repos_found[:2]:
             if time.monotonic() - t0 >= max_seconds or self._stop_event.is_set():
                 break
+            if not self._can_spend_budget()[0]:
+                break
             fn = str(repo.get("full_name") or "").strip()
             if not fn:
                 continue
@@ -256,14 +454,21 @@ class SelfTrainer:
                 default_branch=str(repo.get("default_branch") or "main"),
                 token=gh_token,
             )
+            self.record_usage(requests=1, tokens=max(25, len(readme_text) // 4))
 
             local_path = ""
-            if download_repos and int(repo.get("size_kb") or 0) <= 25_000:
+            if download_repos and int(repo.get("size_kb") or 0) <= 25_000 and self._can_spend_budget()[0]:
                 dl_res = await download_repo_safely(
                     fn,
                     repos_root,
                     default_branch=str(repo.get("default_branch") or "main"),
                     token=gh_token,
+                )
+                err_txt = str(dl_res.get("error") or "")
+                self.record_usage(
+                    requests=1,
+                    tokens=40,
+                    status_code=429 if "429" in err_txt else None,
                 )
                 if dl_res.get("ok"):
                     local_path = str(dl_res.get("local_path") or "")
@@ -369,6 +574,13 @@ class SelfTrainer:
         try:
             topic_arg = initial_topic
             while not self._stop_event.is_set():
+                allowed, reason = self._can_spend_budget()
+                if not allowed:
+                    if self.db is not None:
+                        s = self.db.get_or_create_daily_study_session(target_seconds=self._target_seconds())
+                        self.db.update_daily_study_session(s["id"], status="paused")
+                    self._last_error = f"Paused: {reason}"
+                    break
                 st = self.status()
                 if st["goal_met_today"]:
                     if self.db is not None:
@@ -385,11 +597,16 @@ class SelfTrainer:
 
                 cycle_t0 = time.monotonic()
                 try:
-                    await self.run_study_cycle(topic=topic_arg, max_seconds=90.0, download_repos=True)
+                    cyc = await self.run_study_cycle(topic=topic_arg, max_seconds=90.0, download_repos=True)
+                    if cyc.get("paused"):
+                        break
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     self._last_error = str(exc)
+                    if "429" in str(exc) or "rate limit" in str(exc).lower():
+                        self._set_paused(True, "rate_limit")
+                        break
 
                 topic_arg = None
                 # Gentle cooperative rest between study rounds so CPU stays minimal while crediting active daily study window
@@ -412,6 +629,18 @@ class SelfTrainer:
                 self.hub.broadcast("learning_updated", self.status())
 
     async def start_daily_session(self, *, topic: str | None = None, force: bool = False) -> dict[str, Any]:
+        allowed, reason = self._can_spend_budget()
+        if not allowed:
+            if reason == "manual" and force:
+                self._set_paused(False, "")
+            else:
+                return {
+                    **self.status(),
+                    "ok": False,
+                    "paused": True,
+                    "paused_reason": reason,
+                    "message": f"التعلم الذاتي متوقف مؤقتاً ({reason}). استخدم الاستئناف للمتابعة.",
+                }
         if self._running and not force:
             return {"ok": True, "already_running": True, **self.status()}
         if self._task is not None and not self._task.done():
@@ -428,8 +657,8 @@ class SelfTrainer:
             self._task.cancel()
             try:
                 await self._task
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.debug("Study loop task stop exception: %s", exc)
         self._running = False
         self._task = None
         if self.db is not None:
@@ -437,8 +666,8 @@ class SelfTrainer:
                 s = self.db.get_or_create_daily_study_session(target_seconds=self._target_seconds())
                 if s.get("status") == "studying":
                     self.db.update_daily_study_session(s["id"], status="paused")
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.debug("Failed marking study session paused: %s", exc)
         return {"ok": True, "running": False, **self.status()}
 
 

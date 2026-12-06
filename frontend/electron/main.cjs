@@ -12,6 +12,9 @@ const {
 } = require("electron");
 const path = require("path");
 const http = require("http");
+const net = require("net");
+const crypto = require("crypto");
+const fs = require("fs");
 const { spawn } = require("child_process");
 
 // Enforce strict memory and raster caps to keep total Soony RAM well below 1 GB and CPU < 1%
@@ -21,10 +24,22 @@ app.commandLine.appendSwitch("renderer-process-limit", "2");
 app.commandLine.appendSwitch("disable-gpu-shader-disk-cache");
 app.commandLine.appendSwitch("proxy-bypass-list", "127.0.0.1;localhost;<local>");
 
-const BACKEND_URL = "http://127.0.0.1:8765";
+const DEFAULT_PORT = 8765;
 const VITE_DEV_URL = "http://127.0.0.1:5179";
-const fs = require("fs");
+const APP_DIST_DIR = path.resolve(__dirname, "..", "dist");
 let useViteServer = false;
+
+let backendPort = DEFAULT_PORT;
+let backendUrl = `http://127.0.0.1:${DEFAULT_PORT}`;
+let backendWsUrl = `ws://127.0.0.1:${DEFAULT_PORT}/ws`;
+let apiToken = "";
+let appVersion = "1.4.8";
+try {
+  const pkg = require("../package.json");
+  if (pkg && pkg.version) appVersion = String(pkg.version);
+} catch {
+  // fallback
+}
 
 let mainWindow = null;
 let edgeGlowWindow = null;
@@ -36,7 +51,145 @@ let cropWindow = null;
 let tray = null;
 let backendProc = null;
 let telemetryTimer = null;
+let updateCheckTimer = null;
 let isQuitting = false;
+
+function setBackendTarget(port, token) {
+  backendPort = Number(port) || DEFAULT_PORT;
+  backendUrl = `http://127.0.0.1:${backendPort}`;
+  backendWsUrl = `ws://127.0.0.1:${backendPort}/ws`;
+  if (typeof token === "string" && token.trim()) {
+    apiToken = token.trim();
+  }
+}
+
+function getCandidateDataDirs() {
+  const dirs = [];
+  if (process.env.SOONY_DATA_DIR) {
+    dirs.push(path.resolve(process.env.SOONY_DATA_DIR));
+  }
+  if (app.isPackaged) {
+    dirs.push(path.join(path.dirname(process.execPath), "data"));
+  }
+  if (process.env.LOCALAPPDATA) {
+    dirs.push(path.join(process.env.LOCALAPPDATA, "Soony", "data"));
+  }
+  dirs.push(path.resolve(__dirname, "..", "..", "data"));
+  return Array.from(new Set(dirs));
+}
+
+function readRuntimeMetadata() {
+  for (const dir of getCandidateDataDirs()) {
+    const rtFile = path.join(dir, ".runtime.json");
+    try {
+      if (fs.existsSync(rtFile)) {
+        const parsed = JSON.parse(fs.readFileSync(rtFile, "utf-8"));
+        if (parsed && typeof parsed === "object" && Number(parsed.port) > 0) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore malformed file
+    }
+  }
+  return null;
+}
+
+function readPersistedToken() {
+  for (const dir of getCandidateDataDirs()) {
+    const tokFile = path.join(dir, ".api_token");
+    try {
+      if (fs.existsSync(tokFile)) {
+        const t = fs.readFileSync(tokFile, "utf-8").trim();
+        if (t.length >= 16) return t;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return "";
+}
+
+function isPortAvailable(port) {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.once("error", () => resolve(false));
+    srv.once("listening", () => {
+      srv.close(() => resolve(true));
+    });
+    srv.listen(port, "127.0.0.1");
+  });
+}
+
+function reserveFreePort() {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.once("error", () => resolve(DEFAULT_PORT));
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const port = addr && typeof addr === "object" ? addr.port : DEFAULT_PORT;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+function isAllowedExternalUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ""));
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedAppNavigation(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ""));
+    if (useViteServer && parsed.origin === new URL(VITE_DEV_URL).origin) {
+      return true;
+    }
+    if (parsed.protocol === "file:") {
+      const localPath = path.resolve(decodeURIComponent(parsed.pathname.replace(/^\/([A-Za-z]:)/, "$1")));
+      const rel = path.relative(APP_DIST_DIR, localPath);
+      return !rel.startsWith("..") && !path.isAbsolute(rel);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function baseWebPreferences(extra = {}) {
+  return {
+    preload: path.join(__dirname, "preload.cjs"),
+    contextIsolation: true,
+    nodeIntegration: false,
+    sandbox: true,
+    webSecurity: true,
+    ...extra,
+  };
+}
+
+function hardenWindow(win) {
+  if (!win || win.isDestroyed()) return win;
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedExternalUrl(url)) {
+      shell.openExternal(url).catch(() => {});
+    }
+    return { action: "deny" };
+  });
+  win.webContents.on("will-navigate", (event, url) => {
+    if (!isAllowedAppNavigation(url)) {
+      event.preventDefault();
+      if (isAllowedExternalUrl(url)) {
+        shell.openExternal(url).catch(() => {});
+      }
+    }
+  });
+  return win;
+}
 
 function killBackendProcess() {
   if (backendProc && !backendProc.killed) {
@@ -67,6 +220,10 @@ function quitApplication() {
   if (telemetryTimer) {
     clearInterval(telemetryTimer);
     telemetryTimer = null;
+  }
+  if (updateCheckTimer) {
+    clearTimeout(updateCheckTimer);
+    updateCheckTimer = null;
   }
   try {
     globalShortcut.unregisterAll();
@@ -101,6 +258,7 @@ function quitApplication() {
     }
   }, 450);
 }
+
 function applyLoginItemSettings(cfg = currentSettings) {
   try {
     const enabled = Boolean(cfg.auto_launch ?? cfg.startup_with_windows);
@@ -145,11 +303,10 @@ function makeFallbackTrayIcon() {
       const off = (y * size + x) * 4;
       if (d <= 14) {
         const t = d / 14;
-        // Cyan-indigo glowing orb icon
-        buf[off] = Math.round(35 + (1 - t) * 80); // R
-        buf[off + 1] = Math.round(170 + (1 - t) * 75); // G
-        buf[off + 2] = Math.round(245); // B
-        buf[off + 3] = d > 12.5 ? Math.round((14 - d) * 170) : 255; // A
+        buf[off] = Math.round(35 + (1 - t) * 80);
+        buf[off + 1] = Math.round(170 + (1 - t) * 75);
+        buf[off + 2] = Math.round(245);
+        buf[off + 3] = d > 12.5 ? Math.round((14 - d) * 170) : 255;
       } else {
         buf[off + 3] = 0;
       }
@@ -186,19 +343,25 @@ function checkViteRunning() {
   });
 }
 
-function apiRequest(method, apiPath, bodyObj = null) {
+function apiRequest(method, apiPath, bodyObj = null, overrideUrl = null, overrideToken = null) {
   return new Promise((resolve) => {
     const payload = bodyObj ? JSON.stringify(bodyObj) : null;
+    const base = overrideUrl || backendUrl;
+    const tok = overrideToken !== null ? overrideToken : apiToken;
+    const headers = {};
+    if (tok) {
+      headers["X-Soony-Token"] = tok;
+    }
+    if (payload) {
+      headers["Content-Type"] = "application/json";
+      headers["Content-Length"] = Buffer.byteLength(payload);
+    }
+
     const req = http.request(
-      `${BACKEND_URL}${apiPath}`,
+      `${base}${apiPath}`,
       {
         method,
-        headers: payload
-          ? {
-              "Content-Type": "application/json",
-              "Content-Length": Buffer.byteLength(payload),
-            }
-          : {},
+        headers,
         timeout: 2500,
       },
       (res) => {
@@ -223,41 +386,113 @@ function apiRequest(method, apiPath, bodyObj = null) {
   });
 }
 
+async function tryReuseHealthyInstance() {
+  const meta = readRuntimeMetadata();
+  const candidates = [];
+  if (meta && Number(meta.port) > 0) {
+    candidates.push({
+      port: Number(meta.port),
+      token: String(meta.token || "").trim(),
+    });
+  }
+  candidates.push({
+    port: DEFAULT_PORT,
+    token: (process.env.SOONY_API_TOKEN || "").trim() || readPersistedToken(),
+  });
+
+  for (const cand of candidates) {
+    const url = `http://127.0.0.1:${cand.port}`;
+    const ping = await apiRequest("GET", "/health", null, url, cand.token);
+    if (ping.status === 200 && ping.data && ("phase" in ping.data || "ram_budget_mb" in ping.data)) {
+      if (cand.token) {
+        const authCheck = await apiRequest("GET", "/settings", null, url, cand.token);
+        if (authCheck.status === 200) {
+          setBackendTarget(cand.port, cand.token);
+          return true;
+        }
+      } else {
+        setBackendTarget(cand.port, "");
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 async function ensureBackendRunning() {
-  const ping = await apiRequest("GET", "/health");
-  if (ping.status === 200) {
+  if (await tryReuseHealthyInstance()) {
     return;
   }
+
+  const defaultFree = await isPortAvailable(DEFAULT_PORT);
+  const chosenPort = defaultFree ? DEFAULT_PORT : await reserveFreePort();
+  const generatedToken =
+    (process.env.SOONY_API_TOKEN || "").trim() || crypto.randomBytes(24).toString("hex");
+  setBackendTarget(chosenPort, generatedToken);
+
+  const spawnEnv = {
+    ...process.env,
+    SOONY_PORT: String(chosenPort),
+    SOONY_API_TOKEN: generatedToken,
+    PYTHONIOENCODING: "utf-8",
+  };
 
   if (app.isPackaged) {
     const packagedBackendDir = path.join(process.resourcesPath, "backend");
     const packagedExe = path.join(packagedBackendDir, "soony-backend.exe");
     if (fs.existsSync(packagedExe)) {
-      backendProc = spawn(packagedExe, [], {
+      backendProc = spawn(packagedExe, ["--port", String(chosenPort)], {
         cwd: packagedBackendDir,
+        env: spawnEnv,
         windowsHide: true,
-        stdio: "ignore",
+        stdio: ["ignore", "pipe", "pipe"],
       });
     }
   } else {
     const backendDir = path.join(__dirname, "..", "..", "backend");
     const uvExe = path.join(process.env.USERPROFILE || "", ".local", "bin", "uv.exe");
     const pythonVenv = path.join(backendDir, ".venv", "Scripts", "python.exe");
+    const hasRunServer = fs.existsSync(path.join(backendDir, "run_server.py"));
 
     const cmd = fs.existsSync(pythonVenv) ? pythonVenv : uvExe;
     const args = fs.existsSync(pythonVenv)
-      ? ["-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8765"]
-      : ["run", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8765"];
+      ? hasRunServer
+        ? ["run_server.py", "--port", String(chosenPort)]
+        : ["-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", String(chosenPort)]
+      : hasRunServer
+      ? ["run", "python", "run_server.py", "--port", String(chosenPort)]
+      : ["run", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", String(chosenPort)];
 
     backendProc = spawn(cmd, args, {
       cwd: backendDir,
+      env: spawnEnv,
       windowsHide: true,
-      stdio: "ignore",
+      stdio: ["ignore", "pipe", "pipe"],
     });
   }
 
-  for (let i = 0; i < 30; i++) {
-    await new Promise((r) => setTimeout(r, 400));
+  if (backendProc) {
+    let stdoutBuf = "";
+    backendProc.stdout?.on("data", (chunk) => {
+      stdoutBuf += String(chunk || "");
+      const m = stdoutBuf.match(/SOONY_READY\s+port=(\d+)/);
+      if (m) {
+        setBackendTarget(Number(m[1]), generatedToken);
+      }
+      if (stdoutBuf.length > 4096) {
+        stdoutBuf = stdoutBuf.slice(-1024);
+      }
+    });
+    // Drain stderr continuously so pipe buffers never block child process
+    backendProc.stderr?.on("data", () => {});
+  }
+
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 350));
+    const meta = readRuntimeMetadata();
+    if (meta && Number(meta.port) > 0 && meta.token === generatedToken) {
+      setBackendTarget(Number(meta.port), generatedToken);
+    }
     const check = await apiRequest("GET", "/health");
     if (check.status === 200) break;
   }
@@ -273,13 +508,9 @@ function createMainWindow() {
     show: false,
     icon: getAppIcon(),
     backgroundColor: "#0c1324",
-    webPreferences: {
-      preload: path.join(__dirname, "preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      backgroundThrottling: true,
-    },
+    webPreferences: baseWebPreferences({ backgroundThrottling: true }),
   });
+  hardenWindow(mainWindow);
 
   mainWindow.loadURL(viewUrl("dashboard"));
   mainWindow.once("ready-to-show", () => {
@@ -331,13 +562,9 @@ function createOrbWindow() {
     hasShadow: false,
     alwaysOnTop: true,
     show: currentSettings.dynamic_island !== false,
-    webPreferences: {
-      preload: path.join(__dirname, "preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      backgroundThrottling: false,
-    },
+    webPreferences: baseWebPreferences({ backgroundThrottling: false }),
   });
+  hardenWindow(orbWindow);
   orbWindow.setAlwaysOnTop(true, "screen-saver");
   try {
     orbWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -383,12 +610,9 @@ function createSilentAskWindow() {
     hasShadow: false,
     alwaysOnTop: true,
     show: false,
-    webPreferences: {
-      preload: path.join(__dirname, "preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
+    webPreferences: baseWebPreferences(),
   });
+  hardenWindow(silentAskWindow);
   silentAskWindow.setAlwaysOnTop(true, "screen-saver");
   silentAskWindow.loadURL(viewUrl("silent-ask"));
   silentAskWindow.on("blur", () => {
@@ -570,6 +794,18 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     useViteServer = await checkViteRunning();
     await ensureBackendRunning();
+
+    // Register runtime:config synchronously BEFORE creating any BrowserWindow
+    ipcMain.on("runtime:config", (ev) => {
+      ev.returnValue = {
+        apiBase: backendUrl,
+        wsBase: backendWsUrl,
+        apiToken,
+        port: backendPort,
+        appVersion,
+      };
+    });
+
     const res = await apiRequest("GET", "/settings");
     if (res.data) {
       currentSettings = { ...currentSettings, ...res.data };
@@ -637,12 +873,9 @@ if (!gotLock) {
           skipTaskbar: true,
           alwaysOnTop: true,
           show: false,
-          webPreferences: {
-            preload: path.join(__dirname, "preload.cjs"),
-            contextIsolation: true,
-            nodeIntegration: false,
-          },
+          webPreferences: baseWebPreferences(),
         });
+        hardenWindow(cropWindow);
         cropWindow.setAlwaysOnTop(true, "screen-saver");
         cropWindow.loadURL(viewUrl("crop"));
       }
@@ -651,7 +884,7 @@ if (!gotLock) {
       cropWindow.focus();
     });
     ipcMain.on("window:hide-crop", () => cropWindow?.hide());
-    ipcMain.on("confirm:show", (_ev, payload) => {
+    ipcMain.on("confirm:show", () => {
       const wa = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
       if (!confirmWindow || confirmWindow.isDestroyed()) {
         confirmWindow = new BrowserWindow({
@@ -664,12 +897,9 @@ if (!gotLock) {
           skipTaskbar: true,
           alwaysOnTop: true,
           show: false,
-          webPreferences: {
-            preload: path.join(__dirname, "preload.cjs"),
-            contextIsolation: true,
-            nodeIntegration: false,
-          },
+          webPreferences: baseWebPreferences(),
         });
+        hardenWindow(confirmWindow);
         confirmWindow.setAlwaysOnTop(true, "screen-saver");
         confirmWindow.loadURL(viewUrl("confirm"));
       }
@@ -692,12 +922,20 @@ if (!gotLock) {
     ipcMain.on("orb:hide", () => orbWindow?.hide());
     ipcMain.on("orb:show", () => ensureOrbTopmost(true));
 
-    // Direct main-process backend phase listener: guarantees Island pops on top even if mainWindow is minimized/hidden to tray
+    // Direct main-process backend phase listener with token & exponential backoff
     if (typeof WebSocket !== "undefined") {
+      let wsAttempt = 0;
+      const WS_DELAYS = [1000, 2000, 4000, 8000, 15000, 30000];
       const connectMainWs = () => {
         if (isQuitting) return;
         try {
-          const ws = new WebSocket("ws://127.0.0.1:8765/ws");
+          const wsTarget = apiToken
+            ? `${backendWsUrl}?token=${encodeURIComponent(apiToken)}`
+            : backendWsUrl;
+          const ws = new WebSocket(wsTarget);
+          ws.addEventListener("open", () => {
+            wsAttempt = 0;
+          });
           ws.addEventListener("message", (ev) => {
             try {
               const msg = JSON.parse(String(ev.data || ""));
@@ -706,7 +944,11 @@ if (!gotLock) {
                 updateEdgeGlowForPhase(ph);
                 if (ph !== "standby") {
                   ensureOrbTopmost(true);
-                } else if (currentSettings.dynamic_island === false && orbWindow && !orbWindow.isDestroyed()) {
+                } else if (
+                  currentSettings.dynamic_island === false &&
+                  orbWindow &&
+                  !orbWindow.isDestroyed()
+                ) {
                   orbWindow.hide();
                 }
               } else if (msg?.type === "settings" && msg?.payload) {
@@ -719,7 +961,11 @@ if (!gotLock) {
             }
           });
           ws.addEventListener("close", () => {
-            if (!isQuitting) setTimeout(connectMainWs, 3000);
+            if (!isQuitting) {
+              const delay = WS_DELAYS[Math.min(wsAttempt, WS_DELAYS.length - 1)];
+              wsAttempt += 1;
+              setTimeout(connectMainWs, delay);
+            }
           });
           ws.addEventListener("error", () => {
             try {
@@ -729,18 +975,26 @@ if (!gotLock) {
             }
           });
         } catch {
-          if (!isQuitting) setTimeout(connectMainWs, 3000);
+          if (!isQuitting) {
+            const delay = WS_DELAYS[Math.min(wsAttempt, WS_DELAYS.length - 1)];
+            wsAttempt += 1;
+            setTimeout(connectMainWs, delay);
+          }
         }
       };
       connectMainWs();
     }
+
     ipcMain.on("orb:resize", (_ev, dims) => {
       if (!orbWindow || orbWindow.isDestroyed() || currentSettings.gaming_mode) return;
       const w = Math.max(240, Math.min(460, Math.round(Number(dims?.width) || 310)));
       const h = Math.max(54, Math.min(180, Math.round(Number(dims?.height) || 62)));
       const display = screen.getPrimaryDisplay().workArea;
       const cur = orbWindow.getBounds();
-      const nx = Math.max(display.x, Math.min(display.x + display.width - w, Math.round(cur.x + (cur.width - w) / 2)));
+      const nx = Math.max(
+        display.x,
+        Math.min(display.x + display.width - w, Math.round(cur.x + (cur.width - w) / 2))
+      );
       orbWindow.setBounds({ x: nx, y: cur.y, width: w, height: h });
     });
     ipcMain.on("settings:sync", (_ev, next) => {
@@ -768,13 +1022,54 @@ if (!gotLock) {
       }
     });
     ipcMain.on("shell:open", (_ev, targetPath) => {
-      if (targetPath) shell.openPath(String(targetPath));
+      const p = String(targetPath || "").trim();
+      if (!p || /^[a-z]+:\/\//i.test(p)) return;
+      const resolved = path.resolve(p);
+      if (fs.existsSync(resolved)) {
+        shell.openPath(resolved);
+      }
     });
     ipcMain.on("shell:reveal", (_ev, targetPath) => {
-      if (targetPath) shell.showItemInFolder(String(targetPath));
+      const p = String(targetPath || "").trim();
+      if (!p || /^[a-z]+:\/\//i.test(p)) return;
+      const resolved = path.resolve(p);
+      if (fs.existsSync(resolved)) {
+        shell.showItemInFolder(resolved);
+      }
+    });
+    ipcMain.on("shell:open-external", (_ev, rawUrl) => {
+      if (isAllowedExternalUrl(rawUrl)) {
+        shell.openExternal(String(rawUrl)).catch(() => {});
+      }
     });
 
-    // Report true Electron combined RAM working set every 5 seconds
+    // Background startup check for newer releases
+    updateCheckTimer = setTimeout(async () => {
+      if (isQuitting) return;
+      const upd = await apiRequest("GET", "/app/check-updates");
+      if (upd.status === 200 && upd.data?.update_available && Notification.isSupported()) {
+        try {
+          const n = new Notification({
+            title: `تحديث جديد لـ سوني (v${upd.data.latest_version})`,
+            body: String(upd.data.message || "يتوفر إصدار أحدث على GitHub Releases"),
+            icon: getAppIcon(),
+          });
+          n.on("click", () => {
+            if (isAllowedExternalUrl(upd.data.release_url)) {
+              shell.openExternal(upd.data.release_url).catch(() => {});
+            } else {
+              mainWindow?.show();
+              mainWindow?.focus();
+            }
+          });
+          n.show();
+        } catch {
+          // ignore notification error
+        }
+      }
+    }, 4500);
+
+    // Report true Electron combined RAM working set every 8 seconds
     telemetryTimer = setInterval(() => {
       const metrics = app.getAppMetrics();
       const totalKb = metrics.reduce((acc, m) => acc + (m.memory?.workingSetSize || 0), 0);
@@ -796,10 +1091,5 @@ if (!gotLock) {
     if (!isQuitting) {
       quitApplication();
     }
-  });
-
-  app.on("will-quit", () => {
-    globalShortcut.unregisterAll();
-    killBackendProcess();
   });
 }

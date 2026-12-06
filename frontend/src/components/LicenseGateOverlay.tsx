@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AlertTriangle, Check, CheckCircle2, Copy, KeyRound, Lock, ShieldAlert } from "lucide-react";
 import soonyOrbImg from "../../assets/soony-icon.png";
-import { API_BASE } from "../store/useSoonyStore";
+import { apiFetch } from "../utils/api";
 import type { LicenseActivateResult, LicenseStatus } from "../types";
 
 interface Props {
@@ -35,17 +35,25 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
     feedback?.error_code === "app_locked_violation" ||
     mismatchAttempts >= 2;
 
-  const handleCopyWhatsapp = () => {
-    navigator.clipboard?.writeText(whatsappHandle).catch(() => {});
-    setCopiedHandle(true);
-    onShowToast?.(`تم نسخ حساب واتساب ${whatsappHandle}`);
-    setTimeout(() => setCopiedHandle(false), 2000);
+  const handleCopyWhatsapp = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("clipboard_unavailable");
+      }
+      await navigator.clipboard.writeText(whatsappHandle);
+      setCopiedHandle(true);
+      onShowToast?.(`تم نسخ حساب واتساب ${whatsappHandle}`);
+      setTimeout(() => setCopiedHandle(false), 2000);
+    } catch {
+      onShowToast?.(`تعذر النسخ التلقائي — انسخ الحساب يدوياً: ${whatsappHandle}`);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = normalizeLicenseCode(code);
-    if (cleaned.length !== 8 || submitting) {
+    if (submitting) return;
+    if (cleaned.length !== 8) {
       setFeedback({
         ok: false,
         activated: false,
@@ -58,27 +66,60 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
 
     setSubmitting(true);
     try {
-      const res = await fetch(`${API_BASE}/license/activate`, {
+      const res = await apiFetch("/license/activate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code: cleaned }),
       });
-      const data: LicenseActivateResult = await res.json();
+      const rawData = (await res.json().catch(() => null)) as
+        | (LicenseActivateResult & { detail?: string; error?: string })
+        | null;
+
+      if (!res.ok) {
+        const errMessage =
+          rawData?.message ||
+          rawData?.detail ||
+          rawData?.error ||
+          `تعذر التحقق من كود التفعيل (رمز ${res.status}).`;
+        const errFeedback: LicenseActivateResult = rawData && "attempt" in rawData
+          ? { ...rawData, ok: false, activated: false, message: errMessage }
+          : {
+              ok: false,
+              activated: false,
+              attempt: mismatchAttempts,
+              error_code: "server_error",
+              message: errMessage,
+            };
+        setFeedback(errFeedback);
+        onShowToast?.(errMessage);
+        return;
+      }
+
+      const data: LicenseActivateResult = rawData || {
+        ok: false,
+        activated: false,
+        attempt: mismatchAttempts,
+        error_code: "invalid_response",
+        message: "استجابة غير مكتملة من خدمة التفعيل.",
+      };
       setFeedback(data);
       if (data.ok && data.activated) {
         onShowToast?.(data.message || "تم تفعيل النسخة بنجاح على هذا الجهاز!");
-        await onActivated(data);
-      } else {
-        await onActivated(data);
       }
-    } catch {
+      await onActivated(data);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : "تعذر الاتصال بخادم التفعيل المحلي حالياً. تأكد من تشغيل خدمة سوني.";
       setFeedback({
         ok: false,
         activated: false,
         attempt: mismatchAttempts,
         error_code: "network_error",
-        message: "تعذر الاتصال بخادم التفعيل المحلي حالياً. تأكد من تشغيل خدمة سوني.",
+        message: msg,
       });
+      onShowToast?.(msg);
     } finally {
       setSubmitting(false);
     }
@@ -116,7 +157,7 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
               <p className="text-xs opacity-75 mt-0.5">
                 {isLocked
                   ? "قفل أمني لحماية الترخيص — مرتبط بنظام الكود الواحد لكل IP"
-                  : `الإصدار ${status.version || "1.4.7"} · تفعيل بكود مخصص لجهاز واحد فقط`}
+                  : `الإصدار ${status.version || "1.4.8"} · تفعيل بكود مخصص لجهاز واحد فقط`}
               </p>
             </div>
           </div>
@@ -197,6 +238,8 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
             <button
               type="button"
               onClick={handleCopyWhatsapp}
+              aria-label={`نسخ ${whatsappHandle}`}
+              title={`نسخ حساب واتساب ${whatsappHandle}`}
               className="px-3 py-1.5 rounded-xl chip-neutral font-bold inline-flex items-center gap-1.5"
             >
               {copiedHandle ? (
@@ -233,16 +276,18 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
               spellCheck={false}
               dir="ltr"
               maxLength={8}
+              disabled={submitting}
               value={code}
               onChange={(e) => setCode(normalizeLicenseCode(e.target.value))}
               placeholder="A7B9K2M4"
-              className="w-full px-4 py-3 rounded-2xl border bg-slate-950/75 border-white/20 text-white text-center font-mono text-lg font-extrabold tracking-[0.25em] uppercase outline-none focus:border-[var(--accent)]"
+              className="w-full px-4 py-3 rounded-2xl border bg-slate-950/75 border-white/20 text-white text-center font-mono text-lg font-extrabold tracking-[0.25em] uppercase outline-none focus:border-[var(--accent)] disabled:opacity-60"
             />
           </div>
 
           <button
             type="submit"
             disabled={submitting || code.length !== 8}
+            aria-label={isLocked ? "فتح القفل بكود مصرّح" : "تفعيل النسخة وفتح التطبيق"}
             className="w-full py-3 rounded-2xl btn-accent font-extrabold text-sm inline-flex items-center justify-center gap-2 disabled:opacity-50"
           >
             <CheckCircle2 className="w-4 h-4" aria-hidden="true" />

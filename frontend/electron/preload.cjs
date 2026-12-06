@@ -1,6 +1,28 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+let cachedRuntimeConfig = null;
+
 contextBridge.exposeInMainWorld("soonyDesktop", {
+  getRuntimeConfig: () => {
+    if (cachedRuntimeConfig && cachedRuntimeConfig.apiBase) {
+      return cachedRuntimeConfig;
+    }
+    try {
+      const cfg = ipcRenderer.sendSync("runtime:config");
+      if (cfg && typeof cfg === "object" && cfg.apiBase) {
+        cachedRuntimeConfig = cfg;
+        return cfg;
+      }
+    } catch {
+      // fallback to defaults
+    }
+    return {
+      apiBase: "http://127.0.0.1:8765",
+      wsBase: "ws://127.0.0.1:8765/ws",
+      apiToken: "",
+      port: 8765,
+    };
+  },
   minimize: () => ipcRenderer.send("window:minimize"),
   maximizeToggle: () => ipcRenderer.send("window:maximize"),
   closeToTray: () => ipcRenderer.send("window:close-to-tray"),
@@ -20,5 +42,6 @@ contextBridge.exposeInMainWorld("soonyDesktop", {
   notifyReminder: (title) => ipcRenderer.send("reminder:notify", title),
   openPath: (targetPath) => ipcRenderer.send("shell:open", targetPath),
   showInFolder: (targetPath) => ipcRenderer.send("shell:reveal", targetPath),
+  openExternal: (url) => ipcRenderer.send("shell:open-external", url),
   quitApp: () => ipcRenderer.send("app:quit"),
 });

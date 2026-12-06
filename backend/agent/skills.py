@@ -39,13 +39,16 @@ def _safe_tz(iana: str, fallback_hours: float) -> tzinfo:
     except Exception:
         return timezone(timedelta(hours=fallback_hours))
 
-import mss
-import mss.tools
+try:
+    import mss
+    import mss.tools
+except (ImportError, OSError):
+    mss = None  # type: ignore[assignment]
 import psutil
 
 from agent.github_skills import execute_github_mega_skill
 from agent.safety import is_path_allowed
-from config import SoonySettings
+from config import SoonySettings, get_outputs_dir, get_repo_root
 
 _SAFE_MATH_OPS: dict[type[ast.operator], Callable[[float, float], float]] = {
     ast.Add: operator.add,
@@ -170,7 +173,7 @@ def _set_windows_volume(level_pct: int | None = None, *, toggle_mute: bool = Fal
 
 
 def _user32_window_action(mode: str, query: str = "") -> dict[str, Any]:
-    if sys.platform != "win32":
+    if sys.platform != "win32" or not hasattr(ctypes, "windll"):
         return {"ok": False, "text": "إدارة النوافذ متاحة على ويندوز فقط."}
     user32 = ctypes.windll.user32
 
@@ -932,7 +935,7 @@ class SkillRegistry:
             return {"ok": True, "skill_id": skill_id, "text": f"الجهاز شغال منذ {' و '.join(parts)}."}
 
         if skill_id == "system.lock_screen":
-            if sys.platform != "win32":
+            if sys.platform != "win32" or not hasattr(ctypes, "windll"):
                 return {"ok": False, "skill_id": skill_id, "text": "قفل الشاشة متاح على ويندوز فقط."}
             ctypes.windll.user32.LockWorkStation()
             return {"ok": True, "skill_id": skill_id, "text": "تم قفل شاشة الويندوز."}
@@ -1004,7 +1007,7 @@ class SkillRegistry:
             return {"skill_id": skill_id, **_set_windows_volume(None, toggle_mute=True)}
 
         if skill_id in {"media.play_pause", "media.next_track"}:
-            if sys.platform != "win32":
+            if sys.platform != "win32" or not hasattr(ctypes, "windll"):
                 return {"ok": False, "skill_id": skill_id, "text": "أزرار الميديا متاحة على ويندوز فقط."}
             vk = 0xB3 if skill_id == "media.play_pause" else 0xB0
             ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
@@ -1028,6 +1031,8 @@ class SkillRegistry:
             return {"ok": True, "skill_id": skill_id, "text": f"تم نسخ {len(txt)} حرف إلى الحافظة."}
 
         if skill_id in {"screenshot.full", "screenshot.window"}:
+            if mss is None:
+                return {"ok": False, "skill_id": skill_id, "text": "وحدة التقاط الشاشة (mss) غير متوفرة في هذه البيئة."}
             out_dir = Path(settings.outputs_dir or str(Path.home() / "Pictures" / "Soony"))
             out_dir.mkdir(parents=True, exist_ok=True)
             fname = f"soony_shot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
@@ -1067,6 +1072,8 @@ class SkillRegistry:
         if skill_id == "window.snap":
             return {"skill_id": skill_id, **_user32_window_action("snap", str(p.get("side") or raw_input or "left"))}
         if skill_id == "window.displays":
+            if mss is None:
+                return {"ok": False, "skill_id": skill_id, "text": "وحدة فحص الشاشات (mss) غير متوفرة في هذه البيئة."}
             try:
                 with mss.MSS() as sct:
                     mons = [
@@ -1505,7 +1512,7 @@ class SkillRegistry:
             return {"ok": True, "skill_id": skill_id, "text": f"تم تشغيل السيرفر المحلي ({cmd}) داخل {folder}"}
 
         if skill_id == "files.recent_outputs":
-            out_dir = Path(settings.outputs_dir or r"D:\Soony\data\outputs")
+            out_dir = Path(settings.outputs_dir) if settings.outputs_dir else get_outputs_dir()
             if not out_dir.exists():
                 return {"ok": True, "skill_id": skill_id, "text": "مجلد المخرجات فارغ حالياً."}
             files = sorted([x for x in out_dir.iterdir() if x.is_file()], key=lambda f: f.stat().st_mtime, reverse=True)[:10]
@@ -2221,7 +2228,7 @@ class SkillRegistry:
                 if not out_path and out_fmt in {"docx", "pdf", "md"} and dres.get("report"):
                     from workspace.outputs_gen import generate_artifact_file
 
-                    out_dir = Path(settings.outputs_dir or r"D:\Soony\data\outputs")
+                    out_dir = Path(settings.outputs_dir) if settings.outputs_dir else get_outputs_dir()
                     out_path, _ = generate_artifact_file(query[:60], out_fmt, str(dres["report"]), out_dir)
                 if dres.get("ok"):
                     try:
@@ -2437,7 +2444,7 @@ class SkillRegistry:
                 import shutil
                 import subprocess
 
-                repo_dir = Path(r"D:\Soony") if Path(r"D:\Soony").exists() else Path.cwd()
+                repo_dir = get_repo_root()
                 if not (repo_dir / ".git").exists():
                     return {"ok": False, "skill_id": skill_id, "text": "مجلد المشروع ليس مستودع Git بعد."}
                 msg = str(p.get("message") or raw_input or "chore(soony): sync updates")[:100]

@@ -1,4 +1,4 @@
-﻿## Soony v1.4.7 — ملخص التحديث
+## Soony v1.4.7 — ملخص التحديث
 
 **العنوان:** feat(soony): v1.4.7 religious corpus, all buttons wired, 50-code 1-IP license lock & NSIS setup exe
 

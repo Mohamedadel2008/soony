@@ -8,13 +8,15 @@ import numpy as np
 
 
 def _resolve_silero_path() -> Path:
+    from config import get_assets_dir
+
     candidates: list[Path] = []
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         candidates.append(Path(meipass) / "assets" / "silero_vad.onnx")
+    candidates.append(get_assets_dir() / "silero_vad.onnx")
     here = Path(__file__).resolve().parent.parent
     candidates.append(here / "assets" / "silero_vad.onnx")
-    candidates.append(Path(r"D:\Soony\backend\assets\silero_vad.onnx"))
     for p in candidates:
         if p.exists():
             return p

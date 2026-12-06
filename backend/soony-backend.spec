@@ -1,7 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
+from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('D:/Soony/backend/assets', 'assets')]
+BACKEND_DIR = Path(SPECPATH).resolve()
+REPO_ROOT = BACKEND_DIR.parent
+
+datas = [(str(BACKEND_DIR / 'assets'), 'assets')]
+version_file = REPO_ROOT / 'VERSION'
+if version_file.is_file():
+    datas.append((str(version_file), '.'))
 binaries = []
 hiddenimports = ['comtypes', 'sounddevice', 'google.genai', 'pyautogui', 'pyperclip', 'mss', 'PIL', 'agent.skills', 'agent.github_skills', 'agent.app_catalog', 'agent.self_trainer', 'agent.religious_knowledge', 'agent.launcher', 'agent.downloader', 'agent.creative', 'agent.deep_research', 'agent.web_search', 'agent.reasoning', 'agent.troubleshooter', 'agent.chrome_cdp', 'agent.human_input', 'storage.cloud_sync', 'workspace.accounts_hub', 'workspace.gmail_bridge', 'docx', 'pptx', 'openpyxl', 'pypdf', 'vision.camera', 'powershell', 'audio.openwakeword_detector', 'av', 'uiautomation', 'websockets', 'dxcam']
 tmp_ret = collect_all('vosk')
@@ -31,8 +38,8 @@ datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 
 a = Analysis(
-    ['D:/Soony/backend/run_server.py'],
-    pathex=['D:/Soony/backend'],
+    [str(BACKEND_DIR / 'run_server.py')],
+    pathex=[str(BACKEND_DIR)],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

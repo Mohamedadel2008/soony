@@ -48,7 +48,7 @@ from agent.safety import SafetyGate, is_path_allowed, requires_confirmation
 from agent.skills import SkillRegistry
 from agent.troubleshooter import troubleshoot_and_fix
 from agent.web_search import web_search_and_fact_check
-from config import SoonySettings, get_data_dir
+from config import SoonySettings, get_data_dir, get_outputs_dir
 from logging_hub import EventHub, trim_process_working_set
 from powershell import open_powershell_visible, run_powershell_capture
 from router.llm_router import LLMRouter
@@ -1070,7 +1070,7 @@ class ComputerUseAgent:
                         db_conn.close()
                     except Exception:
                         pass
-        base = Path(outputs_dir) if outputs_dir else Path(r"D:\Soony\data\outputs")
+        base = Path(outputs_dir) if outputs_dir else get_outputs_dir()
         if base.exists():
             try:
                 files = [
@@ -1177,7 +1177,7 @@ class ComputerUseAgent:
                         db_conn.close()
                     except Exception:
                         pass
-        base = Path(outputs_dir) if outputs_dir else Path(r"D:\Soony\data\outputs")
+        base = Path(outputs_dir) if outputs_dir else get_outputs_dir()
         if base.exists():
             try:
                 files = [
@@ -1927,7 +1927,7 @@ class ComputerUseAgent:
                         db_conn.close()
                     except Exception:
                         pass
-        base = Path(outputs_dir) if outputs_dir else Path(r"D:\Soony\data\outputs")
+        base = Path(outputs_dir) if outputs_dir else get_outputs_dir()
         if base.exists():
             try:
                 files = [
@@ -3408,7 +3408,7 @@ class ComputerUseAgent:
             if not raw_content:
                 raw_content = self._last_research_text or ""
             topic_title = str(params.get("topic") or self._current_goal or "جدول سوني").strip()
-            out_dir = Path(settings.outputs_dir or r"D:\Soony\data\outputs")
+            out_dir = Path(settings.outputs_dir) if settings.outputs_dir else get_outputs_dir()
             x_res = await write_researched_excel_workbook(
                 topic_title,
                 research_text=raw_content,
@@ -3465,7 +3465,7 @@ class ComputerUseAgent:
             if not raw_content:
                 raw_content = self._last_research_text or str(params.get("topic") or "ملف بحث")
             topic_title = str(params.get("topic") or "بحث سوني").strip()
-            out_dir = Path(settings.outputs_dir or r"D:\Soony\data\outputs")
+            out_dir = Path(settings.outputs_dir) if settings.outputs_dir else get_outputs_dir()
             pdf_path, _folder = await asyncio.to_thread(
                 generate_artifact_file, topic_title[:60], "pdf", raw_content, out_dir
             )

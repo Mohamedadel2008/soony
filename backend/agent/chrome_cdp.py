@@ -13,6 +13,8 @@ from typing import Any, Callable
 
 import httpx
 
+from config import get_data_dir
+
 _STOP_DOMAINS = (
     "youtube.com",
     "youtu.be",
@@ -156,7 +158,7 @@ async def _ensure_chrome_cdp_ws(
     chrome_exe = _find_chrome_exe()
     if not chrome_exe:
         return None
-    profile_dir = (data_dir or Path(r"D:\Soony\data")) / "chrome_agent_profile"
+    profile_dir = (data_dir or get_data_dir()) / "chrome_agent_profile"
     profile_dir.mkdir(parents=True, exist_ok=True)
 
     async with httpx.AsyncClient(timeout=2.0) as client:

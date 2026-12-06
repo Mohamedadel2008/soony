@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import logging
 import queue
 import random
 import re
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import types as _types
 import wave
 from collections import deque
 from pathlib import Path
@@ -19,12 +21,30 @@ import edge_tts
 import httpx
 import miniaudio
 import numpy as np
-import sounddevice as sd
 from google import genai
 from google.genai import types
 
 from config import SoonySettings
 from logging_hub import EventHub
+
+_log = logging.getLogger("soony.audio.tts")
+
+try:
+    import sounddevice as sd  # type: ignore[import-untyped]
+
+    _SD_AVAILABLE = True
+except (ImportError, OSError) as _sd_exc:
+    _SD_AVAILABLE = False
+    _log.warning("sounddevice unavailable on this platform (%s); audio output disabled", _sd_exc)
+
+    def _sd_unavailable(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError(f"sounddevice unavailable: {_sd_exc}")
+
+    sd = _types.SimpleNamespace(  # type: ignore[assignment]
+        OutputStream=_sd_unavailable,
+        InputStream=_sd_unavailable,
+        stop=lambda *_a, **_kw: None,
+    )
 
 GEMINI_LIVE_TTS_MODELS: tuple[str, ...] = (
     "gemini-3.1-flash-live-preview",
@@ -682,16 +702,16 @@ class TTSEngine:
             self._push_sentinel_nonblocking(q)
         try:
             sd.stop()
-        except Exception:
-            pass
+        except Exception as exc:
+            self.hub.log("warn", "audio", f"تعذر إيقاف مخرج الصوت: {exc}")
         if task is not None and not task.done():
             try:
                 if loop is not None and not loop.is_closed():
                     loop.call_soon_threadsafe(task.cancel)
                 else:
                     task.cancel()
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.debug("Could not cancel active TTS task: %s", exc)
 
     def abort_speech(self) -> None:
         self.stop_speaking()
@@ -822,8 +842,8 @@ class TTSEngine:
             if stem_key not in valid_keys:
                 try:
                     stale.unlink(missing_ok=True)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.hub.log("warn", "audio", f"تعذر حذف ملف نغمة قديم ({stale.name}): {exc}")
 
         for phrase in cues:
             is_ar = detect_speech_language(phrase) == "ar"
@@ -846,8 +866,12 @@ class TTSEngine:
                             self._cue_pcm, self._cue_sr = clean, sr
                         continue
                     wav_path.unlink(missing_ok=True)
-                except Exception:
-                    wav_path.unlink(missing_ok=True)
+                except Exception as exc:
+                    self.hub.log("warn", "audio", f"تعذر قراءة نغمة النداء المخزنة ({wav_path.name}): {exc}")
+                    try:
+                        wav_path.unlink(missing_ok=True)
+                    except Exception as unlink_exc:
+                        self.hub.log("warn", "audio", f"تعذر حذف ملف نغمة تالف ({wav_path.name}): {unlink_exc}")
 
             if settings.tts_engine in {"auto", "gemini"} and settings.gemini_api_key.strip():
                 now = time.monotonic()
@@ -867,8 +891,8 @@ class TTSEngine:
                                 if is_ar and self._cue_pcm is None:
                                     self._cue_pcm, self._cue_sr = pcm, sr
                                 continue
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        _log.debug("Gemini wake cue synthesis failed for '%s': %s", phrase, exc)
 
             # Clean Cairo Egyptian (or native English) fallback before Piper (never use conversational Live models for wake cues)
             if settings.tts_engine != "piper":
@@ -882,8 +906,8 @@ class TTSEngine:
                         )
                         if mp3_bytes:
                             mp3_path.write_bytes(mp3_bytes)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        _log.debug("Edge wake cue synthesis failed for '%s': %s", phrase, exc)
                 if mp3_path.exists():
                     try:
                         pcm, sr = self.decode_audio_bytes(mp3_path.read_bytes(), "audio/mpeg")
@@ -894,8 +918,12 @@ class TTSEngine:
                                 self._cue_pcm, self._cue_sr = pcm, sr
                             continue
                         mp3_path.unlink(missing_ok=True)
-                    except Exception:
-                        mp3_path.unlink(missing_ok=True)
+                    except Exception as exc:
+                        self.hub.log("warn", "audio", f"تعذر فك ترميز ملف نغمة ({mp3_path.name}): {exc}")
+                        try:
+                            mp3_path.unlink(missing_ok=True)
+                        except Exception as unlink_exc:
+                            self.hub.log("warn", "audio", f"تعذر حذف ملف نغمة تالف ({mp3_path.name}): {unlink_exc}")
 
             if is_ar and self.is_piper_voice_ready(p_voice):
                 try:
@@ -910,8 +938,8 @@ class TTSEngine:
                         if self._cue_pcm is None:
                             self._cue_pcm, self._cue_sr = pcm, sr
                         continue
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.hub.log("warn", "audio", f"تعذر تجهيز نغمة Piper ({phrase}): {exc}")
 
     def play_wake_cue_sync(
         self, tts_volume: int | None = None, cue_text: str | None = None, *, lang: str = "ar"
@@ -1068,9 +1096,10 @@ class TTSEngine:
                     return False
                 if pcm.size > 0:
                     return await asyncio.to_thread(self._play_pcm, pcm, sr, True, None, gen_token)
-            except Exception:
+            except Exception as exc:
                 if self._is_aborted(gen_token):
                     return False
+                self.hub.log("warn", "audio", f"تعذر النطق البديل عبر Piper: {exc}")
         if self._is_aborted(gen_token):
             return False
         return await asyncio.to_thread(self._speak_windows_fallback, spoken_text, gen_token)
@@ -1111,13 +1140,13 @@ class TTSEngine:
                     prev_loop.call_soon_threadsafe(prev_task.cancel)
                 else:
                     prev_task.cancel()
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.debug("Could not cancel previous TTS task: %s", exc)
         if prev_queues or prev_task is not None or self._speaking.is_set():
             try:
                 sd.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                self.hub.log("warn", "audio", f"تعذر إيقاف الصوت السابق: {exc}")
 
         self._volume = max(0.1, min(1.5, float(getattr(settings, "tts_volume", 100)) / 100.0))
         loop = asyncio.get_running_loop()
@@ -1154,8 +1183,8 @@ class TTSEngine:
         if explicit_sfx:
             try:
                 await self._play_sfx_cue(explicit_sfx[0], gen_token=gen_token)
-            except Exception:
-                pass
+            except Exception as exc:
+                self.hub.log("warn", "audio", f"تعذر تشغيل المؤثر الصوتي: {exc}")
         if self._is_aborted(gen_token):
             return False
 
@@ -1440,8 +1469,8 @@ class TTSEngine:
                     if player_fut is not None:
                         try:
                             await player_fut
-                        except Exception:
-                            pass
+                        except Exception as drain_exc:
+                            _log.debug("Live Gemini player drain error: %s", drain_exc)
                 err_str = str(exc)
                 if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "1008" in err_str or "404" in err_str:
                     self._model_cooldowns[model_name] = time.monotonic() + (900.0 if "PerDay" in err_str else 60.0)
@@ -1608,8 +1637,8 @@ class TTSEngine:
                     if player_fut is not None:
                         try:
                             await player_fut
-                        except Exception:
-                            pass
+                        except Exception as drain_exc:
+                            _log.debug("Gemini TTS player drain error: %s", drain_exc)
                 err_str = str(exc)
                 if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "NOT_FOUND" in err_str or "404" in err_str:
                     cooldown = 3600.0 if ("PerDay" in err_str or "404" in err_str) else 60.0
@@ -1843,7 +1872,8 @@ class TTSEngine:
                     return False
                 time.sleep(0.03)
             return proc.returncode == 0 and not self._is_aborted(gen_token)
-        except Exception:
+        except Exception as exc:
+            self.hub.log("warn", "audio", f"تعذر النطق الاحتياطي عبر Windows Speech: {exc}")
             return False
         finally:
             self._end_speaking(gen_token)

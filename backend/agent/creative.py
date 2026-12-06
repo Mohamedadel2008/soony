@@ -26,7 +26,7 @@ from typing import Any
 
 import httpx
 
-from config import SoonySettings
+from config import SoonySettings, get_outputs_dir
 from logging_hub import EventHub
 from vision.ui_auto import focus_window
 
@@ -915,7 +915,7 @@ async def design_on_photoshop(
     open_visible: bool = True,
 ) -> dict[str, Any]:
     """Creates a multi-layer Photoshop PSD + PNG design inside Adobe Photoshop visibly on screen."""
-    out_dir = outputs_dir or Path(settings.outputs_dir or r"D:\Soony\data\outputs")
+    out_dir = outputs_dir or (Path(settings.outputs_dir) if settings.outputs_dir else get_outputs_dir())
     out_dir.mkdir(parents=True, exist_ok=True)
     brief = await _plan_photoshop_brief(goal, router, settings)
     slug = _safe_slug(str(brief.get("title") or "photoshop_design"), "photoshop_design")
@@ -996,7 +996,7 @@ async def design_powerpoint_deck(
     from pptx.enum.text import PP_ALIGN
     from pptx.util import Inches, Pt
 
-    out_dir = outputs_dir or Path(settings.outputs_dir or r"D:\Soony\data\outputs")
+    out_dir = outputs_dir or (Path(settings.outputs_dir) if settings.outputs_dir else get_outputs_dir())
     out_dir.mkdir(parents=True, exist_ok=True)
     n_slides = max(3, min(12, int(slides_count)))
 
@@ -1589,7 +1589,7 @@ async def write_word_document(
     from docx.oxml.ns import qn
     from docx.shared import Pt, RGBColor
 
-    out_dir = outputs_dir or Path(settings.outputs_dir or r"D:\Soony\data\outputs")
+    out_dir = outputs_dir or (Path(settings.outputs_dir) if settings.outputs_dir else get_outputs_dir())
     out_dir.mkdir(parents=True, exist_ok=True)
     parsed_sz, parsed_fn = _extract_word_style_prefs(f"{topic_or_title} {research_text[:240]}")
     font_size = float(max(9, min(36, font_size))) if font_size is not None else parsed_sz
@@ -1761,7 +1761,7 @@ async def generate_image_file(
     if not clean_prompt:
         return {"ok": False, "path": "", "base64_png": "", "ai_generated": False, "text": "اوصفلي الصورة اللي عايزني أعملها عشان أرسمهالك فوراً."}
 
-    out_dir = Path(settings.outputs_dir or r"D:\Soony\data\outputs") / "images"
+    out_dir = (Path(settings.outputs_dir) if settings.outputs_dir else get_outputs_dir()) / "images"
     out_dir.mkdir(parents=True, exist_ok=True)
     slug = re.sub(r"[^A-Za-z0-9_\u0621-\u064a-]+", "_", clean_prompt)[:32] or "image"
     dest_path = out_dir / f"soony_img_{slug}_{int(time.time())}.png"
@@ -2104,7 +2104,7 @@ async def draw_in_paint_interactive(
     diff = compare_snapshots(before_snap, after_snap) if (before_snap and after_snap) else {"changed": drawn > 0, "mean_diff": 0.0, "changed_pct": 0.0}
     ok = drawn > 0 and bool(diff.get("changed", True))
 
-    out_dir = Path(settings.outputs_dir or r"D:\Soony\data\outputs") / "images"
+    out_dir = (Path(settings.outputs_dir) if settings.outputs_dir else get_outputs_dir()) / "images"
     out_dir.mkdir(parents=True, exist_ok=True)
     snap_path = out_dir / f"soony_paint_{int(time.time())}.png"
     if after_snap and after_snap.jpeg_bytes:
@@ -2635,7 +2635,7 @@ async def generate_video_file(
     if not clean_prompt:
         return {"ok": False, "path": "", "media_type": "video", "text": "اوصفلي الفيديو اللي عايزني أعمله عشان أنفذهولك فوراً."}
 
-    out_dir = Path(settings.outputs_dir or r"D:\Soony\data\outputs") / "videos"
+    out_dir = (Path(settings.outputs_dir) if settings.outputs_dir else get_outputs_dir()) / "videos"
     out_dir.mkdir(parents=True, exist_ok=True)
     slug = re.sub(r"[^A-Za-z0-9_\u0621-\u064a-]+", "_", clean_prompt)[:32] or "video"
     dest_mp4 = out_dir / f"soony_vid_{slug}_{int(time.time())}.mp4"
@@ -2969,7 +2969,7 @@ async def write_researched_excel_workbook(
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
-    out_dir = outputs_dir or Path(settings.outputs_dir or r"D:\Soony\data\outputs")
+    out_dir = outputs_dir or (Path(settings.outputs_dir) if settings.outputs_dir else get_outputs_dir())
     out_dir.mkdir(parents=True, exist_ok=True)
 
     plan = await _plan_excel_sheets_data(

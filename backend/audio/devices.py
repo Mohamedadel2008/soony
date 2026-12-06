@@ -1,11 +1,32 @@
 from __future__ import annotations
 
+import logging
 import sys
 import threading
+import types
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable
 
-import sounddevice as sd
+_log = logging.getLogger("soony.audio.devices")
+
+try:
+    import sounddevice as sd  # type: ignore[import-untyped]
+
+    _SD_AVAILABLE = True
+except (ImportError, OSError) as _sd_exc:
+    _SD_AVAILABLE = False
+    _log.warning("sounddevice unavailable on this platform (%s); audio device hot-swap disabled", _sd_exc)
+
+    def _sd_unavailable(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError(f"sounddevice unavailable: {_sd_exc}")
+
+    sd = types.SimpleNamespace(  # type: ignore[assignment]
+        OutputStream=_sd_unavailable,
+        InputStream=_sd_unavailable,
+        stop=lambda *_a, **_kw: None,
+        _terminate=lambda: None,
+        _initialize=lambda: None,
+    )
 
 
 @dataclass
@@ -35,7 +56,8 @@ def _get_windows_default_endpoint_ids() -> tuple[str, str]:
             )
         finally:
             comtypes.CoUninitialize()
-    except Exception:
+    except Exception as exc:
+        _log.debug("Failed reading Windows default audio endpoint IDs: %s", exc)
         return "", ""
 
 
@@ -66,7 +88,8 @@ def _resolve_friendly_names(mic_id: str, spk_id: str) -> tuple[str, str]:
             return mic_name, spk_name
         finally:
             comtypes.CoUninitialize()
-    except Exception:
+    except Exception as exc:
+        _log.debug("Failed resolving Windows audio device names: %s", exc)
         return "System Default Mic", "System Default Speaker"
 
 
@@ -107,11 +130,13 @@ class DefaultAudioTracker:
 
     @staticmethod
     def _reinit_portaudio() -> None:
+        if not _SD_AVAILABLE:
+            return
         try:
             sd._terminate()
             sd._initialize()
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.warning("PortAudio reinit failed: %s", exc)
 
     def start(self, interval_sec: float = 2.0) -> None:
         if self._thread and self._thread.is_alive():

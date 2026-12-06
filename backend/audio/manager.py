@@ -4,15 +4,35 @@ import asyncio
 from collections import deque
 import concurrent.futures
 import gc
+import logging
 import math
 import queue
 import re
 import threading
 import time
+import types as _types
 from typing import Any
 
 import numpy as np
-import sounddevice as sd
+
+_log = logging.getLogger("soony.audio.manager")
+
+try:
+    import sounddevice as sd  # type: ignore[import-untyped]
+
+    _SD_AVAILABLE = True
+except (ImportError, OSError) as _sd_exc:
+    _SD_AVAILABLE = False
+    _log.warning("sounddevice unavailable on this platform (%s); voice mic capture disabled", _sd_exc)
+
+    def _sd_unavailable(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError(f"sounddevice unavailable: {_sd_exc}")
+
+    sd = _types.SimpleNamespace(  # type: ignore[assignment]
+        OutputStream=_sd_unavailable,
+        InputStream=_sd_unavailable,
+        stop=lambda *_a, **_kw: None,
+    )
 
 from agent.cua import ComputerUseAgent
 from agent.web_search import web_search_and_fact_check
@@ -1208,8 +1228,8 @@ class VoiceManager:
         if self._on_app_quit is not None:
             try:
                 self._on_app_quit(reason)
-            except Exception:
-                pass
+            except Exception as exc:
+                self.hub.log("error", "shutdown", f"تعذر تنفيذ إغلاق التطبيق: {exc}")
 
     def _is_agent_busy(self) -> bool:
         """True whenever CUA or background agent execution is active so mic/follow-ups stay locked."""
@@ -1243,8 +1263,8 @@ class VoiceManager:
             self._audio_thread.join(timeout=2.0)
         try:
             self._wake_confirm_exec.shutdown(wait=False, cancel_futures=True)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug("Wake confirm executor shutdown warning: %s", exc)
 
     def trigger_manual_wake(self) -> None:
         """Called via hotkey (Ctrl+Shift+Space) or clicking the Orb."""
@@ -1326,8 +1346,8 @@ class VoiceManager:
             try:
                 self._frame_queue.get_nowait()
                 self._frame_queue.put_nowait(mono)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.debug("Audio ring drop failed: %s", exc)
 
     def enroll_wake_from_mic_sync(self, duration_sec: float = 1.7) -> dict[str, Any]:
         """Captures a brief sample from the live mic stream to personalize «سوني» wake detection."""
@@ -1350,6 +1370,9 @@ class VoiceManager:
                 break
 
     def _audio_worker(self) -> None:
+        if not _SD_AVAILABLE:
+            self.hub.log("warn", "audio", "مكتبة الصوت غير متاحة على هذا النظام — تم تعطيل الميكروفون التلقائي")
+            return
         while not self._stop_all.is_set():
             self._reopen_stream.clear()
             try:
@@ -1635,7 +1658,8 @@ class VoiceManager:
 
         try:
             return asyncio.run_coroutine_threadsafe(_run(), self._loop).result(timeout=20.0)
-        except Exception:
+        except Exception as exc:
+            self.hub.log("warn", "audio", f"تعذر متابعة الصوت: {exc}")
             return False
 
     def _run_conversation_session(self, wake_lang: str = "ar") -> None:
@@ -1933,14 +1957,14 @@ class VoiceManager:
                         has_screen=False,
                     )
                     self.hub.broadcast("chat_message", a_msg)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.hub.log("warn", "audio", f"تعذر حفظ رسالة إغلاق التطبيق: {exc}")
             if getattr(settings, "voice_reply_enabled", False):
                 try:
                     self.hub.set_phase("speaking", "بقفل سوني دلوقتي...")
                     await self.tts.speak("حاضر، بقفل سوني دلوقتي.", settings)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.hub.log("warn", "audio", f"تعذر نطق رسالة الوداع: {exc}")
             self._trigger_app_quit(f"أمر صوتي بإغلاق التطبيق بالكامل: {transcript}")
             return False
         if is_stop_command(transcript):
@@ -2284,15 +2308,15 @@ class VoiceManager:
                         ]
                         ai_msg["output_files"] = [str(p_res)]
                     self.hub.broadcast("chat_message", ai_msg)
-            except Exception:
-                pass
+            except Exception as exc:
+                self.hub.log("warn", "audio", f"تعذر حفظ نتيجة الوكيل في المحادثة: {exc}")
 
             if getattr(settings, "voice_reply_enabled", False) and not self._cancel_turn.is_set() and not self._in_turn.is_set():
                 try:
                     self.hub.set_phase("speaking", voice_say[:70])
                     await self.tts.speak(voice_say, settings)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.hub.log("warn", "audio", f"تعذر نطق ملخص الوكيل: {exc}")
                 finally:
                     self._drain_frames()
                     if self.hub.phase == "speaking":

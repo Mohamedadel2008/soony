@@ -1,5 +1,8 @@
 export type SoonyPhase = "standby" | "listening" | "thinking" | "researching" | "speaking" | "reminder";
 
+export type ConnectionState = "connecting" | "connected" | "reconnecting" | "offline";
+export type FocusMode = 15 | 25 | 45;
+
 export type SpeedMode = "auto" | "fast" | "balanced" | "deep";
 export type ThemeMode =
   | "superdesign-void"
@@ -393,5 +396,6 @@ export interface AppUpdateInfo {
   latest_version: string;
   update_available: boolean;
   release_url: string;
+  repo?: string;
   message: string;
 }

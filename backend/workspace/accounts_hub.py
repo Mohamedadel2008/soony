@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import base64
 import ctypes
-import ctypes.wintypes
 import json
+import logging
 import os
+import shutil
 import subprocess
 import sys
 import webbrowser
@@ -18,6 +19,16 @@ import httpx
 from config import SoonySettings, get_data_dir
 from storage.db import SoonyDB
 from workspace.gmail_bridge import search_gmail_messages, send_gmail_message
+
+_log = logging.getLogger("soony.workspace.accounts")
+
+if sys.platform == "win32":
+    try:
+        import ctypes.wintypes as _wintypes  # type: ignore[import]
+    except (ImportError, AttributeError, ValueError):
+        _wintypes = None
+else:
+    _wintypes = None
 
 ACCOUNT_CATALOG: tuple[dict[str, Any], ...] = (
     {
@@ -180,45 +191,52 @@ ACCOUNT_CATALOG: tuple[dict[str, Any], ...] = (
 _CATALOG_MAP: dict[str, dict[str, Any]] = {item["provider"]: item for item in ACCOUNT_CATALOG}
 
 
-class _DATA_BLOB(ctypes.Structure):
-    _fields_ = [("cbData", ctypes.wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+if _wintypes is not None:
+    class _DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", _wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+else:
+    _DATA_BLOB = None  # type: ignore[assignment,misc]
 
 
 def _dpapi_protect(raw_bytes: bytes) -> bytes | None:
-    if sys.platform != "win32" or not raw_bytes:
+    windll = getattr(ctypes, "windll", None)
+    if sys.platform != "win32" or not raw_bytes or _DATA_BLOB is None or windll is None:
         return None
     try:
         in_buf = ctypes.create_string_buffer(raw_bytes, len(raw_bytes))
         in_blob = _DATA_BLOB(len(raw_bytes), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_char)))
         out_blob = _DATA_BLOB()
         # CRYPTPROTECT_UI_FORBIDDEN = 0x1
-        if ctypes.windll.crypt32.CryptProtectData(
+        if windll.crypt32.CryptProtectData(
             ctypes.byref(in_blob), None, None, None, None, 0x01, ctypes.byref(out_blob)
         ):
             try:
                 return ctypes.string_at(out_blob.pbData, out_blob.cbData)
             finally:
-                ctypes.windll.kernel32.LocalFree(out_blob.pbData)
-    except Exception:
+                windll.kernel32.LocalFree(out_blob.pbData)
+    except Exception as exc:
+        _log.warning("DPAPI protect failed: %s", exc)
         return None
     return None
 
 
 def _dpapi_unprotect(enc_bytes: bytes) -> bytes | None:
-    if sys.platform != "win32" or not enc_bytes:
+    windll = getattr(ctypes, "windll", None)
+    if sys.platform != "win32" or not enc_bytes or _DATA_BLOB is None or windll is None:
         return None
     try:
         in_buf = ctypes.create_string_buffer(enc_bytes, len(enc_bytes))
         in_blob = _DATA_BLOB(len(enc_bytes), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_char)))
         out_blob = _DATA_BLOB()
-        if ctypes.windll.crypt32.CryptUnprotectData(
+        if windll.crypt32.CryptUnprotectData(
             ctypes.byref(in_blob), None, None, None, None, 0x01, ctypes.byref(out_blob)
         ):
             try:
                 return ctypes.string_at(out_blob.pbData, out_blob.cbData)
             finally:
-                ctypes.windll.kernel32.LocalFree(out_blob.pbData)
-    except Exception:
+                windll.kernel32.LocalFree(out_blob.pbData)
+    except Exception as exc:
+        _log.warning("DPAPI unprotect failed: %s", exc)
         return None
     return None
 
@@ -248,7 +266,8 @@ def decrypt_creds_dict(blob: str) -> dict[str, str]:
             return json.loads(raw.decode("utf-8"))
         else:
             return json.loads(s)
-    except Exception:
+    except Exception as exc:
+        _log.warning("Failed to decrypt stored credentials: %s", exc)
         return {}
     return {}
 

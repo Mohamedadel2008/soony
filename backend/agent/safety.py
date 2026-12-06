@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -8,6 +10,8 @@ from typing import Any
 
 from config import SoonySettings
 from logging_hub import EventHub
+
+_log = logging.getLogger("soony.agent.safety")
 
 SENSITIVE_PATH_TOKENS = (
     ".ssh",
@@ -72,6 +76,42 @@ SENSITIVE_OR_WRITE_ACTIONS = DESTRUCTIVE_ACTIONS | {
 }
 
 
+_DANGEROUS_POWERSHELL_RE = re.compile(
+    r"(?:\b(?:remove-item|format-volume|clear-disk|stop-computer|restart-computer|"
+    r"invoke-expression|iex|set-executionpolicy|stop-process|taskkill|diskpart|"
+    r"bcdedit|cipher\s+/w|net\s+user|reg\s+delete|sc\s+delete)\b|"
+    r"-encodedcommand\b|\b-enc\b|\brm\s+-rf?\b|\bdel\s+/[fsq]|"
+    r"(?:invoke-webrequest|iwr|curl|wget|irm)[^|\n]*\|[^|\n]*(?:iex|invoke-expression))",
+    re.IGNORECASE,
+)
+
+_BENIGN_POWERSHELL_RE = re.compile(
+    r"^(?:get-(?:service|process|childitem|location|date|item|content|host|uptime|culture)|"
+    r"write-output|dir|ls|pwd|whoami|hostname|echo|\$psversiontable)\b(?:\s+[^;|&>`]+)?$",
+    re.IGNORECASE,
+)
+
+
+def is_dangerous_powershell_command(command: str) -> bool:
+    """Returns True if command contains destructive, obfuscated, or system-altering PowerShell patterns."""
+    cmd = (command or "").strip()
+    if not cmd:
+        return False
+    return bool(_DANGEROUS_POWERSHELL_RE.search(cmd))
+
+
+def is_benign_powershell_command(command: str) -> bool:
+    """Returns True only for simple single-statement read-only PowerShell inspection commands."""
+    cmd = (command or "").strip()
+    if not cmd or len(cmd) > 220:
+        return False
+    if any(ch in cmd for ch in (";", "|", "&", ">", "`", "$(")):
+        return False
+    if is_dangerous_powershell_command(cmd):
+        return False
+    return bool(_BENIGN_POWERSHELL_RE.match(cmd))
+
+
 def is_path_allowed(target_path: str, settings: SoonySettings) -> bool:
     """Checks whether target_path resolves strictly inside configured allowed directories or outputs_dir."""
     raw = target_path.strip()
@@ -133,6 +173,10 @@ def requires_confirmation(
             if any(tok in arg_txt for tok in (".ssh", ".aws", ".gnupg", "login data", "cookies")):
                 return True, f"المسار يحتوي عنصر أمان حساس ({skill_id})."
             return False, ""
+        if action_type == "run_powershell":
+            cmd_str = str(params.get("command") or "")
+            if is_dangerous_powershell_command(cmd_str):
+                return True, "أمر PowerShell خطير أو يغيّر حالة النظام ويتطلب تأكيدك الصريح."
         if any(tok in target for tok in (".ssh", ".aws", ".gnupg", "login data", "cookies")):
             return True, f"يتضمن المسار بيانات اعتماد أو مفاتيح تشفير حساسة ({action_type})."
         return False, ""

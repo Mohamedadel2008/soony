@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, useEffect, useRef, useState } from "react";
+import DOMPurify from "dompurify";
 import {
   Bell,
   BookmarkPlus,
@@ -15,15 +16,15 @@ import {
   Search,
   Send,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   Volume2,
   X,
 } from "lucide-react";
-import { API_BASE } from "../store/useSoonyStore";
 import soonyOrbImg from "../../assets/soony-icon.png";
+import { apiJson, formatArabicNumber, formatArabicTime, withTokenQuery } from "../utils/api";
 import { HyperSpeedLoader } from "./HyperSpeedLoader";
-import { SoonyAvatar3D } from "./SoonyAvatar3D";
 import { isDarkTheme, isVoidTheme } from "./Sidebar";
 import type {
   AgentClarification,
@@ -35,7 +36,25 @@ import type {
   TtsLipState,
 } from "../types";
 
-// Lazy loader for Mermaid so startup heap & Vitest stay lean
+const SoonyAvatar3D = lazy(() =>
+  import("./SoonyAvatar3D").then((m) => ({ default: m.SoonyAvatar3D }))
+);
+
+const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+const CHAT_SPEED_STORAGE_KEY = "soony_chat_speed_mode";
+const VALID_SPEEDS = new Set<SpeedMode>(["auto", "fast", "balanced", "deep"]);
+
+function readPersistedSpeed(fallback?: SpeedMode): SpeedMode {
+  try {
+    const saved = localStorage.getItem(CHAT_SPEED_STORAGE_KEY) as SpeedMode | null;
+    if (saved && VALID_SPEEDS.has(saved)) return saved;
+  } catch {
+    // ignore storage access errors
+  }
+  return fallback && VALID_SPEEDS.has(fallback) ? fallback : "auto";
+}
+
+// Lazy loader for Mermaid with strict security level
 let mermaidPromise: Promise<typeof import("mermaid").default> | null = null;
 async function getMermaid(dark: boolean) {
   if (!mermaidPromise) {
@@ -45,15 +64,120 @@ async function getMermaid(dark: boolean) {
   mermaid.initialize({
     startOnLoad: false,
     theme: dark ? "dark" : "default",
-    securityLevel: "loose",
+    securityLevel: "strict",
     fontFamily: "inherit",
   });
   return mermaid;
 }
 
+const ALLOWED_SVG_TAGS = new Set([
+  "svg",
+  "g",
+  "path",
+  "rect",
+  "circle",
+  "ellipse",
+  "line",
+  "polyline",
+  "polygon",
+  "text",
+  "tspan",
+  "marker",
+  "defs",
+  "lineargradient",
+  "radialgradient",
+  "stop",
+  "clippath",
+  "mask",
+  "pattern",
+  "style",
+  "title",
+  "desc",
+  "use",
+]);
+
+function pruneDisallowedSvgNodes(root: Element): void {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  const toRemove: Element[] = [];
+  let current: Node | null = walker.currentNode;
+  while (current) {
+    if (current.nodeType === Node.ELEMENT_NODE) {
+      const el = current as Element;
+      const tag = el.tagName.toLowerCase();
+      if (!ALLOWED_SVG_TAGS.has(tag)) {
+        toRemove.push(el);
+      } else {
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          const val = attr.value.trim().toLowerCase();
+          if (
+            name.startsWith("on") ||
+            ((name === "href" || name === "xlink:href") &&
+              (val.startsWith("javascript:") || val.startsWith("data:text/html")))
+          ) {
+            el.removeAttribute(attr.name);
+          }
+        }
+      }
+    }
+    current = walker.nextNode();
+  }
+  for (const el of toRemove) {
+    if (el !== root) {
+      el.remove();
+    }
+  }
+}
+
+function sanitizeMermaidSvg(rawSvg: string): string {
+  return DOMPurify.sanitize(rawSvg, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    FORBID_TAGS: ["script", "foreignObject", "foreignobject", "iframe", "object", "embed"],
+    FORBID_ATTR: [
+      "onload",
+      "onerror",
+      "onclick",
+      "onmouseover",
+      "onfocus",
+      "onmouseenter",
+      "onanimationstart",
+    ],
+  }).trim();
+}
+
+function parseSafeSvgNode(cleanSvg: string): Element | null {
+  try {
+    const parser = new DOMParser();
+    const xmlDoc = parser.parseFromString(cleanSvg, "image/svg+xml");
+    const xmlRoot = xmlDoc.documentElement;
+    if (
+      xmlRoot &&
+      xmlRoot.tagName.toLowerCase() === "svg" &&
+      xmlRoot.namespaceURI === "http://www.w3.org/2000/svg" &&
+      !xmlRoot.querySelector("parsererror")
+    ) {
+      pruneDisallowedSvgNodes(xmlRoot);
+      return xmlRoot;
+    }
+  } catch {
+    // fallback to HTML5 SVG namespace parser below
+  }
+  try {
+    const parser = new DOMParser();
+    const htmlDoc = parser.parseFromString(cleanSvg, "text/html");
+    const svgEl = htmlDoc.body.querySelector("svg");
+    if (!svgEl) return null;
+    pruneDisallowedSvgNodes(svgEl);
+    return svgEl;
+  } catch {
+    return null;
+  }
+}
+
 function MermaidBlock({ code, isDark }: { code: string; isDark: boolean }) {
   const [svg, setSvg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const svgHostRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let alive = true;
@@ -63,7 +187,14 @@ function MermaidBlock({ code, isDark }: { code: string; isDark: boolean }) {
     getMermaid(isDark)
       .then((m) => m.render(id, code))
       .then((r) => {
-        if (alive) setSvg(r.svg);
+        const clean = sanitizeMermaidSvg(String(r?.svg || ""));
+        if (alive) {
+          if (!clean) {
+            setErr("تعذر تعقيم المخطط بشكل آمن");
+          } else {
+            setSvg(clean);
+          }
+        }
       })
       .catch((e: unknown) => {
         if (alive) setErr(String(e));
@@ -72,6 +203,17 @@ function MermaidBlock({ code, isDark }: { code: string; isDark: boolean }) {
       alive = false;
     };
   }, [code, isDark]);
+
+  useEffect(() => {
+    const host = svgHostRef.current;
+    if (!host || !svg) return;
+    const node = parseSafeSvgNode(svg);
+    if (node) {
+      host.replaceChildren(document.importNode(node, true));
+    } else {
+      host.replaceChildren();
+    }
+  }, [svg]);
 
   if (err) {
     return (
@@ -86,17 +228,18 @@ function MermaidBlock({ code, isDark }: { code: string; isDark: boolean }) {
   return (
     <div className="space-y-1.5 p-2.5">
       <div className="flex items-center justify-between text-[10.5px] opacity-70 px-1">
-        <span>مخطط Mermaid تفاعلي</span>
+        <span>مخطط تفاعلي آمن</span>
         <button
           type="button"
           onClick={() => navigator.clipboard?.writeText(code)}
+          aria-label="نسخ كود المخطط"
           className="inline-flex items-center gap-1 hover:opacity-100"
         >
           <Copy className="w-3 h-3" aria-hidden="true" />
           نسخ الكود
         </button>
       </div>
-      <div className="rounded-xl overflow-auto max-h-80" dangerouslySetInnerHTML={{ __html: svg }} />
+      <div ref={svgHostRef} className="rounded-xl overflow-auto max-h-80" />
     </div>
   );
 }
@@ -178,10 +321,11 @@ function MessageContent({ content, isDark }: { content: string; isDark: boolean 
           return (
             <div key={i} className="my-1.5 rounded-xl overflow-hidden border border-white/10">
               <div className="flex items-center justify-between px-3 py-1 bg-slate-950/90 text-[10px] font-mono text-slate-400 border-b border-white/10">
-                <span>{seg.lang || "code"}</span>
+                <span>{seg.lang || "كود"}</span>
                 <button
                   type="button"
                   onClick={() => navigator.clipboard?.writeText(seg.code)}
+                  aria-label="نسخ الكود"
                   className="inline-flex items-center gap-1 hover:text-white transition-colors"
                 >
                   <Copy className="w-3 h-3" aria-hidden="true" />
@@ -208,7 +352,7 @@ function MessageContent({ content, isDark }: { content: string; isDark: boolean 
       {mediaItems.length > 0 && (
         <div className="pt-1 space-y-2">
           {mediaItems.map((m) => {
-            const url = `${API_BASE}/media/file?path=${encodeURIComponent(m.path)}`;
+            const url = withTokenQuery(`/media/file?path=${encodeURIComponent(m.path)}`);
             if (m.kind === "video") {
               return (
                 <div
@@ -266,6 +410,9 @@ interface Props {
   agentClarification?: AgentClarification | null;
   onRespondClarification?: (reply: string) => void;
   onCreateSession: () => Promise<void>;
+  onDeleteSession?: (id: string) => Promise<void>;
+  isStreamingChat?: boolean;
+  onCancelChatStream?: () => Promise<void> | void;
   onSendChat: (
     prompt: string,
     opts?: {
@@ -282,15 +429,29 @@ interface Props {
 }
 
 const SPEED_OPTIONS: { id: SpeedMode; label: string }[] = [
-  { id: "auto", label: "Auto" },
+  { id: "auto", label: "تلقائي" },
   { id: "fast", label: "سريع" },
   { id: "balanced", label: "متوازن" },
   { id: "deep", label: "عميق" },
 ];
 
+const SPEED_LABEL_AR: Record<string, string> = {
+  auto: "تلقائي",
+  fast: "سريع",
+  balanced: "متوازن",
+  deep: "عميق",
+};
+
+const PERSONA_LABEL_AR: Record<string, string> = {
+  "friendly-egyptian": "ودود مصري",
+  "chill-smart": "هادي وذكي",
+  "excited-inventor": "متحمس ومبتكر",
+  "lazy-sleepy": "رايق ومسترخي",
+};
+
 const CHAT_STARTER_CARDS = [
   {
-    title: "توليد صورة AI",
+    title: "توليد صورة بالذكاء الاصطناعي",
     prompt: "اعملي صورة لمكتب مستقبلي مضاء باللون البرتقالي",
   },
   {
@@ -319,12 +480,15 @@ export function ChatView({
   agentClarification = null,
   onRespondClarification,
   onCreateSession,
+  onDeleteSession,
+  isStreamingChat = false,
+  onCancelChatStream,
   onSendChat,
   onRefresh,
   onShowToast,
 }: Props) {
   const [input, setInput] = useState("");
-  const [speed, setSpeed] = useState<SpeedMode>(settings?.speed_mode || "auto");
+  const [speed, setSpeed] = useState<SpeedMode>(() => readPersistedSpeed(settings?.speed_mode));
   const [useScreen, setUseScreen] = useState<boolean>(false);
   const [speakReply, setSpeakReply] = useState<boolean>(false);
   const [sending, setSending] = useState(false);
@@ -336,20 +500,38 @@ export function ChatView({
   const [attachment, setAttachment] = useState<{ name: string; base64: string } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const cancelledTurnRef = useRef<boolean>(false);
 
   const isDark = isDarkTheme(settings?.theme);
   const isVoid = isVoidTheme(settings?.theme);
+  const busyGenerating = sending || isStreamingChat;
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
+  const selectSpeed = (nextSpeed: SpeedMode) => {
+    setSpeed(nextSpeed);
+    try {
+      localStorage.setItem(CHAT_SPEED_STORAGE_KEY, nextSpeed);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const attachFile = (file: File) => {
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      onShowToast("حجم الملف أكبر من الحد المسموح (15 ميجابايت). يرجى اختيار ملف أصغر.");
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const res = String(reader.result || "");
       const b64 = res.includes(",") ? res.split(",", 2)[1] : res;
       setAttachment({ name: file.name, base64: b64 });
+    };
+    reader.onerror = () => {
+      onShowToast("تعذر قراءة الملف المرفق");
     };
     reader.readAsDataURL(file);
   };
@@ -358,6 +540,10 @@ export function ChatView({
     const pasted = e.clipboardData?.getData("text") || "";
     if (pasted.length >= 1200) {
       e.preventDefault();
+      if (new Blob([pasted]).size > MAX_ATTACHMENT_BYTES) {
+        onShowToast("النص الملصوق أكبر من الحد المسموح (15 ميجابايت).");
+        return;
+      }
       const b64 = btoa(unescape(encodeURIComponent(pasted)));
       setAttachment({ name: `pasted_${pasted.length}ch.txt`, base64: b64 });
       onShowToast("تم تحويل النص الطويل تلقائياً إلى ملف .txt مرفق");
@@ -366,15 +552,17 @@ export function ChatView({
 
   const sendDirect = async (rawPrompt: string) => {
     const q = rawPrompt.trim();
-    if ((!q && !attachment) || sending) return;
+    if ((!q && !attachment) || busyGenerating) return;
+    cancelledTurnRef.current = false;
     setSending(true);
+    const draftInput = q;
     const curAtt = attachment;
     setInput("");
     setAttachment(null);
     try {
       const mentionsScreen = /(شاش|شايف|قدام|screen)/i.test(q);
       const sendScreen = useScreen || mentionsScreen;
-      await onSendChat(q || `لخص الملف المرفق: ${curAtt?.name}`, {
+      const res = await onSendChat(q || `لخص الملف المرفق: ${curAtt?.name}`, {
         speedOverride: speed,
         forceScreen: sendScreen,
         disableScreen: !sendScreen,
@@ -382,6 +570,24 @@ export function ChatView({
         attachmentName: curAtt?.name,
         attachmentBase64: curAtt?.base64,
       });
+      if (
+        !cancelledTurnRef.current &&
+        res &&
+        typeof res === "object" &&
+        (res as { ok?: boolean; cancelled?: boolean }).ok === false &&
+        !(res as { cancelled?: boolean }).cancelled
+      ) {
+        setInput((cur) => cur || draftInput);
+        if (curAtt) setAttachment((cur) => cur || curAtt);
+      }
+    } catch (err) {
+      if (!cancelledTurnRef.current) {
+        setInput((cur) => cur || draftInput);
+        if (curAtt) setAttachment((cur) => cur || curAtt);
+        onShowToast(
+          err instanceof Error && err.message ? err.message : "تعذر إرسال الرسالة، تم حفظ نصك"
+        );
+      }
     } finally {
       setSending(false);
     }
@@ -392,49 +598,79 @@ export function ChatView({
     await sendDirect(input);
   };
 
+  const handleStopStream = async () => {
+    cancelledTurnRef.current = true;
+    setSending(false);
+    try {
+      await onCancelChatStream?.();
+    } catch {
+      // ignore cancel errors
+    }
+    onShowToast("تم إيقاف الرد");
+  };
+
   const handleDeleteSession = async (id: string) => {
-    await fetch(`${API_BASE}/sessions/${id}`, { method: "DELETE" });
-    await onRefresh();
+    try {
+      if (onDeleteSession) {
+        await onDeleteSession(id);
+      } else {
+        await apiJson(`/sessions/${id}`, { method: "DELETE" });
+        await onRefresh();
+        onShowToast("تم حذف المحادثة");
+      }
+    } catch (err) {
+      onShowToast(err instanceof Error && err.message ? err.message : "تعذر حذف المحادثة");
+    }
   };
 
   const handleReadAloud = async (text: string) => {
-    await fetch(`${API_BASE}/voice/speak`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
-    });
+    try {
+      await apiJson("/voice/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+    } catch (err) {
+      onShowToast(err instanceof Error && err.message ? err.message : "تعذر تشغيل القراءة الصوتية");
+    }
   };
 
   const quickAction = async (kind: "note" | "task" | "reminder" | "memory" | "docx", text: string) => {
     const title = text.split("\n")[0].slice(0, 48) || "مخرج سوني";
-    if (kind === "note" || kind === "docx") {
-      await fetch(`${API_BASE}/outputs`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, kind, content: text }),
-      });
-      onShowToast(kind === "docx" ? "تم حفظ الرد كملف Word (.docx) في مساحة العمل" : "تم الحفظ في الملاحظات");
-    } else if (kind === "task") {
-      await fetch(`${API_BASE}/tasks`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, priority: "medium", source: "chat" }),
-      });
-      onShowToast("تمت الإضافة لقائمة المهام");
-    } else if (kind === "reminder") {
-      await fetch(`${API_BASE}/reminders`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, due_text: "بعد 30 دقيقة" }),
-      });
-      onShowToast("تم جدولة تذكير صوتي بعد 30 دقيقة");
-    } else if (kind === "memory") {
-      await fetch(`${API_BASE}/memories`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: text.slice(0, 180), tier: "core", category: "chat" }),
-      });
-      onShowToast("تم الحفظ في خريطة الذاكرة");
+    try {
+      if (kind === "note" || kind === "docx") {
+        await apiJson("/outputs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, kind, content: text }),
+        });
+        onShowToast(
+          kind === "docx" ? "تم حفظ الرد كملف Word (.docx) في مساحة العمل" : "تم الحفظ في الملاحظات"
+        );
+      } else if (kind === "task") {
+        await apiJson("/tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, priority: "medium", source: "chat" }),
+        });
+        onShowToast("تمت الإضافة لقائمة المهام");
+      } else if (kind === "reminder") {
+        await apiJson("/reminders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, due_text: "بعد 30 دقيقة" }),
+        });
+        onShowToast("تم جدولة تذكير صوتي بعد 30 دقيقة");
+      } else if (kind === "memory") {
+        await apiJson("/memories", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content: text.slice(0, 180), tier: "core", category: "chat" }),
+        });
+        onShowToast("تم الحفظ في خريطة الذاكرة");
+      }
+    } catch (err) {
+      onShowToast(err instanceof Error && err.message ? err.message : "تعذر تنفيذ الإجراء");
     }
   };
 
@@ -444,13 +680,15 @@ export function ChatView({
     const body = messages
       .map((m) => `## ${m.role === "user" ? "أنت" : "سوني"}\n${m.content}`)
       .join("\n\n---\n\n");
-    const res = await fetch(`${API_BASE}/outputs`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, kind, content: body }),
-    });
-    if (res.ok) {
+    try {
+      await apiJson("/outputs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, kind, content: body }),
+      });
       onShowToast(`تم تصدير المحادثة بصيغة ${kind.toUpperCase()} في مساحة العمل`);
+    } catch (err) {
+      onShowToast(err instanceof Error && err.message ? err.message : "تعذر تصدير المحادثة");
     }
   };
 
@@ -458,6 +696,13 @@ export function ChatView({
   const filteredSessions = historyQuery.trim()
     ? sessions.filter((s) => s.title.toLowerCase().includes(historyQuery.trim().toLowerCase()))
     : sessions;
+
+  const visibleMessages = messages.filter(
+    (m) => !(m.role === "assistant" && m.id.startsWith("temp-") && !m.content.trim())
+  );
+  const hasStreamingTextBubble = messages.some(
+    (m) => m.role === "assistant" && m.id.startsWith("temp-") && m.content.trim().length > 0
+  );
 
   return (
     <div
@@ -483,22 +728,33 @@ export function ChatView({
         <div className="absolute inset-3 z-30 rounded-[24px] border-2 border-dashed border-accent surface-modal flex flex-col items-center justify-center gap-2 pointer-events-none">
           <Upload className="w-8 h-8 text-accent animate-bounce" aria-hidden="true" />
           <div className="text-sm font-extrabold">اسحب الملف هنا لإرفاقه بالمحادثة</div>
-          <div className="text-xs opacity-70">PDF · Word · Excel · صور · نصوص</div>
+          <div className="text-xs opacity-70">PDF · Word · Excel · صور · نصوص (حتى 15 ميجابايت)</div>
         </div>
       )}
 
-      {/* Top Bar matching PDF Pages 2 & 3 */}
+      {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs shrink-0">
         <div className="flex items-center gap-3 min-w-0">
-          <SoonyAvatar3D
-            compact
-            sizeClass="w-9 h-9"
-            phase={phase}
-            micLevel={micLevel}
-            lipSync={lipSync}
-            theme={settings?.theme}
-            modelUrl={settings?.avatar_model_url ?? ""}
-          />
+          <Suspense
+            fallback={
+              <img
+                src={soonyOrbImg}
+                alt=""
+                aria-hidden="true"
+                className="w-9 h-9 object-contain"
+              />
+            }
+          >
+            <SoonyAvatar3D
+              compact
+              sizeClass="w-9 h-9"
+              phase={phase}
+              micLevel={micLevel}
+              lipSync={lipSync}
+              theme={settings?.theme}
+              modelUrl={settings?.avatar_model_url ?? ""}
+            />
+          </Suspense>
           <div className="min-w-0">
             <div className="font-black text-lg md:text-2xl opacity-95 truncate max-w-[320px] leading-tight">
               {activeSess?.title || "محادثة جديدة"}
@@ -506,9 +762,16 @@ export function ChatView({
             {showPersonaHint && !showHistory && (
               <div className="flex items-center gap-2 text-[11px] opacity-70 mt-0.5">
                 <span className="truncate">
-                  أنت الآن على أسلوب <strong className="opacity-95">{settings?.persona || "friendly-egyptian"}</strong> — يمكنك تغيير شخصية سوني من الإعدادات في أي وقت.
+                  أنت الآن على أسلوب{" "}
+                  <strong className="opacity-95">
+                    {PERSONA_LABEL_AR[settings?.persona || "friendly-egyptian"] ||
+                      settings?.persona ||
+                      "ودود مصري"}
+                  </strong>{" "}
+                  — يمكنك تغيير شخصية سوني من الإعدادات في أي وقت.
                 </span>
                 <button
+                  type="button"
                   onClick={() => setShowPersonaHint(false)}
                   aria-label="إغلاق تنبيه الأسلوب"
                   className="p-0.5 rounded hover:bg-current/10 shrink-0"
@@ -522,16 +785,18 @@ export function ChatView({
 
         <div className="flex items-center gap-1.5 flex-wrap">
           <button
+            type="button"
             onClick={() => {
               setShowHistory(false);
-              onCreateSession();
+              void onCreateSession();
             }}
             className="px-4 py-1.5 rounded-full btn-accent font-extrabold inline-flex items-center gap-1.5"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            + جديد
+            جديد
           </button>
           <button
+            type="button"
             onClick={() => setShowHistory((v) => !v)}
             aria-pressed={showHistory}
             className={`px-4 py-1.5 rounded-full border font-bold inline-flex items-center gap-1.5 transition-colors ${
@@ -539,9 +804,9 @@ export function ChatView({
             }`}
           >
             <History className="w-3.5 h-3.5" aria-hidden="true" />
-            السجل ({sessions.length})
+            السجل ({formatArabicNumber(sessions.length, 0)})
           </button>
-          {!showHistory && messages.length > 0 && (
+          {!showHistory && visibleMessages.length > 0 && (
             <div className="flex items-center gap-1.5">
               {(
                 [
@@ -553,7 +818,7 @@ export function ChatView({
                 <button
                   key={ex.kind}
                   type="button"
-                  onClick={() => handleExportSession(ex.kind)}
+                  onClick={() => void handleExportSession(ex.kind)}
                   title={`تصدير المحادثة إلى ${ex.label}`}
                   className="px-3.5 py-1.5 rounded-full chip-neutral text-[11px] font-bold inline-flex items-center gap-1.5"
                 >
@@ -566,7 +831,7 @@ export function ChatView({
         </div>
       </div>
 
-      {/* PAGE 3: 2-Column Session History Grid when السجل is toggled */}
+      {/* Session History Grid */}
       {showHistory ? (
         <div className="flex-1 flex flex-col gap-3.5 overflow-y-auto px-1 py-1 view-enter">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -583,10 +848,12 @@ export function ChatView({
                   value={historyQuery}
                   onChange={(e) => setHistoryQuery(e.target.value)}
                   placeholder="بحث في المحادثات..."
+                  aria-label="بحث في المحادثات"
                   className="w-full bg-transparent focus:outline-none text-xs"
                 />
               </div>
               <button
+                type="button"
                 onClick={() => setShowHistory(false)}
                 aria-label="إغلاق السجل"
                 className="px-3.5 py-1.5 rounded-full chip-neutral text-xs font-bold inline-flex items-center gap-1"
@@ -598,7 +865,9 @@ export function ChatView({
           </div>
 
           {filteredSessions.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center text-xs opacity-60">لا توجد محادثات مطابقة</div>
+            <div className="flex-1 flex items-center justify-center text-xs opacity-60">
+              لا توجد محادثات مطابقة
+            </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {filteredSessions.map((s, idx) => {
@@ -626,12 +895,13 @@ export function ChatView({
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="text-[11px] font-mono opacity-45">{num}</span>
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleDeleteSession(s.id);
+                          void handleDeleteSession(s.id);
                         }}
                         aria-label={`حذف محادثة ${s.title}`}
-                        className="opacity-0 group-hover:opacity-90 hover:text-rose-400 p-1 rounded-full transition-opacity"
+                        className="opacity-0 group-hover:opacity-90 focus:opacity-100 hover:text-rose-400 p-1 rounded-full transition-opacity"
                       >
                         <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
@@ -644,9 +914,9 @@ export function ChatView({
         </div>
       ) : (
         <>
-          {/* PAGE 2: Messages Canvas */}
+          {/* Messages Canvas */}
           <div className="flex-1 rounded-[26px] glass-card overflow-y-auto p-5 md:p-6 space-y-5">
-            {messages.length === 0 ? (
+            {visibleMessages.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center space-y-4 py-6">
                 <div className="w-12 h-12 rounded-full pill-accent border flex items-center justify-center">
                   <Sparkles className="w-6 h-6 text-accent" aria-hidden="true" />
@@ -654,7 +924,7 @@ export function ChatView({
                 <div className="space-y-1.5">
                   <div className="text-2xl font-extrabold tracking-tight">ماذا ننجز اليوم؟</div>
                   <p className="text-xs opacity-70 max-w-md leading-relaxed">
-                    اسأل عن شغلك أو اطلب أي مهمة (بحث، برزنتيشن، Word، تصميم) أو اسحب ملف مباشرة هنا.
+                    اسأل عن شغلك أو اطلب أي مهمة (بحث، عرض تقديمي، Word، تصميم) أو اسحب ملف مباشرة هنا.
                   </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-w-lg w-full pt-2">
@@ -678,7 +948,7 @@ export function ChatView({
                 </div>
               </div>
             ) : (
-              messages.map((m) => (
+              visibleMessages.map((m) => (
                 <div
                   key={m.id}
                   className={`flex items-start gap-2.5 ${m.role === "user" ? "justify-start" : "justify-end"}`}
@@ -706,41 +976,47 @@ export function ChatView({
                     <div className="whitespace-pre-wrap">
                       <MessageContent content={m.content} isDark={isDark} />
                     </div>
-                    {m.role === "assistant" && (
+                    {m.role === "assistant" && !m.id.startsWith("temp-") && (
                       <div className="mt-3 pt-2.5 border-t border-current/10 space-y-2">
                         <div className="flex flex-wrap gap-1.5 text-[11px] opacity-90">
                           <button
-                            onClick={() => quickAction("note", m.content)}
+                            type="button"
+                            onClick={() => void quickAction("note", m.content)}
                             className="px-2.5 py-1 rounded-full chip-neutral hover:text-accent inline-flex items-center gap-1"
                           >
                             <BookmarkPlus className="w-3 h-3 text-accent" aria-hidden="true" /> ملاحظة
                           </button>
                           <button
-                            onClick={() => quickAction("task", m.content)}
+                            type="button"
+                            onClick={() => void quickAction("task", m.content)}
                             className="px-2.5 py-1 rounded-full chip-neutral hover:text-accent inline-flex items-center gap-1"
                           >
                             <CheckSquare className="w-3 h-3 text-accent" aria-hidden="true" /> مهمة
                           </button>
                           <button
-                            onClick={() => quickAction("reminder", m.content)}
+                            type="button"
+                            onClick={() => void quickAction("reminder", m.content)}
                             className="px-2.5 py-1 rounded-full chip-neutral hover:text-accent inline-flex items-center gap-1"
                           >
                             <Bell className="w-3 h-3 text-accent" aria-hidden="true" /> تذكير
                           </button>
                           <button
-                            onClick={() => quickAction("docx", m.content)}
+                            type="button"
+                            onClick={() => void quickAction("docx", m.content)}
                             className="px-2.5 py-1 rounded-full chip-neutral hover:text-accent inline-flex items-center gap-1"
                           >
                             <FileDown className="w-3 h-3 text-accent" aria-hidden="true" /> Word
                           </button>
                           <button
-                            onClick={() => quickAction("memory", m.content)}
+                            type="button"
+                            onClick={() => void quickAction("memory", m.content)}
                             className="px-2.5 py-1 rounded-full chip-neutral hover:text-accent"
                           >
                             ذاكرة
                           </button>
                           <button
-                            onClick={() => handleReadAloud(m.content)}
+                            type="button"
+                            onClick={() => void handleReadAloud(m.content)}
                             aria-label="قراءة الرد بصوت سوني"
                             className="px-2.5 py-1 rounded-full chip-neutral hover:text-accent inline-flex items-center gap-1"
                           >
@@ -749,12 +1025,15 @@ export function ChatView({
                         </div>
 
                         <div className="flex items-center justify-between gap-3 text-[10.5px] opacity-60">
-                          <span className="inline-flex items-center gap-1.5 flex-wrap font-mono">
+                          <span className="inline-flex items-center gap-1.5 flex-wrap">
                             <span>
-                              {m.provider} · {m.speed_tier} {m.latency_ms ? `· ${Math.round(m.latency_ms)}ms` : ""}
+                              {m.provider || "سوني"} ·{" "}
+                              {SPEED_LABEL_AR[m.speed_tier || ""] || m.speed_tier || "تلقائي"}
+                              {m.latency_ms ? ` · ${formatArabicNumber(Math.round(m.latency_ms), 0)} مللي ثانية` : ""}
+                              {m.created_at ? ` · ${formatArabicTime(m.created_at)}` : ""}
                             </span>
                             {m.has_screen && (
-                              <span className="inline-flex items-center gap-1 font-sans">
+                              <span className="inline-flex items-center gap-1">
                                 · <Monitor className="w-3 h-3" aria-hidden="true" /> شاشة
                               </span>
                             )}
@@ -811,7 +1090,7 @@ export function ChatView({
               </div>
             )}
 
-            {(sending || phase === "thinking") && (
+            {(busyGenerating || phase === "thinking") && !hasStreamingTextBubble && (
               <div className="flex items-start gap-2.5 justify-end">
                 <img
                   src={soonyOrbImg}
@@ -831,7 +1110,7 @@ export function ChatView({
             <div ref={endRef} />
           </div>
 
-          {/* PAGE 2: Sticky Floating Pill Composer */}
+          {/* Sticky Floating Pill Composer */}
           <form onSubmit={handleSend} className="p-3.5 rounded-[24px] glass-card space-y-2.5 shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div
@@ -846,7 +1125,7 @@ export function ChatView({
                     key={o.id}
                     type="button"
                     aria-pressed={speed === o.id}
-                    onClick={() => setSpeed(o.id)}
+                    onClick={() => selectSpeed(o.id)}
                     className={`px-3 py-1 rounded-full font-bold transition-colors ${
                       speed === o.id
                         ? "btn-accent shadow-sm"
@@ -870,7 +1149,7 @@ export function ChatView({
                   }`}
                 >
                   <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
-                  {useScreen ? "Context · شاشة" : "نص فقط"}
+                  {useScreen ? "سياق الشاشة" : "نص فقط"}
                 </button>
 
                 <button
@@ -892,6 +1171,7 @@ export function ChatView({
                   accept=".txt,.md,.csv,.json,.pdf,.docx,.xlsx,.png,.jpg,.jpeg,.webp"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
+                    e.target.value = "";
                     if (f) attachFile(f);
                   }}
                 />
@@ -908,17 +1188,21 @@ export function ChatView({
                   type="button"
                   onClick={async () => {
                     try {
-                      const r = await fetch(`${API_BASE}/camera/capture`, { method: "POST" });
-                      const d = await r.json();
+                      const d = await apiJson<{ ok?: boolean; image_base64?: string; error?: string }>(
+                        "/camera/capture",
+                        { method: "POST" }
+                      );
                       if (d?.ok && d?.image_base64) {
                         setAttachment({ name: "camera_snap.jpg", base64: d.image_base64 });
                         if (!input.trim()) setInput("إيه اللي في صورة الكاميرا دي؟");
-                        onShowToast("تم التقاط صورة من الكاميرا! اضغطي إرسال أو اسألي عنها.");
+                        onShowToast("تم التقاط صورة من الكاميرا! اضغط إرسال أو اسأل عنها.");
                       } else {
                         onShowToast(d?.error || "تعذر التقاط صورة من الكاميرا");
                       }
-                    } catch {
-                      onShowToast("تعذر الاتصال بالكاميرا");
+                    } catch (err) {
+                      onShowToast(
+                        err instanceof Error && err.message ? err.message : "تعذر الاتصال بالكاميرا"
+                      );
                     }
                   }}
                   className="px-3 py-1 rounded-full font-semibold inline-flex items-center gap-1 opacity-80 hover:opacity-100"
@@ -956,13 +1240,24 @@ export function ChatView({
                     : "bg-white/95 border-slate-200/90 text-slate-900 placeholder-slate-500"
                 }`}
               />
+              {busyGenerating && (
+                <button
+                  type="button"
+                  onClick={() => void handleStopStream()}
+                  aria-label="إيقاف الرد"
+                  className="px-4 py-2.5 rounded-full bg-rose-500/20 border border-rose-400/50 text-rose-300 hover:bg-rose-500/30 text-sm font-bold flex items-center gap-1.5 transition-colors"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                  إيقاف الرد
+                </button>
+              )}
               <button
                 type="submit"
-                disabled={sending}
+                disabled={busyGenerating}
                 className="px-6 py-2.5 rounded-full btn-accent text-sm font-bold flex items-center gap-1.5 shadow-md disabled:opacity-50"
               >
                 <Send className="w-4 h-4" aria-hidden="true" />
-                {sending ? "..." : "إرسال"}
+                {busyGenerating ? "جاري الإرسال..." : "إرسال"}
               </button>
             </div>
           </form>
@@ -971,3 +1266,5 @@ export function ChatView({
     </div>
   );
 }
+
+export default ChatView;

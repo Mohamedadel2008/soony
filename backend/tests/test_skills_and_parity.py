@@ -775,11 +775,11 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
         assert all(re.fullmatch(r"[A-Z0-9]{8}", c) for c in code_strs)
 
         code0 = code_strs[0]
-        res_ok = db_a.activate_license_code(code0, client_ip="192.168.1.10", current_version="1.4.7")
+        res_ok = db_a.activate_license_code(code0, client_ip="192.168.1.10", current_version=main_mod.SOONY_APP_VERSION)
         assert res_ok["ok"] is True and res_ok["activated"] is True and res_ok["bound_ip"] == "192.168.1.10"
 
         # Same IP verification succeeds idempotently
-        res_same = db_a.activate_license_code(code0, client_ip="192.168.1.10", current_version="1.4.7")
+        res_same = db_a.activate_license_code(code0, client_ip="192.168.1.10", current_version=main_mod.SOONY_APP_VERSION)
         assert res_same["ok"] is True and res_same["activated"] is True
 
         # Cross-instance sync transfers bound_ip enforcement to peer instance db_b
@@ -787,14 +787,14 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
         db_b.apply_remote_snapshot(snap)
 
         # 2. Safe 3-strike IP mismatch escalation on db_b (Attempt 1 -> 2 -> 3 lock)
-        att1 = db_b.activate_license_code(code0, client_ip="10.0.0.99", current_version="1.4.7")
+        att1 = db_b.activate_license_code(code0, client_ip="10.0.0.99", current_version=main_mod.SOONY_APP_VERSION)
         assert att1["ok"] is False and att1["error_code"] == "ip_mismatch" and att1["attempt"] == 1 and att1["locked"] is False
 
-        att2 = db_b.activate_license_code(code0, client_ip="10.0.0.99", current_version="1.4.7")
+        att2 = db_b.activate_license_code(code0, client_ip="10.0.0.99", current_version=main_mod.SOONY_APP_VERSION)
         assert att2["ok"] is False and att2["error_code"] == "contact_author" and att2["attempt"] == 2
         assert att2.get("whatsapp") == "@mo7amed3dl" and att2["locked"] is False
 
-        att3 = db_b.activate_license_code(code0, client_ip="10.0.0.99", current_version="1.4.7")
+        att3 = db_b.activate_license_code(code0, client_ip="10.0.0.99", current_version=main_mod.SOONY_APP_VERSION)
         assert att3["ok"] is False and att3["error_code"] == "app_locked_violation" and att3["attempt"] >= 3
         assert att3["locked"] is True and att3["app_locked"] is True and att3.get("whatsapp") == "@mo7amed3dl"
         assert db_b.is_app_locked() is True

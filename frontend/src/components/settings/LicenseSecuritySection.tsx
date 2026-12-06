@@ -1,0 +1,381 @@
+import { useCallback, useEffect, useState } from "react";
+import { AlertTriangle, CheckCircle2, ExternalLink, Globe, KeyRound, Lock, RefreshCw } from "lucide-react";
+import soonyOrbImg from "../../../assets/soony-icon.png";
+import { apiFetch, apiJson, formatArabicNumber } from "../../utils/api";
+import { normalizeLicenseCode } from "../LicenseGateOverlay";
+import type { AppUpdateInfo, DbStatsSummary, LicenseActivateResult, LicenseStatus } from "../../types";
+import { getSettingsErrorMsg } from "./settingsHelpers";
+
+interface Props {
+  isDark: boolean;
+  cardCls: string;
+  inputCls: string;
+  licenseStatus?: LicenseStatus | null;
+  onRefresh: () => Promise<void>;
+  onRefreshLicense?: () => Promise<void> | void;
+  onShowToast?: (msg: string) => void;
+}
+
+export function LicenseSecuritySection({
+  isDark,
+  cardCls,
+  inputCls,
+  licenseStatus,
+  onRefresh,
+  onRefreshLicense,
+  onShowToast,
+}: Props) {
+  const [appsTotal, setAppsTotal] = useState<number | null>(null);
+  const [dbStats, setDbStats] = useState<DbStatsSummary | null>(null);
+  const [scanningApps, setScanningApps] = useState(false);
+
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateError, setUpdateError] = useState("");
+
+  const [localLicense, setLocalLicense] = useState<LicenseStatus | null>(null);
+  const [licenseCodeInput, setLicenseCodeInput] = useState("");
+  const [activatingLicense, setActivatingLicense] = useState(false);
+  const [licenseFeedback, setLicenseFeedback] = useState<LicenseActivateResult | null>(null);
+
+  const effectiveLicense = localLicense ?? licenseStatus ?? null;
+
+  const loadLicenseStatus = useCallback(async () => {
+    try {
+      const d = await apiJson<LicenseStatus>("/license/status");
+      if (d && typeof d === "object" && ("activated" in d || "current_ip" in d || "total_codes" in d)) {
+        setLocalLicense(d);
+      }
+    } catch {
+      // Optional in offline unit tests
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadLicenseStatus();
+  }, [loadLicenseStatus]);
+
+  const handleCheckUpdates = async () => {
+    if (checkingUpdates) return;
+    setCheckingUpdates(true);
+    setUpdateError("");
+    try {
+      const [updRes] = await Promise.allSettled([
+        apiJson<AppUpdateInfo>("/app/check-updates"),
+        Promise.resolve(onRefresh()),
+      ]);
+      if (updRes.status === "fulfilled" && updRes.value) {
+        const d = updRes.value;
+        setUpdateInfo(d);
+        onShowToast?.(
+          d.update_available
+            ? `أحدث إصدار متاح: v${d.latest_version}`
+            : `أنت على أحدث إصدار (v${d.current_version || "1.4.8"})`
+        );
+      } else if (updRes.status === "rejected") {
+        const msg = getSettingsErrorMsg(updRes.reason, "تعذر الاتصال بخادم التحديثات الآن — جرب لاحقاً.");
+        setUpdateError(msg);
+        onShowToast?.(msg);
+      }
+    } catch (err) {
+      const msg = getSettingsErrorMsg(err, "تعذر الاتصال بخادم التحديثات الآن.");
+      setUpdateError(msg);
+      onShowToast?.(msg);
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const handleScanApps = async () => {
+    if (scanningApps) return;
+    setScanningApps(true);
+    try {
+      const [sd, dbd] = await Promise.all([
+        apiJson<{ total?: number }>("/apps/scan", { method: "POST" }),
+        apiJson<DbStatsSummary>("/db/stats"),
+      ]);
+      if (typeof sd?.total === "number") setAppsTotal(sd.total);
+      setDbStats(dbd);
+      onShowToast?.("تم فحص البرامج المثبتة وإحصائيات قاعدة البيانات ✓");
+    } catch (err) {
+      onShowToast?.(getSettingsErrorMsg(err, "تعذر فحص البرامج المثبتة حالياً"));
+    } finally {
+      setScanningApps(false);
+    }
+  };
+
+  const handleActivateLicense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = normalizeLicenseCode(licenseCodeInput);
+    if (activatingLicense) return;
+    if (cleaned.length !== 8) {
+      setLicenseFeedback({
+        ok: false,
+        activated: false,
+        attempt: effectiveLicense?.mismatch_attempts || 0,
+        error_code: "invalid_format",
+        message: "أدخل كود تفعيل من 8 حروف وأرقام إنجليزية (A-Z0-9).",
+      });
+      return;
+    }
+
+    setActivatingLicense(true);
+    try {
+      const res = await apiFetch("/license/activate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: cleaned }),
+      });
+      const rawData = (await res.json().catch(() => null)) as
+        | (LicenseActivateResult & { detail?: string; error?: string })
+        | null;
+      if (!res.ok) {
+        const msg = rawData?.message || rawData?.detail || rawData?.error || `تعذر تفعيل الكود (رمز ${res.status}).`;
+        setLicenseFeedback({
+          ok: false,
+          activated: false,
+          attempt: effectiveLicense?.mismatch_attempts || 0,
+          message: msg,
+        });
+        onShowToast?.(msg);
+        return;
+      }
+
+      if (rawData) {
+        setLicenseFeedback(rawData);
+        if (rawData.ok && rawData.activated) {
+          setLicenseCodeInput("");
+          onShowToast?.(rawData.message || "تم تفعيل النسخة بنجاح!");
+        } else if (rawData.message) {
+          onShowToast?.(rawData.message);
+        }
+      }
+      await Promise.allSettled([loadLicenseStatus(), Promise.resolve(onRefreshLicense?.())]);
+    } catch (err) {
+      const msg = getSettingsErrorMsg(err, "تعذر الاتصال بخدمة التفعيل المحلية.");
+      setLicenseFeedback({
+        ok: false,
+        activated: false,
+        attempt: effectiveLicense?.mismatch_attempts || 0,
+        message: msg,
+      });
+      onShowToast?.(msg);
+    } finally {
+      setActivatingLicense(false);
+    }
+  };
+
+  return (
+    <section className={`p-8 rounded-[24px] border flex flex-col items-center justify-center text-center gap-4 ${cardCls}`}>
+      <div className="relative w-36 h-36 flex items-center justify-center">
+        <span aria-hidden="true" className="absolute inset-0 rounded-full border border-[#ff8c24]/18" />
+        <span aria-hidden="true" className="absolute inset-4 rounded-full border border-[#ff8c24]/28" />
+        <span
+          aria-hidden="true"
+          className="absolute inset-8 rounded-full"
+          style={{ background: "radial-gradient(circle, rgba(255,115,20,0.32) 0%, transparent 72%)" }}
+        />
+        <img
+          src={soonyOrbImg}
+          alt=""
+          draggable={false}
+          className="relative z-10 w-16 h-16 object-contain drop-shadow-[0_0_24px_rgba(255,105,0,0.65)]"
+        />
+      </div>
+
+      <div className="space-y-1">
+        <div className="font-editorial italic font-bold text-3xl tracking-tight">Soony Ai</div>
+        <div className="text-xs opacity-70">
+          الإصدار {updateInfo?.current_version || effectiveLicense?.version || "1.4.8"} · ويندوز x64
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1 text-xs">
+        <button
+          type="button"
+          disabled={checkingUpdates}
+          onClick={() => void handleCheckUpdates()}
+          className="px-5 py-2.5 rounded-full btn-accent font-extrabold inline-flex items-center gap-2 shadow disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdates ? "animate-spin" : ""}`} aria-hidden="true" />
+          {checkingUpdates ? "جاري فحص التحديثات..." : "التحقق من التحديثات"}
+        </button>
+        <button
+          type="button"
+          disabled={scanningApps}
+          onClick={() => void handleScanApps()}
+          className="px-4 py-2.5 rounded-full chip-neutral font-bold inline-flex items-center gap-2 hover:opacity-90 disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 text-accent ${scanningApps ? "animate-spin" : ""}`} aria-hidden="true" />
+          {scanningApps ? "جاري فحص البرامج..." : "فحص البرامج المثبتة"}
+        </button>
+        <span className="px-5 py-2.5 rounded-full chip-neutral font-bold inline-flex items-center gap-2">
+          <Globe className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+          مساعد محلي مفتوح المصدر (&lt; 1 جيجابايت)
+        </span>
+      </div>
+
+      {(updateInfo || updateError) && (
+        <div className="w-full max-w-xl p-3.5 rounded-2xl border border-white/15 bg-black/20 flex flex-wrap items-center justify-between gap-2 text-xs text-right">
+          {updateInfo ? (
+            <>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`px-3 py-1 rounded-full font-extrabold ${
+                    updateInfo.update_available
+                      ? "bg-amber-500/20 text-amber-300 border border-amber-400/40"
+                      : "bg-emerald-500/20 text-emerald-300 border border-emerald-400/40"
+                  }`}
+                >
+                  {updateInfo.update_available ? `أحدث إصدار متاح: v${updateInfo.latest_version}` : "أنت على أحدث إصدار"}
+                </span>
+                <span className="opacity-80">{updateInfo.message}</span>
+              </div>
+              {updateInfo.release_url && (
+                <a
+                  href={updateInfo.release_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3 py-1.5 rounded-full btn-accent font-bold inline-flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  صفحة الإصدار على GitHub
+                </a>
+              )}
+            </>
+          ) : (
+            <span className="text-amber-300 font-semibold">{updateError}</span>
+          )}
+        </div>
+      )}
+
+      {(appsTotal !== null || dbStats) && (
+        <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] opacity-80">
+          {appsTotal !== null && (
+            <span className="px-3 py-1 rounded-full chip-neutral font-bold">
+              برامج الجهاز المفهرسة: {formatArabicNumber(appsTotal)}
+            </span>
+          )}
+          {dbStats && (
+            <span className="px-3 py-1 rounded-full chip-neutral font-bold">
+              محرك FTS5: {dbStats.fts5_enabled ? "مفعل" : "متاح"} · ذاكرة {formatArabicNumber(dbStats.memories ?? 0)}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* License Activation & Status Card */}
+      <div
+        className={`w-full max-w-2xl p-5 rounded-2xl border text-right space-y-3.5 ${
+          isDark ? "border-white/15 bg-black/25" : "border-slate-200 bg-white/75"
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-extrabold text-sm">
+            {effectiveLicense?.app_locked ? (
+              <Lock className="w-4 h-4 text-rose-400" aria-hidden="true" />
+            ) : (
+              <KeyRound className="w-4 h-4 text-accent" aria-hidden="true" />
+            )}
+            <span>التفعيل والترخيص - 50 كود / IP واحد</span>
+          </div>
+          <span
+            className={`px-3 py-1 rounded-full text-[11px] font-bold border ${
+              effectiveLicense?.app_locked
+                ? "bg-rose-500/15 border-rose-500/35 text-rose-400"
+                : effectiveLicense?.activated
+                ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-400"
+                : "bg-amber-500/15 border-amber-500/35 text-amber-400"
+            }`}
+          >
+            {effectiveLicense?.app_locked
+              ? "مقفل (@mo7amed3dl)"
+              : effectiveLicense?.activated
+              ? "مفعّل على هذا الجهاز ✓"
+              : "يحتاج تفعيل"}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+          <div className="p-2.5 rounded-xl glass-subtle border border-white/10">
+            <div className="opacity-65">IP الجهاز الحالي</div>
+            <div className="font-mono font-bold mt-0.5" dir="ltr">
+              {effectiveLicense?.current_ip || "—"}
+            </div>
+          </div>
+          <div className="p-2.5 rounded-xl glass-subtle border border-white/10">
+            <div className="opacity-65">IP المسجّل بالكود</div>
+            <div className="font-mono font-bold mt-0.5" dir="ltr">
+              {effectiveLicense?.bound_ip || "غير مربوط"}
+            </div>
+          </div>
+          <div className="p-2.5 rounded-xl glass-subtle border border-white/10">
+            <div className="opacity-65">الكود النشط</div>
+            <div className="font-mono font-bold mt-0.5" dir="ltr">
+              {effectiveLicense?.activated_code || "—"}
+            </div>
+          </div>
+          <div className="p-2.5 rounded-xl glass-subtle border border-white/10">
+            <div className="opacity-65">محاولات المخالفة</div>
+            <div className="font-mono font-bold mt-0.5" dir="ltr">
+              {effectiveLicense?.mismatch_attempts ?? 0} / 3 ({effectiveLicense?.total_codes ?? 50} كود)
+            </div>
+          </div>
+        </div>
+
+        <form onSubmit={(e) => void handleActivateLicense(e)} className="flex flex-wrap items-center gap-2 text-xs">
+          <input
+            value={licenseCodeInput}
+            disabled={activatingLicense}
+            onChange={(e) => setLicenseCodeInput(normalizeLicenseCode(e.target.value))}
+            maxLength={8}
+            dir="ltr"
+            spellCheck={false}
+            aria-label="كود التفعيل اليدوي"
+            placeholder="أدخل كود 8 حروف (مثال: AB34CD56)"
+            className={`flex-1 min-w-[200px] px-3.5 py-2 rounded-xl border font-mono font-bold tracking-widest uppercase outline-none ${inputCls}`}
+          />
+          <button
+            type="submit"
+            disabled={activatingLicense || licenseCodeInput.length !== 8}
+            className="px-5 py-2 rounded-xl btn-accent font-extrabold inline-flex items-center gap-1.5 disabled:opacity-50"
+          >
+            <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+            {activatingLicense ? "جاري التفعيل..." : "تفعيل الكود"}
+          </button>
+        </form>
+
+        {licenseFeedback && (
+          <div
+            className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+              licenseFeedback.ok && licenseFeedback.activated
+                ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                : "bg-amber-500/15 border-amber-500/35 text-amber-200"
+            }`}
+          >
+            {licenseFeedback.ok ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            )}
+            <div className="space-y-0.5">
+              <div>{licenseFeedback.message}</div>
+              {(licenseFeedback.whatsapp || (licenseFeedback.attempt ?? 0) >= 2) && (
+                <div className="opacity-85">
+                  واتساب الدعم للمراجعة:{" "}
+                  <span className="font-mono font-bold" dir="ltr">
+                    {licenseFeedback.whatsapp || "@mo7amed3dl"}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <p className="text-[11px] opacity-55 max-w-md pt-1">
+        حول التطبيق · كل بياناتك وذاكرتك محفوظة محلياً بأمان
+      </p>
+    </section>
+  );
+}

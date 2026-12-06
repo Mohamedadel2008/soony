@@ -1,16 +1,23 @@
-﻿[
-    {
-        "version":  "v1.4.7",
-        "message":  "feat(soony): v1.4.7 religious corpus, all buttons wired, 50-code 1-IP license lock \u0026 NSIS setup exe",
-        "details":  "- Full Islamic Knowledge Base (backend/agent/religious_knowledge.py): verified Quran, Tafsir, Azkar, Forty Nawawi Hadith, Fiqh, and Seerah/Prophets corpus + /religion/search \u0026 /religion/ask API + religion.ask \u0026 religion.azkar skills (169 total skills), seeded as archive tier without crowding non-religious prompts.\n- Every UI button \u0026 workflow wired (UI parity + Settings /app/check-updates button + real online/local sync hooks).\n- 50-Code Single-IP License Gate \u0026 3-Strike Safe App Lock (storage/db.py, main.py HTTP 403 app_locked guard, LicenseGateOverlay.tsx, SettingsView license card, cross-instance sync enforcement without destructive OS actions).\n- NSIS Installer \u0026 Unpacked Build: Soony-Setup-1.4.7.exe + win-unpacked/Soony.exe verified live (69/69 pytest, tsc clean, 35/35 vitest, ERROR_LOGS=0, REMAINING_PROCESSES=0).",
-        "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.7.zip",
-        "created_at":  "2026-12-06T16:55:56.8252856+02:00"
-    },
-    {
-        "version":  "v1.4.6",
-        "message":  "feat(release): non-destructive cumulative GitHub releases with detailed changelog (v1.4.6)",
-        "details":  "- منع حذف أو استبدال أي إصدار أو وسم أو ملفات مرفوعة سابقاً على GitHub (بدون --force وبأرقام إصدار متسلسلة تلقائياً).\n- توليد وصف تفصيلي لكل تغيير في كل Commit وكل Release (\releases/notes-v1.4.6.md) يوضح ما أُضيف وما عُدّل والملفات المتأثرة.\n- توثيق قواعد الإطلاق التراكمي وسجل التغييرات في .agents/rules/soony-verification.md وسكربتي scripts/sync_github_release.ps1 وscripts/github_release_helper.py مع استبعاد .swarm-worktrees/.\n- حفظ كامل التعديلات السابقة سليمة: عزل تعليمات AI عن النطق (\tts.py)، صور وفيديو الشات وعرضهما (skills.py، creative.py، cua.py، ChatView.tsx)، محاكاة Fitts (human_input.py)، المزامنة السحابية (db.py، cloud_sync.py)، والتعلم الذاتي اليومي \u003e=60د من GitHub (self_trainer.py).",
-        "source_zip":  "D:\\Soony\\releases\\soony-src-v1.4.6.zip",
-        "created_at":  "2026-12-06T14:23:08.8934870+02:00"
-    }
+[
+  {
+    "version": "v1.4.8",
+    "message": "feat(soony): v1.4.8 security, reliability, UX, portable paths & release hardening",
+    "details": "تحديث شامل لـ Soony v1.4.8 يغطي جميع بنود المراجعة الأمنية والمعمارية وتجربة المستخدم (50 تحسيناً وإصلاحاً):\n\n1. الأمن والمصادقة وحماية Electron:\n- فرض رمز مصادقة محلي (X-Soony-Token / Bearer / ?token=) على كافة مسارات HTTP وWebSocket (/ws يغلق بـ 4401/4403) مع إبقاء /health عاماً بدون أي مفاتيح أو أسرار.\n- تقييد CORS على النطاقات المحلية فقط (127.0.0.1 / localhost / file:// / app://-) وحظر المصادر الخارجية بـ HTTP 403 بدون wildcard.\n- حماية تفعيل الوضع التلقائي الكامل (full_autonomous) في PATCH /settings برأس تأكيد صريح X-Soony-Confirm: user-ui (HTTP 403 بدونه)، وتعزيز بوابة الأمان ضد أوامر PowerShell الخطرة.\n- تطبيق حد حجم 24MB للطلبات و15MB للمرفقات (HTTP 413)، وتعقيم مخططات Mermaid SVG عبر DOMPurify وقائمة وسوم مسموحة + DOMParser وإزالة dangerouslySetInnerHTML نهائياً.\n- تشديد نوافذ Electron الخمس (sandbox: true، contextIsolation: true، nodeIntegration: false، webSecurity: true، ترويسة CSP، ومنع التنقل/الفتح الخارجي غير الآمن).\n\n2. الاستقرار والموثوقية والبث المباشر والنسخ الاحتياطي:\n- تفعيل البث المباشر للردود POST /chat/stream (SSE) والإلغاء الفوري POST /chat/cancel مع زر إيقاف الرد واستعادة المسودة والمرفق عند الخطأ.\n- تحسين WebSocket بآلية exponential backoff ومراعاة إخفاء النافذة، وتسلسل حفظ الإعدادات ومنع النقر المزدوج عبر حالات الانتظار والتعطيل.\n- تسجيل مستمر دوّار في soony.log (5×5MB) مع GET /logs/export، وتصدير واستعادة نسخة احتياطية كاملة (GET /backup/export وPOST /backup/import) مع التحقق عبر PRAGMA integrity_check.\n- إضافة سقف ميزانية يومي لمحرك التعلم الذاتي (budget_cap و429 rate_limit) ومسارات /learning/pause و/learning/resume.\n\n3. تجربة المستخدم والتفكيك والتعريب:\n- حالة اتصال حقيقية (متصل / جاري الاتصال / غير متصل) مع شريط إعادة الاتصال ومؤشر آخر تحديث، ومؤقت تركيز عالمي مستمر عبر التبويبات.\n- نوافذ تأكيد صريحة للحذف والمهارات الخطرة واستعادة النسخة الاحتياطية، ونافذة اختصارات لوحة المفاتيح (? وAlt+1..8 وCtrl+K وEsc).\n- تفكيك HomeView وWorkspaceView وSettingsView لمكونات أصغر مع React.lazy وSuspense وmanualChunks، وتوحيد التعريب RTL، وتحديث دليل التصميم (Obsidian + Warm Tangerine).\n\n4. المسارات المحمولة وبناء الإصدار وCI:\n- إزالة المسارات الثابتة D:\\Soony باستخدام دوال config.py الديناميكية، ودعم المنفذ الديناميكي وملف .runtime.json، وحارس electron/beforePack.cjs، وسكربت scripts/build_all.ps1.\n- إضافة ملف VERSION (1.4.8)، ورخصة MIT (LICENSE)، ومسار GitHub Actions CI لنظامي Windows وLinux، وتوحيد scripts/release.py التراكمي الآمن (هيكل soony-v1.4.8/ بدون تسطيح، UTF-8 بدون BOM، وحماية الأسرار في .gitignore).\n\n5. الاختبارات والتحقق الشامل:\n- تحديث conftest.py للتحقق عبر X-Soony-Token وإضافة test_security_audit.py وsecurity_and_ux.test.tsx واجتياز جميع الاختبارات الخلفية والأمامية والتحقق الحي للتطبيق المجمّع.",
+    "source_zip": "releases/soony-src-v1.4.8.zip",
+    "created_at": "2026-12-06T21:40:25.400562+02:00"
+  },
+  {
+    "version": "v1.4.7",
+    "message": "feat(soony): v1.4.7 religious corpus, all buttons wired, 50-code 1-IP license lock & NSIS setup exe",
+    "details": "- Full Islamic Knowledge Base (backend/agent/religious_knowledge.py): verified Quran, Tafsir, Azkar, Forty Nawawi Hadith, Fiqh, and Seerah/Prophets corpus + /religion/search & /religion/ask API + religion.ask & religion.azkar skills (169 total skills), seeded as archive tier without crowding non-religious prompts.\n- Every UI button & workflow wired (UI parity + Settings /app/check-updates button + real online/local sync hooks).\n- 50-Code Single-IP License Gate & 3-Strike Safe App Lock (storage/db.py, main.py HTTP 403 app_locked guard, LicenseGateOverlay.tsx, SettingsView license card, cross-instance sync enforcement without destructive OS actions).\n- NSIS Installer & Unpacked Build: Soony-Setup-1.4.7.exe + win-unpacked/Soony.exe verified live (69/69 pytest, tsc clean, 35/35 vitest, ERROR_LOGS=0, REMAINING_PROCESSES=0).",
+    "source_zip": "releases/soony-src-v1.4.7.zip",
+    "created_at": "2026-12-06T16:55:56.8252856+02:00"
+  },
+  {
+    "version": "v1.4.6",
+    "message": "feat(release): non-destructive cumulative GitHub releases with detailed changelog (v1.4.6)",
+    "details": "- منع حذف أو استبدال أي إصدار أو وسم أو ملفات مرفوعة سابقاً على GitHub (بدون --force وبأرقام إصدار متسلسلة تلقائياً).\n- توليد وصف تفصيلي لكل تغيير في كل Commit وكل Release (releases/notes-v1.4.6.md) يوضح ما أُضيف وما عُدّل والملفات المتأثرة.\n- توثيق قواعد الإطلاق التراكمي وسجل التغييرات في .agents/rules/soony-verification.md وسكربتي scripts/sync_github_release.ps1 وscripts/github_release_helper.py مع استبعاد .swarm-worktrees/.\n- حفظ كامل التعديلات السابقة سليمة: عزل تعليمات AI عن النطق (tts.py)، صور وفيديو الشات وعرضهما (skills.py، creative.py، cua.py، ChatView.tsx)، محاكاة Fitts (human_input.py)، المزامنة السحابية (db.py، cloud_sync.py)، والتعلم الذاتي اليومي >=60د من GitHub (self_trainer.py).",
+    "source_zip": "releases/soony-src-v1.4.6.zip",
+    "created_at": "2026-12-06T14:23:08.8934870+02:00"
+  }
 ]

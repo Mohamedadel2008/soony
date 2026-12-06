@@ -25,15 +25,15 @@ interface Props {
   onOpenCommandPalette?: () => void;
 }
 
-const NAV_ITEMS: { id: NavTab; label: string; ariaLabel: string; icon: any }[] = [
-  { id: "home", label: "الرئيسية", ariaLabel: "الرئيسية", icon: AudioWaveform },
-  { id: "chat", label: "المحادثة", ariaLabel: "المحادثة الذكية", icon: MessageSquare },
-  { id: "workspace", label: "لوحتي", ariaLabel: "مساحة العمل", icon: LayoutGrid },
-  { id: "skills", label: "المهارات", ariaLabel: "المهارات (145)", icon: Zap },
-  { id: "memory", label: "الذاكرة", ariaLabel: "خريطة الذاكرة", icon: GitFork },
-  { id: "guide", label: "الدليل", ariaLabel: "دليل الميزات", icon: BookOpen },
-  { id: "logs", label: "الصحة", ariaLabel: "الصحة والسجل", icon: Activity },
-  { id: "settings", label: "الإعدادات", ariaLabel: "الإعدادات", icon: SlidersHorizontal },
+const NAV_ITEMS: { id: NavTab; label: string; ariaLabel: string; shortcut: string; icon: any }[] = [
+  { id: "home", label: "الرئيسية", ariaLabel: "الرئيسية", shortcut: "Alt+1", icon: AudioWaveform },
+  { id: "chat", label: "المحادثة", ariaLabel: "المحادثة الذكية", shortcut: "Alt+2", icon: MessageSquare },
+  { id: "workspace", label: "لوحتي", ariaLabel: "مساحة العمل", shortcut: "Alt+3", icon: LayoutGrid },
+  { id: "skills", label: "المهارات", ariaLabel: "المهارات (145)", shortcut: "Alt+4", icon: Zap },
+  { id: "memory", label: "الذاكرة", ariaLabel: "خريطة الذاكرة", shortcut: "Alt+5", icon: GitFork },
+  { id: "guide", label: "الدليل", ariaLabel: "دليل الميزات", shortcut: "Alt+6", icon: BookOpen },
+  { id: "logs", label: "الصحة", ariaLabel: "الصحة والسجل", shortcut: "Alt+7", icon: Activity },
+  { id: "settings", label: "الإعدادات", ariaLabel: "الإعدادات", shortcut: "Alt+8", icon: SlidersHorizontal },
 ];
 
 export function isDarkTheme(theme?: string): boolean {
@@ -60,12 +60,10 @@ export function Sidebar({
       aria-label="الشريط الجانبي للتنقل"
       className="shrink-0 w-[64px] rounded-[24px] glass-card flex flex-col items-center py-3 px-1.5 gap-2 self-stretch"
     >
-      {/* Top Soony Glowing Orb Mark inside Rail */}
-      <button
-        type="button"
-        onClick={() => setActiveTab("home")}
-        aria-label="العودة للرئيسية"
-        className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-transform hover:scale-105"
+      {/* Non-duplicate visual brand mark inside Rail */}
+      <div
+        aria-hidden="true"
+        className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 select-none"
       >
         <img
           src={soonyOrbImg}
@@ -73,7 +71,7 @@ export function Sidebar({
           draggable={false}
           className="w-7 h-7 object-contain drop-shadow-[0_0_10px_rgba(255,105,0,0.6)]"
         />
-      </button>
+      </div>
       <div className="w-7 h-px bg-white/10 shrink-0" aria-hidden="true" />
 
       <nav aria-label="التنقل الرئيسي" className="flex flex-col items-center gap-1.5 w-full flex-1 justify-start pt-0.5">
@@ -86,7 +84,7 @@ export function Sidebar({
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              title={item.ariaLabel}
+              title={`${item.ariaLabel} (${item.shortcut})`}
               aria-label={item.ariaLabel}
               aria-current={active ? "page" : undefined}
               className={`relative w-full py-2 rounded-[16px] flex flex-col items-center justify-center gap-0.5 transition-all duration-150 border ${

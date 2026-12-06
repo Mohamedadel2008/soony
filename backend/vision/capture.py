@@ -4,25 +4,39 @@ import base64
 import ctypes
 import hashlib
 import io
+import logging
 import sys
 from dataclasses import dataclass
 from typing import Any
 
-import mss
-from PIL import Image, ImageChops, ImageGrab, ImageStat
+from PIL import Image, ImageChops, ImageStat
+
+try:
+    from PIL import ImageGrab  # type: ignore[attr-defined]
+except (ImportError, OSError):
+    ImageGrab = None  # type: ignore[assignment]
+
+try:
+    import mss  # type: ignore[import-untyped]
+except (ImportError, OSError):
+    mss = None  # type: ignore[assignment]
+
+_log = logging.getLogger("soony.vision.capture")
 
 if sys.platform == "win32":
-    try:
-        # Per-Monitor v2 DPI awareness keeps multi-monitor coords & mss captures exact under 125%/150% scaling
+    _windll = getattr(ctypes, "windll", None)
+    if _windll is not None:
         try:
-            ctypes.windll.user32.SetProcessDpiAwarenessContext(-4)
-        except Exception:
+            # Per-Monitor v2 DPI awareness keeps multi-monitor coords & mss captures exact under 125%/150% scaling
             try:
-                ctypes.windll.shcore.SetProcessDpiAwareness(2)
+                _windll.user32.SetProcessDpiAwarenessContext(-4)
             except Exception:
-                ctypes.windll.user32.SetProcessDPIAware()
-    except Exception:
-        pass
+                try:
+                    _windll.shcore.SetProcessDpiAwareness(2)
+                except Exception:
+                    _windll.user32.SetProcessDPIAware()
+        except Exception as exc:
+            _log.debug("Windows DPI awareness init skipped: %s", exc)
 
 
 @dataclass
@@ -136,25 +150,28 @@ def _grab_box_with_fallback(region: dict[str, int]) -> Image.Image | None:
                     return Image.fromarray(arr)
         except Exception:
             _DXCAM_DISABLED = True
-    try:
-        with mss.MSS() as sct:
-            raw = sct.grab(region)
-            return Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
-    except Exception:
-        pass
-    try:
-        bbox = (
-            region["left"],
-            region["top"],
-            region["left"] + region["width"],
-            region["top"] + region["height"],
-        )
+    if mss is not None:
         try:
-            return ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB")
-        except Exception:
-            return ImageGrab.grab(bbox=bbox).convert("RGB")
-    except Exception:
-        return None
+            with mss.MSS() as sct:
+                raw = sct.grab(region)
+                return Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+        except Exception as exc:
+            _log.debug("mss capture failed: %s", exc)
+    if ImageGrab is not None:
+        try:
+            bbox = (
+                region["left"],
+                region["top"],
+                region["left"] + region["width"],
+                region["top"] + region["height"],
+            )
+            try:
+                return ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB")
+            except Exception:
+                return ImageGrab.grab(bbox=bbox).convert("RGB")
+        except Exception as exc:
+            _log.debug("ImageGrab capture failed: %s", exc)
+    return None
 
 
 def _grab_window_printwindow(hwnd: int, width: int, height: int) -> Image.Image | None:
@@ -311,18 +328,23 @@ def capture_active_screen(
     """Captures the active monitor (supports multi-monitor & high-DPI Windows) as crisp JPEG."""
     monitor: dict[str, int] | None = None
     mon_idx = 1
-    try:
-        with mss.MSS() as sct:
-            mon_idx = _pick_active_monitor(sct.monitors)
-            monitor = dict(sct.monitors[mon_idx])
-    except Exception:
-        monitor = None
+    if mss is not None:
+        try:
+            with mss.MSS() as sct:
+                mon_idx = _pick_active_monitor(sct.monitors)
+                monitor = dict(sct.monitors[mon_idx])
+        except Exception as exc:
+            _log.debug("mss monitor lookup failed: %s", exc)
+            monitor = None
 
     img = _grab_box_with_fallback(monitor) if monitor else None
     if img is None:
+        if ImageGrab is None:
+            return None
         try:
             img = ImageGrab.grab().convert("RGB")
-        except Exception:
+        except Exception as exc:
+            _log.debug("ImageGrab fallback failed: %s", exc)
             return None
     return _encode_image_snapshot(
         img=img,
@@ -453,13 +475,17 @@ def capture_cursor_focus(
     scale = max(0.65, min(2.2, float(scale_factor)))
     w = int(round(box_w * scale))
     h = int(round(box_h * scale))
-    try:
-        with mss.MSS() as sct:
-            mon_idx = _pick_active_monitor(sct.monitors)
-            m = sct.monitors[mon_idx]
-            left = max(m["left"], min(m["left"] + m["width"] - w, cx - w // 2))
-            top = max(m["top"], min(m["top"] + m["height"] - h, cy - h // 2))
-    except Exception:
+    if mss is not None:
+        try:
+            with mss.MSS() as sct:
+                mon_idx = _pick_active_monitor(sct.monitors)
+                m = sct.monitors[mon_idx]
+                left = max(m["left"], min(m["left"] + m["width"] - w, cx - w // 2))
+                top = max(m["top"], min(m["top"] + m["height"] - h, cy - h // 2))
+        except Exception as exc:
+            _log.debug("mss cursor focus bounds lookup failed: %s", exc)
+            left, top = max(0, cx - w // 2), max(0, cy - h // 2)
+    else:
         left, top = max(0, cx - w // 2), max(0, cy - h // 2)
     return capture_region(
         left=left,
@@ -495,15 +521,20 @@ def capture_swept_region(
     bottom = max(ys) + eff_pad
     w = max(180, right - left)
     h = max(120, bottom - top)
-    try:
-        with mss.MSS() as sct:
-            mon_idx = _pick_active_monitor(sct.monitors)
-            m = sct.monitors[mon_idx]
-            left = max(m["left"], min(m["left"] + m["width"] - w, left))
-            top = max(m["top"], min(m["top"] + m["height"] - h, top))
-            w = min(w, m["width"])
-            h = min(h, m["height"])
-    except Exception:
+    if mss is not None:
+        try:
+            with mss.MSS() as sct:
+                mon_idx = _pick_active_monitor(sct.monitors)
+                m = sct.monitors[mon_idx]
+                left = max(m["left"], min(m["left"] + m["width"] - w, left))
+                top = max(m["top"], min(m["top"] + m["height"] - h, top))
+                w = min(w, m["width"])
+                h = min(h, m["height"])
+        except Exception as exc:
+            _log.debug("mss swept region bounds lookup failed: %s", exc)
+            left = max(0, left)
+            top = max(0, top)
+    else:
         left = max(0, left)
         top = max(0, top)
     return capture_region(

@@ -446,8 +446,8 @@ describe("AYO parity features (Skills, Mermaid, Transform, Affordances, Island, 
         onRunAgent={vi.fn().mockResolvedValue(undefined)}
       />
     );
-    expect(screen.getByText(/The desktop agent\./)).toBeInTheDocument();
-    expect(screen.getByText("HYPER-SPEED ENGINE")).toBeInTheDocument();
+    expect(screen.getByText("سوني · المساعد الشخصي الذكي")).toBeInTheDocument();
+    expect(screen.getByText("محرك فائق السرعة")).toBeInTheDocument();
     expect(screen.getByText("01")).toBeInTheDocument();
     expect(screen.getByText("02")).toBeInTheDocument();
   });

@@ -15,7 +15,7 @@ import httpx
 from google import genai
 from google.genai import types
 
-from config import SoonySettings
+from config import SoonySettings, get_ollama_models_dir
 from logging_hub import EventHub
 from router.complexity import classify_complexity
 from vision.capture import ScreenSnapshot
@@ -701,7 +701,7 @@ async def ensure_ollama_running(base_url: str, data_dir: Path | str | None = Non
         models_dir = (
             Path(data_dir) / "ollama_models"
             if data_dir is not None
-            else Path(r"D:\Soony\data\ollama_models")
+            else get_ollama_models_dir()
         )
         if models_dir.exists():
             env["OLLAMA_MODELS"] = str(models_dir)

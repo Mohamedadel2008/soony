@@ -11,5 +11,30 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, "/");
+          if (norm.includes("node_modules/three") || norm.includes("@pixiv/three-vrm")) {
+            return "three";
+          }
+          if (
+            norm.includes("node_modules/mermaid") ||
+            norm.includes("node_modules/cytoscape") ||
+            norm.includes("node_modules/dagre") ||
+            norm.includes("node_modules/d3")
+          ) {
+            return "mermaid";
+          }
+          if (
+            norm.includes("node_modules/react/") ||
+            norm.includes("node_modules/react-dom/") ||
+            norm.includes("node_modules/scheduler/")
+          ) {
+            return "react-vendor";
+          }
+        },
+      },
+    },
   },
 });

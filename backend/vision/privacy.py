@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import sys
 from dataclasses import dataclass
 
 import psutil
 
 from config import SoonySettings
+
+_log = logging.getLogger("soony.vision.privacy")
 
 
 @dataclass
@@ -21,8 +24,11 @@ def get_active_window_info() -> tuple[str, str]:
     """Returns (process_name, window_title) of the current foreground window on Windows."""
     if sys.platform != "win32":
         return "", ""
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return "", ""
     try:
-        user32 = ctypes.windll.user32
+        user32 = windll.user32
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return "", ""
@@ -40,10 +46,12 @@ def get_active_window_info() -> tuple[str, str]:
         if pid.value:
             try:
                 proc_name = psutil.Process(pid.value).name()
-            except Exception:
+            except Exception as exc:
+                _log.debug("Could not resolve process name for pid %s: %s", pid.value, exc)
                 proc_name = ""
         return proc_name, title
-    except Exception:
+    except Exception as exc:
+        _log.debug("Failed to read active window info: %s", exc)
         return "", ""
 
 
