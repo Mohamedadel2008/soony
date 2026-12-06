@@ -73,8 +73,12 @@ if (-not $gh) {
     exit 2
 }
 
-$authCheck = gh auth status 2>&1
-if ($LASTEXITCODE -ne 0) {
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+$authCheck = & gh auth status 2>&1
+$authExit = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
+if ($authExit -ne 0) {
     Write-Output "GITHUB_AUTH_REQUIRED: Run 'gh auth login' first, then re-run scripts\sync_github_release.ps1"
     exit 3
 }
