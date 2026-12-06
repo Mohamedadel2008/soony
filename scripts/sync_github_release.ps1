@@ -24,6 +24,28 @@ if (Test-Path "data\settings.json") {
     git rm -r --cached --ignore-unmatch "data/settings.json" | Out-Null
 }
 
+if (-not $Version) {
+    $stamp = Get-Date -Format "yyyy.MM.dd-HHmm"
+    $Version = "v1.4.$stamp"
+}
+
+$releasesDir = Join-Path $Root "releases"
+New-Item -ItemType Directory -Force -Path $releasesDir | Out-Null
+$zipPath = Join-Path $releasesDir "soony-src-$Version.zip"
+$manifestPath = Join-Path $releasesDir "versions.json"
+$history = @()
+if (Test-Path $manifestPath) {
+    try { $history = @(Get-Content $manifestPath -Raw | ConvertFrom-Json) } catch { $history = @() }
+}
+$entry = [PSCustomObject]@{
+    version    = $Version
+    message    = $Message
+    source_zip = $zipPath
+    created_at = (Get-Date).ToString("o")
+}
+$history = @($entry) + @($history | Where-Object { $_.version -ne $Version } | Select-Object -First 29)
+$history | ConvertTo-Json -Depth 4 | Set-Content -Path $manifestPath -Encoding UTF8
+
 git add -A
 $staged = git diff --cached --name-only
 if ($staged) {
@@ -33,15 +55,6 @@ if ($staged) {
     Write-Output "NO_NEW_CHANGES_TO_COMMIT"
 }
 
-if (-not $Version) {
-    $stamp = Get-Date -Format "yyyy.MM.dd-HHmm"
-    $Version = "v1.4.$stamp"
-}
-
-$releasesDir = Join-Path $Root "releases"
-New-Item -ItemType Directory -Force -Path $releasesDir | Out-Null
-$zipPath = Join-Path $releasesDir "soony-src-$Version.zip"
-
 $filesToZip = git ls-files
 if ($filesToZip) {
     if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
@@ -49,23 +62,17 @@ if ($filesToZip) {
 }
 
 $commitSha = (git rev-parse --short HEAD).Trim()
-$manifestPath = Join-Path $releasesDir "versions.json"
-$history = @()
-if (Test-Path $manifestPath) {
-    try { $history = @(Get-Content $manifestPath -Raw | ConvertFrom-Json) } catch { $history = @() }
-}
-$entry = [PSCustomObject]@{
-    version    = $Version
-    commit     = $commitSha
-    message    = $Message
-    source_zip = $zipPath
-    created_at = (Get-Date).ToString("o")
-}
-$history = @($entry) + @($history | Select-Object -First 29)
-$history | ConvertTo-Json -Depth 4 | Set-Content -Path $manifestPath -Encoding UTF8
-
 git tag -f $Version | Out-Null
 Write-Output "LOCAL_TAG=$Version COMMIT=$commitSha ZIP=$zipPath"
+
+$assets = @($zipPath)
+$exeZip = Join-Path $releasesDir "soony-win-$Version.zip"
+if ($IncludePackagedZip -and (Test-Path "D:\Soony\release-app\win-unpacked\Soony.exe")) {
+    if (Test-Path $exeZip) { Remove-Item $exeZip -Force }
+    Compress-Archive -Path "D:\Soony\release-app\win-unpacked\*" -DestinationPath $exeZip -Force
+    $assets += $exeZip
+    Write-Output "PACKAGED_ZIP=$exeZip"
+}
 
 $gh = Get-Command gh -ErrorAction SilentlyContinue
 if (-not $gh) {
@@ -90,14 +97,6 @@ if (-not $remoteUrl) {
     git push -u origin main
 }
 git push origin $Version --force
-
-$assets = @($zipPath)
-$exeZip = Join-Path $releasesDir "soony-win-$Version.zip"
-if ($IncludePackagedZip -and (Test-Path "D:\Soony\release-app\win-unpacked\Soony.exe")) {
-    if (Test-Path $exeZip) { Remove-Item $exeZip -Force }
-    Compress-Archive -Path "D:\Soony\release-app\win-unpacked\*" -DestinationPath $exeZip -Force
-    $assets += $exeZip
-}
 
 gh release create $Version @assets --title "Soony $Version" --notes $Message
 Write-Output "GITHUB_RELEASE_PUSHED=$Version"
