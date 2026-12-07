@@ -545,6 +545,31 @@ def test_github_30_mega_skills_and_connected_accounts_hub(
         speak_result = True
         test_mgr.update({"user_name": "باشمهندس محمد"})
 
+        # Gender toggle pairing on PATCH /settings and /audio/test-voice (Leda <-> Achird, preserving explicit Puck)
+        patched_male = client.patch("/settings", json={"voice_gender": "male"}).json()
+        assert patched_male["voice_gender"] == "male"
+        assert patched_male["gemini_tts_voice"] == "Achird"
+        assert patched_male["tts_voice"] == "ar-EG-ShakirNeural"
+        assert patched_male["piper_voice_id"] == "arabic-kareem"
+
+        tv_male = client.post("/audio/test-voice", json={"voice_gender": "male"}).json()
+        assert tv_male["ok"] is True and tv_male["voice"] == "Achird"
+        assert "جاهز معاك وبسمعك وبفهمك" in tv_male["text"]
+
+        patched_puck = client.patch("/settings", json={"voice_gender": "male", "gemini_tts_voice": "Puck"}).json()
+        assert patched_puck["gemini_tts_voice"] == "Puck"
+        tv_puck = client.post("/audio/test-voice", json={"voice_gender": "male", "gemini_tts_voice": "Puck"}).json()
+        assert tv_puck["ok"] is True and tv_puck["voice"] == "Puck"
+
+        patched_female = client.patch("/settings", json={"voice_gender": "female"}).json()
+        assert patched_female["voice_gender"] == "female"
+        assert patched_female["gemini_tts_voice"] == "Leda"
+        assert patched_female["tts_voice"] == "ar-EG-SalmaNeural"
+        assert patched_female["piper_voice_id"] == "arabic-female"
+        tv_female = client.post("/audio/test-voice", json={"voice_gender": "female"}).json()
+        assert tv_female["ok"] is True and tv_female["voice"] == "Leda"
+        assert "أنا سوني! معاك وبسمعك وبفهمك" in tv_female["text"] and "جاهز معاك" not in tv_female["text"]
+
         del_res = client.delete("/accounts/github").json()
         assert del_res["ok"] is True
 

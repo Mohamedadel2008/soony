@@ -17,21 +17,28 @@ interface Props {
 }
 
 const FEMALE_GEMINI_VOICES: { value: string; label: string }[] = [
-  { value: "Leda", label: "Leda — بنت قاهرية رقيقة وناعمة بدفء مصري طبيعي (افتراضي ★)" },
+  { value: "Leda", label: "Leda — بنت قاهرية رقيقة وناعمة وجميلة (افتراضي ★)" },
+  { value: "Achernar", label: "Achernar — بنت رقيقة وهادية بدفء ناعم" },
   { value: "Sulafat", label: "Sulafat — بنت قاهرية دافية وإنسانية أوي بنبرة متغيرة" },
-  { value: "Laomedeia", label: "Laomedeia — بنت رايقة، ناعمة، وبنبرة حوار طبيعية جداً" },
   { value: "Vindemiatrix", label: "Vindemiatrix — بنت رقيقة وهادية بدفء وحنان" },
-  { value: "Autonoe", label: "Autonoe — بنت حيوية، مبتسمة، وعفوية قريبة من القلب" },
   { value: "Despina", label: "Despina — بنت عذبة، واضحة، وسلسة في المصري والإنجليزي" },
-  { value: "Pulcherrima", label: "Pulcherrima — بنت ناعمة وراقية في الكلام" },
+  { value: "Laomedeia", label: "Laomedeia — بنت رايقة، ناعمة، وبنبرة حوار طبيعية جداً" },
+  { value: "Autonoe", label: "Autonoe — بنت حيوية، مبتسمة، وعفوية قريبة من القلب" },
+  { value: "Callirrhoe", label: "Callirrhoe — بنت بسيطة وعفوية بكلام مريح وسلس" },
   { value: "Zephyr", label: "Zephyr — بنت مشرقة وسريعة البديهة" },
   { value: "Aoede", label: "Aoede — بنت معبرة وواثقة" },
 ];
 
 const MALE_GEMINI_VOICES: { value: string; label: string }[] = [
-  { value: "Kore", label: "Kore — صوت شاب متزن وواضح (افتراضي ★)" },
-  { value: "Erinome", label: "Erinome — صوت دافئ وهادئ بحوار طبيعي" },
-  { value: "Puck", label: "Puck — صوت شبابي حيوي وعفوي" },
+  { value: "Achird", label: "Achird — شاب مصري دافئ وودود بطبيعية (افتراضي للشاب ★)" },
+  { value: "Puck", label: "Puck — شاب حيوي ومقبل وعفوي" },
+  { value: "Zubenelgenubi", label: "Zubenelgenubi — شاب رايق وكاجوال بكلام طبيعي" },
+  { value: "Enceladus", label: "Enceladus — شاب صوته هادي وناعم بنفَس قريب" },
+  { value: "Umbriel", label: "Umbriel — شاب مريح وبسيط وسلس في الحوار" },
+  { value: "Fenrir", label: "Fenrir — شاب واضح ومندفع بحماس متزن" },
+  { value: "Charon", label: "Charon — شاب رزين وصوت عميق ومطمئن" },
+  { value: "Orus", label: "Orus — شاب حازم وواثق ومباشر" },
+  { value: "Pulcherrima", label: "Pulcherrima — شاب متأنق وهادئ وواضح في النطق" },
 ];
 
 function parseSignedOffset(raw: string | undefined, fallback: number, min: number, max: number): number {
@@ -79,7 +86,7 @@ export function VoiceAudioSection({
   const activeGeminiVoice = voiceOptions.some((v) => v.value === settings.gemini_tts_voice)
     ? (settings.gemini_tts_voice as string)
     : voiceOptions[0].value;
-  const defaultRate = isMale ? 0 : 6;
+  const defaultRate = isMale ? 2 : 6;
   const defaultPitch = isMale ? 0 : 2;
   const defaultRateStr = formatSignedOffset(defaultRate, "%");
   const defaultPitchStr = formatSignedOffset(defaultPitch, "Hz");
@@ -406,17 +413,17 @@ export function VoiceAudioSection({
               const g = e.target.value as "female" | "male";
               safePatch({
                 voice_gender: g,
-                gemini_tts_voice: g === "female" ? "Leda" : "Kore",
+                gemini_tts_voice: g === "female" ? "Leda" : "Achird",
                 tts_voice: g === "female" ? "ar-EG-SalmaNeural" : "ar-EG-ShakirNeural",
                 piper_voice_id: g === "female" ? "arabic-female" : "arabic-kareem",
-                tts_rate: g === "female" ? "+6%" : "+0%",
+                tts_rate: g === "female" ? "+6%" : "+2%",
                 tts_pitch: g === "female" ? "+2Hz" : "+0Hz",
               });
             }}
             className={`w-full px-3 py-2 rounded-xl border ${inputCls}`}
           >
-            <option value="female">صوت بنت مصرية (الافتراضي)</option>
-            <option value="male">صوت شاب مصري</option>
+            <option value="female">صوت بنت مصرية رقيقة وجميلة (الافتراضي)</option>
+            <option value="male">صوت شاب مصري واضح ودافي</option>
           </select>
         </div>
         <div>

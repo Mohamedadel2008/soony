@@ -811,6 +811,71 @@ _TTS_OFFSET_PATTERNS = {
     "Hz": re.compile(r"^\s*([+-]?)(\d+)\s*(?:hz)?\s*$", re.IGNORECASE),
 }
 
+_FEMALE_GEMINI_VOICES = frozenset({
+    "Leda",
+    "Achernar",
+    "Sulafat",
+    "Vindemiatrix",
+    "Despina",
+    "Laomedeia",
+    "Autonoe",
+    "Callirrhoe",
+    "Zephyr",
+    "Aoede",
+})
+
+_MALE_GEMINI_VOICES = frozenset({
+    "Achird",
+    "Puck",
+    "Zubenelgenubi",
+    "Enceladus",
+    "Umbriel",
+    "Fenrir",
+    "Charon",
+    "Orus",
+    "Pulcherrima",
+})
+
+_VOICE_GENDER_DEFAULTS: dict[str, dict[str, Any]] = {
+    "female": {
+        "valid_gemini": _FEMALE_GEMINI_VOICES,
+        "gemini": "Leda",
+        "edge": "ar-EG-SalmaNeural",
+        "opposite_edge_marker": "Shakir",
+        "piper": "arabic-female",
+        "opposite_piper": frozenset({"", "arabic-kareem", "arabic-male"}),
+    },
+    "male": {
+        "valid_gemini": _MALE_GEMINI_VOICES,
+        "gemini": "Achird",
+        "edge": "ar-EG-ShakirNeural",
+        "opposite_edge_marker": "Salma",
+        "piper": "arabic-kareem",
+        "opposite_piper": frozenset({"", "arabic-female"}),
+    },
+}
+
+
+def _pair_voice_gender_defaults(target: dict[str, Any], current: Any) -> None:
+    """Pairs matching default Gemini/Edge/Piper voices when voice_gender is set or toggled."""
+    if "voice_gender" not in target:
+        return
+    gender = str(target.get("voice_gender") or "").strip().lower()
+    spec = _VOICE_GENDER_DEFAULTS.get(gender)
+    if not spec:
+        return
+    cur_gemini = str(target.get("gemini_tts_voice") or getattr(current, "gemini_tts_voice", "") or "").strip()
+    if cur_gemini not in spec["valid_gemini"]:
+        target["gemini_tts_voice"] = spec["gemini"]
+    if "tts_voice" not in target:
+        cur_edge = str(getattr(current, "tts_voice", "") or "").strip()
+        if not cur_edge or spec["opposite_edge_marker"] in cur_edge:
+            target["tts_voice"] = spec["edge"]
+    if "piper_voice_id" not in target:
+        cur_piper = str(getattr(current, "piper_voice_id", "") or "").strip()
+        if cur_piper in spec["opposite_piper"]:
+            target["piper_voice_id"] = spec["piper"]
+
 
 def _normalize_tts_offset(val: Any, unit: str) -> str | None:
     """Normalizes a signed Edge/TTS rate ('%') or pitch ('Hz') setting value."""
@@ -865,6 +930,7 @@ async def patch_settings(patch: dict[str, Any], raw_request: Request) -> dict[st
                 continue
             v = norm
         cleaned[k] = v
+    _pair_voice_gender_defaults(cleaned, settings_mgr.current)
     updated = settings_mgr.update(cleaned)
     if any(k in cleaned for k in ("gmail_email", "gmail_app_password")) and (
         updated.gmail_email.strip() and updated.gmail_app_password.strip()
@@ -3152,6 +3218,7 @@ async def test_soony_voice(payload: dict[str, Any] | None = None) -> dict[str, A
                 overrides[key] = norm
         elif isinstance(val, str) and val.strip():
             overrides[key] = val.strip()
+    _pair_voice_gender_defaults(overrides, cfg)
     if overrides:
         try:
             cfg = cfg.__class__(**{**cfg.model_dump(), **overrides})
@@ -3163,7 +3230,14 @@ async def test_soony_voice(payload: dict[str, Any] | None = None) -> dict[str, A
                 except Exception as field_exc:
                     _log.debug("Ignoring invalid test-voice override %s=%r: %s", k, v, field_exc)
     spoken_name = _arabic_spoken_user_name(getattr(cfg, "user_name", ""))
-    default_sample = f"أهلاً يا {spoken_name}، أنا سوني! معاك وبسمعك وبفهمك، قولي تحب نبدأ بإيه دلوقتي؟"
+    if getattr(cfg, "voice_gender", "female") == "male":
+        default_sample = (
+            f"أهلاً يا {spoken_name}، أنا سوني! جاهز معاك وبسمعك وبفهمك، قولي تحب نبدأ بإيه دلوقتي؟"
+        )
+    else:
+        default_sample = (
+            f"أهلاً يا {spoken_name}، أنا سوني! معاك وبسمعك وبفهمك، قولي تحب نبدأ بإيه دلوقتي؟"
+        )
     raw_text = body.get("text")
     sample = (str(raw_text).strip() if raw_text is not None else "") or default_sample
     hub.set_phase("speaking", sample[:60])

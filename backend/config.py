@@ -66,7 +66,7 @@ def get_assets_dir() -> Path:
 
 
 def get_app_version() -> str:
-    """Reads the application version from VERSION (else frontend/package.json, fallback '1.4.12')."""
+    """Reads the application version from VERSION (else frontend/package.json, fallback '1.4.13')."""
     version_candidates: list[Path] = [
         get_repo_root() / "VERSION",
         get_project_root() / "VERSION",
@@ -105,7 +105,7 @@ def get_app_version() -> str:
         except Exception:
             continue
 
-    return "1.4.12"
+    return "1.4.13"
 
 
 def _platform_app_data_dir() -> Path:
@@ -336,6 +336,43 @@ class SoonySettings(BaseModel):
     hotkeys: HotkeySettings = Field(default_factory=HotkeySettings)
 
 
+_MALE_GEMINI_VOICES: frozenset[str] = frozenset(
+    {"Achird", "Puck", "Zubenelgenubi", "Enceladus", "Umbriel", "Fenrir", "Charon", "Orus", "Pulcherrima"}
+)
+_FEMALE_GEMINI_VOICES: frozenset[str] = frozenset(
+    {"Leda", "Achernar", "Sulafat", "Vindemiatrix", "Despina", "Laomedeia", "Autonoe", "Callirrhoe", "Zephyr", "Aoede", "Kore", "Erinome"}
+)
+
+
+def _sync_gendered_voices(data: dict[str, Any], *, explicit_keys: set[str] | None = None) -> bool:
+    """Ensures Gemini, Edge, and Piper voices match voice_gender unless explicitly overridden."""
+    skip = explicit_keys or set()
+    gender = data.get("voice_gender", "female")
+    changed = False
+    cur_g = str(data.get("gemini_tts_voice") or "").strip()
+    if gender == "male":
+        if "gemini_tts_voice" not in skip and cur_g and cur_g not in _MALE_GEMINI_VOICES:
+            data["gemini_tts_voice"] = "Achird"
+            changed = True
+        if "tts_voice" not in skip and "Salma" in str(data.get("tts_voice", "")):
+            data["tts_voice"] = "ar-EG-ShakirNeural"
+            changed = True
+        if "piper_voice_id" not in skip and data.get("piper_voice_id") == "arabic-female":
+            data["piper_voice_id"] = "arabic-kareem"
+            changed = True
+    else:
+        if "gemini_tts_voice" not in skip and cur_g and cur_g in _MALE_GEMINI_VOICES and cur_g not in _FEMALE_GEMINI_VOICES:
+            data["gemini_tts_voice"] = "Leda"
+            changed = True
+        if "tts_voice" not in skip and "Shakir" in str(data.get("tts_voice", "")):
+            data["tts_voice"] = "ar-EG-SalmaNeural"
+            changed = True
+        if "piper_voice_id" not in skip and data.get("piper_voice_id") in {"arabic-kareem", "arabic-male"}:
+            data["piper_voice_id"] = "arabic-female"
+            changed = True
+    return changed
+
+
 class SettingsManager:
     """Thread-safe persistent settings backed by JSON under DATA_DIR."""
 
@@ -411,6 +448,8 @@ class SettingsManager:
                         if raw.get("tts_pitch") in {"", "+0Hz", "+2Hz", "+5Hz", "-2Hz"}:
                             raw["tts_pitch"] = "+2Hz"
                     raw["tts_profile_ver"] = 3
+                    changed = True
+                if _sync_gendered_voices(raw):
                     changed = True
                 if "background_mode" not in raw:
                     raw["background_mode"] = True
@@ -489,6 +528,8 @@ class SettingsManager:
                 merged["startup_with_windows"] = bool(patch["auto_launch"])
             elif "startup_with_windows" in patch and "auto_launch" not in patch:
                 merged["auto_launch"] = bool(patch["startup_with_windows"])
+            if "voice_gender" in patch:
+                _sync_gendered_voices(merged, explicit_keys=set(patch.keys()))
             updated = SoonySettings.model_validate(merged)
             self._settings = updated
             self._write(updated)

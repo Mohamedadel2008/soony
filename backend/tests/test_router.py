@@ -377,3 +377,22 @@ async def test_openai_compat_routes_loopback_vs_remote_clients(monkeypatch: pyte
         "remote:https://api.groq.com/openai/v1/chat/completions",
         "local:http://127.0.0.1:8080/v1/chat/completions",
     ]
+
+
+def test_build_system_prompt_switches_cairo_gender_cues() -> None:
+    female_cfg = SoonySettings(voice_gender="female", persona="friendly-egyptian", user_name="محمد")
+    female_prompt = build_system_prompt(female_cfg, is_voice=True, has_screen=False, user_prompt="ازيك يا سوني")
+    assert "أنا جاهزة" in female_prompt
+    assert "معاك يا حبي" in female_prompt
+    assert "بصيغة المؤنث" in female_prompt
+    assert "متبرمجة ومطورة" in female_prompt
+
+    male_cfg = SoonySettings(voice_gender="male", persona="friendly-egyptian", user_name="محمد")
+    male_prompt = build_system_prompt(male_cfg, is_voice=True, has_screen=False, user_prompt="ازيك يا سوني")
+    assert "أنا جاهز" in male_prompt
+    assert "معاك يا صاحبي" in male_prompt
+    assert "بصيغة المذكر" in male_prompt
+    assert "متبرمج ومطور" in male_prompt
+    assert "شاب مصري قاهري" in male_prompt
+    assert "أنا جاهزة" not in male_prompt and "متبرمجة" not in male_prompt
+

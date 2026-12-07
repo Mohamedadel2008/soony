@@ -1039,4 +1039,88 @@ def test_tts_v3_wake_cue_quota_cooldown_ellipsis_and_engine_telemetry(
     hub.close()
 
 
+def test_v1413_gendered_voices_cairo_acting_and_msa_bridges(tmp_path: Path) -> None:
+    from audio.tts import (
+        GEMINI_TTS_MALE_VOICES,
+        GEMINI_TTS_VOICES,
+        _build_gemini_director_prompt,
+        _build_live_tts_instruction,
+        _detect_spoken_instruction_leak,
+        _format_egyptian_tts_text,
+        _resolve_tts_voice,
+    )
+
+    female_names = [name for name, _ in GEMINI_TTS_VOICES]
+    male_names = [name for name, _ in GEMINI_TTS_MALE_VOICES]
+    assert "Leda" in female_names and "Achernar" in female_names
+    assert "Pulcherrima" not in female_names
+    assert male_names[:3] == ["Achird", "Puck", "Zubenelgenubi"]
+    assert "Pulcherrima" in male_names
+    assert "Kore" not in male_names and "Erinome" not in male_names
+
+    # Regression for `"male" in "arabic-female"` substring bug + cross-gender voice fallback
+    for legacy_wrong in ("Leda", "Kore", "Erinome"):
+        male_cfg = SoonySettings(
+            voice_gender="male",
+            gemini_tts_voice=legacy_wrong,
+            tts_voice="ar-EG-SalmaNeural",
+            piper_voice_id="arabic-female",
+        )
+        assert _resolve_tts_voice(male_cfg) == ("Achird", "ar-EG-ShakirNeural", "arabic-kareem")
+
+    male_puck_cfg = SoonySettings(voice_gender="male", gemini_tts_voice="Puck", piper_voice_id="arabic-female")
+    assert _resolve_tts_voice(male_puck_cfg) == ("Puck", "ar-EG-ShakirNeural", "arabic-kareem")
+
+    female_from_male_cfg = SoonySettings(
+        voice_gender="female",
+        gemini_tts_voice="Pulcherrima",
+        tts_voice="ar-EG-ShakirNeural",
+        piper_voice_id="arabic-kareem",
+    )
+    assert _resolve_tts_voice(female_from_male_cfg) == ("Leda", "ar-EG-SalmaNeural", "arabic-female")
+
+    # SettingsManager._load heals misgendered legacy voices on load
+    male_heal_dir = tmp_path / "heal_male"
+    male_heal_dir.mkdir()
+    (male_heal_dir / "settings.json").write_text(
+        '{"voice_gender": "male", "gemini_tts_voice": "Kore", "tts_voice": "ar-EG-SalmaNeural", "piper_voice_id": "arabic-female"}',
+        encoding="utf-8",
+    )
+    healed_male = SettingsManager(data_dir=male_heal_dir).current
+    assert healed_male.gemini_tts_voice == "Achird"
+    assert healed_male.tts_voice == "ar-EG-ShakirNeural"
+    assert healed_male.piper_voice_id == "arabic-kareem"
+
+    # Rich # AUDIO PROFILE / # SCENE / # DIRECTOR'S NOTES + Cairo phonetics for both genders + leak detection
+    female_dir = _build_gemini_director_prompt("أهلاً يا محمد، عامل إيه؟", SoonySettings(voice_gender="female"))
+    male_dir = _build_gemini_director_prompt("أهلاً يا محمد، عامل إيه؟", SoonySettings(voice_gender="male"))
+    for prompt_txt in (female_dir, male_dir):
+        assert "# AUDIO PROFILE: Soony" in prompt_txt
+        assert "# SCENE" in prompt_txt
+        assert "# DIRECTOR'S NOTES" in prompt_txt
+        assert "ج" in prompt_txt and 'hard "g"' in prompt_txt
+        assert "#### TRANSCRIPT\nأهلاً يا محمد، عامل إيه؟" in prompt_txt
+        assert "H1-H2" not in prompt_txt and "220-235Hz" not in prompt_txt and "148 WPM" not in prompt_txt
+    assert "Cairo Egyptian woman" in female_dir
+    assert "Cairo Egyptian man" in male_dir
+
+    female_live = _build_live_tts_instruction("عامل إيه؟", SoonySettings(voice_gender="female"))
+    male_live = _build_live_tts_instruction("عامل إيه؟", SoonySettings(voice_gender="male"))
+    assert "Cairo Egyptian woman" in female_live and "ج" in female_live and 'hard "g"' in female_live
+    assert "Cairo Egyptian man" in male_live and "ج" in male_live and 'hard "g"' in male_live
+    assert _detect_spoken_instruction_leak("# AUDIO PROFILE: Soony") is True
+
+    # Edge glossary bridges standalone MSA phrases to Cairo colloquial while leaving Gemini plain text untouched
+    msa_sample = "كيف حالك الآن؟ شكراً لك، حسناً لماذا أهلاً بك؟"
+    edge_cairo = _format_egyptian_tts_text(msa_sample, for_engine="edge")
+    assert "إِزَّيَّك" in edge_cairo
+    assert "دِلْوَقْتِي" in edge_cairo
+    assert "تِسْلَم" in edge_cairo
+    assert "تَمَام" in edge_cairo
+    assert "لِيه" in edge_cairo
+    assert "أَهْلاً بِيْك" in edge_cairo
+    assert _format_egyptian_tts_text(msa_sample, for_engine="gemini") == msa_sample
+
+
+
 

@@ -417,13 +417,30 @@ describe("Additional screens, ErrorBoundary & Electron IPC contract", () => {
       fireEvent.change(pitchSlider, { target: { value: "3" } });
       expect(onUpdateSettings).toHaveBeenCalledWith({ tts_pitch: "+3Hz" });
 
+      const genderSelect = screen.getByLabelText("جنس وشخصية الصوت") as HTMLSelectElement;
+      expect(genderSelect.options[0].textContent).toContain("صوت بنت مصرية رقيقة وجميلة");
+      expect(genderSelect.options[1].textContent).toContain("صوت شاب مصري واضح ودافي");
+
       const voiceSelect = screen.getByLabelText("نبرة صوت سوني") as HTMLSelectElement;
       const femaleVals = Array.from(voiceSelect.options).map((o) => o.value);
       expect(femaleVals).toContain("Leda");
+      expect(femaleVals).toContain("Achernar");
       expect(femaleVals).toContain("Sulafat");
+      expect(femaleVals).not.toContain("Pulcherrima");
+      expect(femaleVals).not.toContain("Achird");
       expect(femaleVals).not.toContain("Kore");
       expect(femaleVals).not.toContain("Erinome");
       expect(femaleVals).not.toContain("Puck");
+
+      fireEvent.change(genderSelect, { target: { value: "male" } });
+      expect(onUpdateSettings).toHaveBeenCalledWith({
+        voice_gender: "male",
+        gemini_tts_voice: "Achird",
+        tts_voice: "ar-EG-ShakirNeural",
+        piper_voice_id: "arabic-kareem",
+        tts_rate: "+2%",
+        tts_pitch: "+0Hz",
+      });
 
       fireEvent.click(screen.getByText("جرّب صوت سوني دلوقتي"));
       await waitFor(() => {
@@ -465,8 +482,8 @@ describe("Additional screens, ErrorBoundary & Electron IPC contract", () => {
           settings={{
             ...baseSettings,
             voice_gender: "male",
-            gemini_tts_voice: "Kore",
-            tts_rate: "+0%",
+            gemini_tts_voice: "Achird",
+            tts_rate: "+2%",
             tts_pitch: "+0Hz",
           }}
           micLevel={0.1}
@@ -481,9 +498,22 @@ describe("Additional screens, ErrorBoundary & Electron IPC contract", () => {
       expect(screen.getByLabelText("جنس وشخصية الصوت")).toHaveValue("male");
       const maleSelect = screen.getByLabelText("نبرة صوت سوني") as HTMLSelectElement;
       const maleVals = Array.from(maleSelect.options).map((o) => o.value);
-      expect(maleSelect).toHaveValue("Kore");
-      expect(maleVals).toEqual(["Kore", "Erinome", "Puck"]);
+      expect(maleSelect).toHaveValue("Achird");
+      expect(maleVals).toEqual([
+        "Achird",
+        "Puck",
+        "Zubenelgenubi",
+        "Enceladus",
+        "Umbriel",
+        "Fenrir",
+        "Charon",
+        "Orus",
+        "Pulcherrima",
+      ]);
+      expect(maleVals).not.toContain("Kore");
+      expect(maleVals).not.toContain("Erinome");
       expect(maleVals).not.toContain("Leda");
+      expect(maleVals).not.toContain("Achernar");
     } finally {
       globalThis.fetch = origFetch;
     }

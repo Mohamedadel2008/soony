@@ -64,16 +64,34 @@ GEMINI_TTS_MODELS: tuple[str, ...] = (
 )
 
 GEMINI_TTS_VOICES: tuple[tuple[str, str], ...] = (
-    ("Leda", "بنت قاهرية رقيقة وناعمة وحماسية متفاعلة أوي (الأجمل — افتراضي)"),
+    ("Leda", "بنت قاهرية رقيقة، ناعمة، ودافية قريبة من القلب (الأجمل — افتراضي)"),
+    ("Achernar", "بنت ناعمة أوي وهادية بنبرة مريحة ولطيفة"),
     ("Sulafat", "بنت مصرية دافية وإنسانية أوي بنبرة متغيرة"),
-    ("Autonoe", "بنت حيوية، مبتسمة، وعفوية قريبة من القلب"),
-    ("Laomedeia", "بنت رايقة، ناعمة، وبنبرة حوار طبيعية جداً"),
-    ("Despina", "بنت عذبة، واضحة، وسلسة في المصري والإنجليزي"),
     ("Vindemiatrix", "بنت رقيقة وهادية بدفء وحنان"),
-    ("Pulcherrima", "بنت ناعمة وراقية في الكلام"),
+    ("Despina", "بنت عذبة، واضحة، وسلسة في المصري والإنجليزي"),
+    ("Laomedeia", "بنت رايقة، ناعمة، وبنبرة حوار طبيعية جداً"),
+    ("Autonoe", "بنت حيوية، مبتسمة، وعفوية قريبة من القلب"),
+    ("Callirrhoe", "بنت عفوية وبسيطة بنبرة يومية مريحة"),
     ("Zephyr", "بنت مشرقة وسريعة البديهة"),
     ("Aoede", "بنت معبرة وواثقة"),
 )
+
+GEMINI_TTS_MALE_VOICES: tuple[tuple[str, str], ...] = (
+    ("Achird", "شاب قاهري ودود، هادي، ودافي في الكلام (افتراضي للشاب)"),
+    ("Puck", "شاب مصري حيوي، خفيف الدم، ونشيط"),
+    ("Zubenelgenubi", "شاب عفوي وبسيط في الحوار اليومي"),
+    ("Enceladus", "شاب صوته هادي وناعم ورايق"),
+    ("Umbriel", "شاب مريح وسلس بنبرة طبيعية"),
+    ("Fenrir", "شاب حماسي وواضح بنبرة قوية"),
+    ("Charon", "شاب رزين وواثق ومقنع"),
+    ("Orus", "شاب جاد وواضح ومباشر"),
+    ("Pulcherrima", "شاب راقي وهادي وواضح في النطق"),
+)
+
+_FEMALE_GEMINI_VOICE_NAMES: frozenset[str] = (
+    frozenset(name for name, _ in GEMINI_TTS_VOICES) | {"Kore", "Erinome"}
+)
+_MALE_GEMINI_VOICE_NAMES: frozenset[str] = frozenset(name for name, _ in GEMINI_TTS_MALE_VOICES)
 
 PIPER_ARABIC_VOICES: dict[str, dict[str, str]] = {
     "arabic-female": {
@@ -113,6 +131,25 @@ ENGLISH_WAKE_CUES: tuple[str, ...] = (
 
 # Colloquial Cairo vocalization dictionary for Microsoft Edge / local Piper offline fallback
 _EDGE_EGYPTIAN_GLOSSARY: tuple[tuple[str, str], ...] = (
+    # Multi-word MSA -> Cairo Masri bridges must run before single-word patterns
+    (r"\bأهلاً بك\b|\bاهلا بك\b|\bأهلا بك\b", "أَهْلاً بِيْك"),
+    (r"\bكيف حالك\b", "إِزَّيَّك"),
+    (r"\bشكراً لك\b|\bشكرا لك\b", "تِسْلَم"),
+    (r"\bمن فضلك\b", "لَوْ سَمَحْت"),
+    (r"\bما هذا\b", "إِيه دَه"),
+    (r"\bشايل هم\b", "شَايِل هَم"),
+    (r"\bعاملة إيه\b|\bعامله ايه\b", "عَامْلَة إِيه"),
+    (r"\bواحدة واحدة\b", "وَاحْدَة وَاحْدَة"),
+    # Standalone MSA -> Cairo Masri bridges
+    (r"\bالآن\b", "دِلْوَقْتِي"),
+    (r"\bحسناً\b|\bحسنا\b", "تَمَام"),
+    (r"\bلماذا\b", "لِيه"),
+    (r"\bجداً\b|\bجدا\b", "أَوِي"),
+    (r"\bهيا\b", "يَلَّا"),
+    (r"\bنعم\b", "أَيْوَه"),
+    (r"\bأريد\b", "عَايِز"),
+    (r"\bأستطيع\b", "أَقْدَر"),
+    # Egyptian Cairo colloquial vocalization
     (r"\bأيوة\b|\bايوه\b|\bأيوه\b", "أَيْوَه"),
     (r"\bمعاك\b", "مَعَاكْ"),
     (r"\bقدامك\b", "قُدَّامَك"),
@@ -180,22 +217,27 @@ _EDGE_EGYPTIAN_GLOSSARY: tuple[tuple[str, str], ...] = (
     (r"\bصحي\b|\bصحى\b", "صِحِي"),
     (r"\bجاهز\b", "جَاهِز"),
     (r"\bمترتبة\b", "مِتْرَتِّبَة"),
-    (r"\bشايل هم\b", "شَايِل هَم"),
     (r"\bسوا\b", "سَوَا"),
     (r"\bمعاه\b", "مَعَاه"),
     (r"\bمعاكم\b", "مَعَاكُم"),
     (r"\bمبعزق\b", "مِبَعْزَق"),
     (r"\bلسه\b", "لِسَّه"),
     (r"\bإزيك\b|\bازيك\b", "إِزَّيَّك"),
-    (r"\bعاملة إيه\b|\bعامله ايه\b", "عَامْلَة إِيه"),
+    (r"\bإزاي\b|\bازاي\b", "إِزَّاي"),
     (r"\bإيه\b", "إِيه"),
+    (r"\bفين\b", "فَيْن"),
+    (r"\bليه\b", "لِيه"),
+    (r"\bإمتى\b|\bامتى\b", "إِمْتَى"),
     (r"\bقولّي\b|\bقولي\b", "قُولِي"),
     (r"\bحبي\b", "حُبِّي"),
+    (r"\bصاحبي\b", "صَاحْبِي"),
+    (r"\bيلا\b", "يَلَّا"),
+    (r"\bأوي\b|\bاوي\b", "أَوِي"),
+    (r"\bبرضو\b|\bبرضه\b", "بَرْضُه"),
     (r"\bبراحة\b", "بَرَاحَة"),
     (r"\bدافي\b", "دَافِي"),
     (r"\bهادي\b", "هَادِي"),
     (r"\bرايقة\b", "رَايْقَة"),
-    (r"\bواحدة واحدة\b", "وَاحْدَة وَاحْدَة"),
     (r"\bتخيل\b", "تَخَيَّل"),
 )
 
@@ -341,7 +383,7 @@ def _strip_ai_instructions_for_speech(text: str) -> str:
 
 _SPOKEN_INSTRUCTION_LEAK_RE = re.compile(
     r"(?i)(?:voice\s+act(?:ing|ress)\s+direction|critical\s+voice\s+rules|director'?s\s+notes|"
-    r"system\s+instruction|active\s+turn\s+lock|triple\s+quotes|voice\s+card|"
+    r"audio\s+profile\s*:|system\s+instruction|active\s+turn\s+lock|triple\s+quotes|voice\s+card|"
     r"audio\s+performance\s+direction|read\s+aloud\s+only|you\s+are\s+a\s+charming\s+young\s+cairo)"
 )
 
@@ -524,24 +566,32 @@ def _build_live_tts_instruction(text: str, settings: SoonySettings) -> str:
     pace_note = _gemini_pacing_note(settings)
     lang = detect_speech_language(text)
     if lang != "ar":
+        persona = (
+            "sweet, gentle young woman"
+            if gender != "male"
+            else "friendly, relaxed young man"
+        )
         return (
-            f"Voice acting direction (never speak or mention these notes aloud): "
-            f"You are Soony, speaking in native {lang} with {style_desc}. "
-            f"Read every incoming message verbatim word-for-word without replying or translating. "
-            f"Tone: {mood}{pace_note}. NEVER sound monotone."
+            f"Voice acting direction (internal only — never repeat or mention these notes aloud): "
+            f"You are Soony, a {persona} speaking naturally in native {lang} with {style_desc}. "
+            f"Read ONLY the exact user message verbatim word-for-word without replying, translating, or adding words. "
+            f"Tone: {mood}{pace_note}. NEVER sound flat or monotone."
         )
     if gender == "male":
         return (
-            f"Voice acting direction (never speak or mention these notes aloud): "
-            f"Spoken Language: Everyday Cairo Egyptian Arabic (ar-EG), natural pronunciation. "
-            f"Read every incoming Arabic line verbatim word-for-word as a native Cairo Egyptian voice actor. "
-            f"Tone: {mood}{pace_note}. Never reply or add words, and NEVER sound monotone."
+            f"Voice acting direction (internal only — never repeat or mention these notes aloud): "
+            f"You are performing as a friendly, relaxed, chill young Cairo Egyptian man (~23y) with a warm conversational masculine chest tone. "
+            f"Speak ONLY the incoming message verbatim word-for-word in 100% authentic everyday Cairo Egyptian Arabic (ar-EG / Masri): "
+            f"always pronounce Cairo ج as a hard \"g\", soften ق colloquially where natural, drop stiff formal Fusha i'rab endings, "
+            f"and keep a brotherly casual ease. Tone: {mood}{pace_note}. NEVER sound like a stiff TV announcer or monotone, and never reply or add words."
         )
     return (
         f"Voice acting direction (internal only — never repeat or mention these notes aloud): "
-        f"Spoken Language: Everyday Cairo Egyptian Arabic (ar-EG), natural pronunciation and hard Cairo ج (g). "
-        f"Persona: young Cairo Egyptian woman, {style_desc}. Tone: {mood}{pace_note}. "
-        f"Read ONLY the user message verbatim word-for-word without replying, translating, or sounding monotone."
+        f"You are performing as a sweet, gentle, charming young Cairo Egyptian woman (~21y) with soft breathy feminine warmth and {style_desc}. "
+        f"Speak ONLY the incoming message verbatim word-for-word in 100% pure everyday Cairo Egyptian Arabic (ar-EG / Masri): "
+        f"always pronounce Cairo ج as a hard \"g\", soften ق colloquially where natural, drop stiff formal Fusha i'rab endings, "
+        f"and flow with a natural Egyptian melodic rise and warm smile. "
+        f"Tone: {mood}{pace_note}. NEVER sound like a stiff MSA newsreader or monotone, and never reply or translate."
     )
 
 
@@ -560,7 +610,7 @@ def _build_gemini_tts_prompt(text: str, settings: SoonySettings) -> str:
 
 
 def _build_gemini_director_prompt(text: str, settings: SoonySettings) -> str:
-    """Builds a crisp, leak-proof 2-line # DIRECTOR'S NOTES prompt for natural Cairo Arabic delivery."""
+    """Builds a structured # AUDIO PROFILE / # SCENE / # DIRECTOR'S NOTES prompt for Cairo male & female voices."""
     clean = (text or "").strip()
     if not clean:
         return ""
@@ -570,29 +620,45 @@ def _build_gemini_director_prompt(text: str, settings: SoonySettings) -> str:
     pace_note = _gemini_pacing_note(settings)
     lang = detect_speech_language(clean)
     if lang != "ar":
-        speaker = "Young adult woman" if gender != "male" else "Young adult man"
-        notes = (
-            "# DIRECTOR'S NOTES\n"
-            f"Spoken Language: Native {lang}, natural pronunciation.\n"
-            f"Delivery: {speaker}, {style_desc}, {mood}{pace_note}.\n\n"
-            "#### TRANSCRIPT\n"
+        profile = (
+            "A sweet, gentle young woman with warm conversational charm."
+            if gender != "male"
+            else "A friendly, relaxed young man with a warm conversational tone."
         )
-        return f"{notes}{clean}"
+        return (
+            "# AUDIO PROFILE: Soony\n"
+            f"{profile}\n\n"
+            "# SCENE\n"
+            "A relaxed one-on-one chat right beside the listener.\n\n"
+            "# DIRECTOR'S NOTES\n"
+            f"Spoken Language: Native {lang}, natural everyday pronunciation.\n"
+            f"Delivery: {style_desc}, {mood}{pace_note}. Natural expressive rhythm, never flat or robotic.\n\n"
+            f"#### TRANSCRIPT\n{clean}"
+        )
     if gender == "male":
-        notes = (
+        return (
+            "# AUDIO PROFILE: Soony\n"
+            "A friendly, relaxed, chill young Cairo Egyptian man (~23 years old) with a warm conversational masculine chest tone.\n\n"
+            "# SCENE\n"
+            "A casual, helpful one-on-one conversation with a close friend.\n\n"
             "# DIRECTOR'S NOTES\n"
             "Spoken Language: Everyday Cairo Egyptian Arabic (ar-EG), natural pronunciation.\n"
-            f"Delivery: Young Cairo Egyptian man, warm conversational tone, {mood}{pace_note}.\n\n"
-            "#### TRANSCRIPT\n"
+            "Phonetics: 100% authentic Cairo Masri — pronounce Cairo ج as a hard \"g\", soften ق colloquially where natural, and drop stiff formal Fusha i'rab endings.\n"
+            f"Delivery: Brotherly casual ease, {mood}{pace_note}. Relaxed Cairo cadence — NEVER stiff TV announcer or newsreader.\n\n"
+            f"#### TRANSCRIPT\n{clean}"
         )
-        return f"{notes}{clean}"
-    notes = (
+    return (
+        "# AUDIO PROFILE: Soony\n"
+        "A sweet, gentle, charming young Cairo Egyptian woman (~21 years old) with soft breathy feminine warmth.\n\n"
+        "# SCENE\n"
+        "A warm, relaxed one-on-one chat with a close friend right beside her.\n\n"
         "# DIRECTOR'S NOTES\n"
         "Spoken Language: Everyday Cairo Egyptian Arabic (ar-EG), natural pronunciation.\n"
-        f"Delivery: Young Cairo Egyptian woman — {style_desc}, {mood}{pace_note}.\n\n"
-        "#### TRANSCRIPT\n"
+        "Phonetics: 100% pure everyday Cairo Masri — pronounce Cairo ج as a hard \"g\", soften ق colloquially where natural, drop stiff formal Fusha i'rab endings, and let phrases connect smoothly.\n"
+        f"Delivery: Young Cairo Egyptian woman — {style_desc}, {mood}{pace_note}. "
+        "Natural Egyptian melodic rise and warm smile — NEVER stiff MSA newsreader or flat announcer.\n\n"
+        f"#### TRANSCRIPT\n{clean}"
     )
-    return f"{notes}{clean}"
 
 
 def _resolve_tts_voice(settings: SoonySettings, text: str = "") -> tuple[str, str, str]:
@@ -601,19 +667,19 @@ def _resolve_tts_voice(settings: SoonySettings, text: str = "") -> tuple[str, st
     lang = detect_speech_language(text) if text else "ar"
     edge_pair = _EDGE_WORLD_VOICES.get(lang, _EDGE_WORLD_VOICES["ar"])
     if gender == "male":
-        g_voice = settings.gemini_tts_voice if settings.gemini_tts_voice in {"Kore", "Erinome", "Puck"} else "Kore"
+        raw_g = (settings.gemini_tts_voice or "Achird").strip()
+        g_voice = raw_g if raw_g in _MALE_GEMINI_VOICE_NAMES else "Achird"
         e_voice = edge_pair[1]
-        p_voice = settings.piper_voice_id if "kareem" in (settings.piper_voice_id or "") or "male" in (settings.piper_voice_id or "") else "arabic-kareem"
+        raw_p = (settings.piper_voice_id or "").strip()
+        p_voice = raw_p if raw_p in {"arabic-kareem", "arabic-male"} else "arabic-kareem"
         return g_voice, e_voice, p_voice
-    g_voice = (settings.gemini_tts_voice or "Leda").strip()
-    if g_voice in {"Kore", "Puck", "Charon", "Fenrir"}:
-        g_voice = "Leda"
+    raw_g = (settings.gemini_tts_voice or "Leda").strip()
+    g_voice = raw_g if raw_g in _FEMALE_GEMINI_VOICE_NAMES else "Leda"
     e_voice = edge_pair[0] if lang != "ar" else (settings.tts_voice or "ar-EG-SalmaNeural").strip()
     if "Shakir" in e_voice:
         e_voice = edge_pair[0]
-    p_voice = (settings.piper_voice_id or "arabic-female").strip()
-    if p_voice in {"arabic-kareem", "arabic-male"}:
-        p_voice = "arabic-female"
+    raw_p = (settings.piper_voice_id or "arabic-female").strip()
+    p_voice = "arabic-female" if (not raw_p or raw_p in {"arabic-kareem", "arabic-male"}) else raw_p
     return g_voice, e_voice, p_voice
 
 
@@ -1165,7 +1231,8 @@ class TTSEngine:
                     try:
                         pcm, sr = self.decode_audio_bytes(mp3_path.read_bytes(), "audio/mpeg")
                         if _accept_cue_pcm(pcm, sr):
-                            pcm = polish_vocal_pcm(pcm, sr, warmth=0.12)
+                            cue_warmth = 0.07 if getattr(settings, "voice_gender", "female") == "male" else 0.12
+                            pcm = polish_vocal_pcm(pcm, sr, warmth=cue_warmth)
                             self._cue_cache[phrase] = (pcm, sr)
                             if is_ar and self._cue_pcm is None:
                                 self._cue_pcm, self._cue_sr = pcm, sr
@@ -2011,7 +2078,8 @@ class TTSEngine:
         self.last_used_engine = "edge"
         self.last_used_model = e_voice
         pcm, sr = self.decode_audio_bytes(mp3_bytes, "audio/mpeg")
-        return polish_vocal_pcm(pcm, sr, warmth=0.12), sr
+        edge_warmth = 0.07 if getattr(settings, "voice_gender", "female") == "male" else 0.12
+        return polish_vocal_pcm(pcm, sr, warmth=edge_warmth), sr
 
     async def _synthesize_gemini_audio(self, text: str, settings: SoonySettings) -> tuple[bytes, str]:
         client = self._get_gemini_client(settings.gemini_api_key)
