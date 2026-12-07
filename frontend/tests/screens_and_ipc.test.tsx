@@ -364,9 +364,11 @@ describe("Additional screens, ErrorBoundary & Electron IPC contract", () => {
         ok: true,
         voice: "Leda",
         style: "soft-lively",
-        rate: "-3%",
-        pitch: "-2Hz",
+        rate: "+6%",
+        pitch: "+2Hz",
         engine: "auto",
+        engine_used: "edge",
+        model_used: "ar-EG-SalmaNeural",
       }),
     } as any);
     globalThis.fetch = fetchMock;
@@ -380,8 +382,8 @@ describe("Additional screens, ErrorBoundary & Electron IPC contract", () => {
         voice_style: "soft-lively",
         tts_engine: "auto",
         gemini_tts_voice: "Leda",
-        tts_rate: "-3%",
-        tts_pitch: "-2Hz",
+        tts_rate: "+6%",
+        tts_pitch: "+2Hz",
         mic_gain: 1.6,
         wake_sensitivity: 0.78,
         tts_volume: 100,
@@ -402,10 +404,12 @@ describe("Additional screens, ErrorBoundary & Electron IPC contract", () => {
 
       const rateSlider = screen.getByLabelText("سرعة النطق") as HTMLInputElement;
       const pitchSlider = screen.getByLabelText("درجة دفء وطبقة الصوت") as HTMLInputElement;
-      expect(rateSlider).toHaveValue("-3");
-      expect(pitchSlider).toHaveValue("-2");
-      expect(screen.getByText("سرعة النطق").parentElement).toHaveTextContent("-3%");
-      expect(screen.getByText("درجة دفء وطبقة الصوت").parentElement).toHaveTextContent("-2Hz");
+      expect(rateSlider).toHaveValue("6");
+      expect(pitchSlider).toHaveValue("2");
+      expect(screen.getByText("سرعة النطق").parentElement).toHaveTextContent("+6%");
+      expect(screen.getByText("درجة دفء وطبقة الصوت").parentElement).toHaveTextContent("+2Hz");
+      const resetBtn = screen.getByRole("button", { name: /استعادة الافتراضي/ });
+      expect(resetBtn).toBeDisabled();
 
       fireEvent.change(rateSlider, { target: { value: "-5" } });
       expect(onUpdateSettings).toHaveBeenCalledWith({ tts_rate: "-5%" });
@@ -423,16 +427,38 @@ describe("Additional screens, ErrorBoundary & Electron IPC contract", () => {
 
       fireEvent.click(screen.getByText("جرّب صوت سوني دلوقتي"));
       await waitFor(() => {
-        expect(screen.getByText(/Leda · soft-lively · -3% · -2Hz/)).toBeInTheDocument();
+        expect(
+          screen.getByText(/edge · ar-EG-SalmaNeural · soft-lively · \+6% · \+2Hz/)
+        ).toBeInTheDocument();
       });
       const testVoiceCall = fetchMock.mock.calls.find(([u]) => String(u).includes("/audio/test-voice"));
       expect(testVoiceCall).toBeTruthy();
       expect(JSON.parse(String((testVoiceCall?.[1] as RequestInit)?.body))).toMatchObject({
         voice_gender: "female",
         gemini_tts_voice: "Leda",
-        tts_rate: "-3%",
-        tts_pitch: "-2Hz",
+        tts_rate: "+6%",
+        tts_pitch: "+2Hz",
       });
+
+      rerender(
+        <VoiceAudioSection
+          settings={{
+            ...baseSettings,
+            tts_rate: "-3%",
+            tts_pitch: "-2Hz",
+          }}
+          micLevel={0.1}
+          audioDevices={{ input_name: "Mic", output_name: "Spk" }}
+          cardCls=""
+          inputCls=""
+          onUpdateSettings={onUpdateSettings}
+          onRefresh={vi.fn().mockResolvedValue(undefined)}
+        />
+      );
+      const activeResetBtn = screen.getByRole("button", { name: /استعادة الافتراضي/ });
+      expect(activeResetBtn).not.toBeDisabled();
+      fireEvent.click(activeResetBtn);
+      expect(onUpdateSettings).toHaveBeenCalledWith({ tts_rate: "+6%", tts_pitch: "+2Hz" });
 
       rerender(
         <VoiceAudioSection

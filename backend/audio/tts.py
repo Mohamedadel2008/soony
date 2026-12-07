@@ -56,10 +56,10 @@ GEMINI_LIVE_TTS_MODELS: tuple[str, ...] = (
 )
 
 GEMINI_TTS_MODELS: tuple[str, ...] = (
-    "gemini-3.8-flash-lite-tts",
-    "gemini-3.1-flash-tts-preview",
     "gemini-2.5-flash-preview-tts",
+    "gemini-3.1-flash-tts-preview",
     "gemini-3.8-flash-tts",
+    "gemini-3.8-flash-lite-tts",
     "gemini-2.5-pro-preview-tts",
 )
 
@@ -189,8 +189,7 @@ _EDGE_EGYPTIAN_GLOSSARY: tuple[tuple[str, str], ...] = (
     (r"\bإزيك\b|\bازيك\b", "إِزَّيَّك"),
     (r"\bعاملة إيه\b|\bعامله ايه\b", "عَامْلَة إِيه"),
     (r"\bإيه\b", "إِيه"),
-    (r"\bقولّي\b", "قُولِّي"),
-    (r"\bقولي\b", "قُولِي"),
+    (r"\bقولّي\b|\bقولي\b", "قُولِي"),
     (r"\bحبي\b", "حُبِّي"),
     (r"\bبراحة\b", "بَرَاحَة"),
     (r"\bدافي\b", "دَافِي"),
@@ -382,11 +381,18 @@ def clean_text_for_tts(text: str) -> str:
 
 
 def _format_egyptian_tts_text(text: str, *, for_engine: str = "gemini") -> str:
-    """Keeps natural plain text for Gemini Audio, and vocalizes Cairo Arabic for Edge/Piper without altering other languages."""
+    """Keeps natural plain text for Gemini Audio, and vocalizes Cairo Arabic + smooths ellipsis pauses for Edge/Piper."""
     stripped = text.strip()
-    if for_engine == "gemini" or detect_speech_language(stripped) != "ar":
+    if for_engine == "gemini":
         return stripped
+    lang = detect_speech_language(stripped)
     out = stripped
+    if for_engine == "edge":
+        comma = "، " if lang == "ar" else ", "
+        out = re.sub(r"(?:\.{2,}|…+)\s*$", ".", out)
+        out = re.sub(r"\s*(?:\.{2,}|…+)\s*", comma, out)
+    if lang != "ar":
+        return out
     for pattern, rep in _EDGE_EGYPTIAN_GLOSSARY:
         out = re.sub(pattern, rep, out)
     return out
@@ -399,7 +405,7 @@ def _detect_speech_mood(text: str) -> str:
     if any(k in t for k in ("معلش", "آسفة", "للأسف", "تعذر", "مقدرتش", "ما قدرناش", "خطأ", "فشل")) or any(
         k in low for k in ("sorry", "unfortunately", "failed", "error")
     ):
-        return "empathetic, silky soft, intimate tender low-register warmth (220-235Hz chest ease, unhurried soothing pauses)"
+        return "empathetic, gentle, reassuring warmth"
     if any(
         k in t
         for k in (
@@ -421,16 +427,16 @@ def _detect_speech_mood(text: str) -> str:
             "جنبك",
         )
     ) or any(k in low for k in ("calm", "gently", "softly", "relax", "quiet", "close to you")):
-        return "calm, velvety soft close-mic storytelling warmth with breathy ease, unhurried pauses, and gentle low-register drop"
+        return "calm, soft, intimate unhurried warmth"
     if (
         t.endswith(("؟", "?"))
         or "؟" in t
         or "?" in t
         or t.startswith(("تحب", "عايز", "إيه", "ممكن", "ها "))
     ):
-        return "curious, engaged, close-mic conversational warmth with a natural soft feminine rise on the question"
+        return "curious, warm, engaged conversational rise"
     if any(k in t for k in ("ههه", "هزار", "يا سيدي", "دمك خفيف", "نكتة", "ضحك")) or "haha" in low:
-        return "playful, warm smiling Egyptian charm with lighthearted softness and natural playful rises"
+        return "playful, smiling, lighthearted Egyptian charm"
     if (
         "!!" in t
         or any(
@@ -451,22 +457,19 @@ def _detect_speech_mood(text: str) -> str:
         )
         or any(k in low for k in ("awesome", "great", "amazing", "fantastic", "congrats"))
     ):
-        return "warm, smiling, genuinely enthusiastic feminine lightness with soft lively upward sparkle—never shouty"
-    return (
-        "intimate, velvety soft close-mic Cairo storytelling warmth—gentle breathy ease, relaxed natural cadence, "
-        "warm chest resonance, never flat or announcer-bright"
-    )
+        return "warm, smiling, genuinely enthusiastic and lively"
+    return "warm, intimate, natural friendly Cairo storytelling flow"
 
 
 def _style_prompt_prefix(settings: SoonySettings) -> str:
     style = getattr(settings, "voice_style", "soft-lively")
     if style == "enthusiastic":
-        return "warm, smiling, genuinely upbeat close-mic energy—light playful sparkle while staying soft, velvety, and never shrill"
+        return "warm, smiling, upbeat energy while staying gentle and feminine"
     if style == "calm-soft":
-        return "ultra-soft, whisper-gentle close-mic intimacy with unhurried breathy velvet warmth and serene low-register ease"
+        return "soft-spoken, gentle, soothing, calm warmth"
     if style == "natural":
-        return "relaxed everyday close-mic Cairo conversational flow with warm chest resonance, soft glottal ease, and unforced expression"
-    return "intimate close-mic velvety softness with gentle breathy warmth, relaxed storytelling flow, and an affectionate soft smile—never announcer-bright or harsh"
+        return "relaxed, natural everyday conversational warmth"
+    return "warm, soft, natural Cairo girl next door—friendly and expressive"
 
 
 def _parse_signed_int(val: str | None, default: int) -> int:
@@ -482,17 +485,15 @@ def _resolve_edge_rate_pitch(settings: SoonySettings, text: str = "") -> tuple[s
         base_p = _parse_signed_int(getattr(settings, "tts_pitch", "+0Hz"), 0)
         return f"{max(-35, min(35, base_r)):+d}%", f"{max(-25, min(25, base_p)):+d}Hz"
 
-    base_r = _parse_signed_int(getattr(settings, "tts_rate", "-3%"), -3)
-    base_p = _parse_signed_int(getattr(settings, "tts_pitch", "-2Hz"), -2)
+    base_r = _parse_signed_int(getattr(settings, "tts_rate", "+6%"), 6)
+    base_p = _parse_signed_int(getattr(settings, "tts_pitch", "+2Hz"), 2)
     style = getattr(settings, "voice_style", "soft-lively")
     mood = _detect_speech_mood(text) if text else ""
     r_off, p_off = 0, 0
-    if "empathetic" in mood or style == "calm-soft":
-        r_off, p_off = -2, -2
-    elif "calm" in mood:
-        r_off, p_off = -1, -1
+    if "empathetic" in mood or "calm" in mood or style == "calm-soft":
+        r_off, p_off = -3, -1
     elif "enthusiastic" in mood or "playful" in mood or style == "enthusiastic":
-        r_off, p_off = 3, 3
+        r_off, p_off = 3, 2
     elif "curious" in mood:
         r_off, p_off = 1, 2
     final_r = max(-35, min(35, base_r + r_off))
@@ -501,18 +502,18 @@ def _resolve_edge_rate_pitch(settings: SoonySettings, text: str = "") -> tuple[s
 
 
 def _gemini_pacing_note(settings: SoonySettings) -> str:
-    """Translates user rate/pitch sliders into subtle natural pacing and chest-register hints for Gemini."""
-    r_val = _parse_signed_int(getattr(settings, "tts_rate", "-3%"), -3)
-    p_val = _parse_signed_int(getattr(settings, "tts_pitch", "-2Hz"), -2)
+    """Translates user rate/pitch sliders into subtle pacing and warmth hints for Gemini."""
+    r_val = _parse_signed_int(getattr(settings, "tts_rate", "+6%"), 6)
+    p_val = _parse_signed_int(getattr(settings, "tts_pitch", "+2Hz"), 2)
     hints: list[str] = []
-    if r_val <= -6:
-        hints.append("extra unhurried gentle pace")
-    elif r_val >= 3:
-        hints.append("slightly brisker lively pace")
-    if p_val <= -5:
-        hints.append("deeper velvety chest register")
-    elif p_val >= 3:
-        hints.append("slightly lifted warm register")
+    if r_val <= 0:
+        hints.append("slower unhurried pace")
+    elif r_val >= 9:
+        hints.append("brisker lively pace")
+    if p_val <= -3:
+        hints.append("deeper warm tone")
+    elif p_val >= 6:
+        hints.append("slightly brighter tone")
     return f" ({', '.join(hints)})" if hints else ""
 
 
@@ -524,31 +525,31 @@ def _build_live_tts_instruction(text: str, settings: SoonySettings) -> str:
     lang = detect_speech_language(text)
     if lang != "ar":
         return (
-            f"Voice acting direction (never speak or explain these notes aloud): "
-            f"You are Soony, a young woman speaking right next to the listener on an intimate close mic with {style_desc}. "
-            f"Perform every incoming user message verbatim word-for-word in its native language ({lang}) without replying, translating, or adding words. "
-            f"Keep soft glottal breathiness, relaxed ~148 WPM storyteller cadence{pace_note} with natural micro-pauses on ellipses and dashes, "
-            f"warm chest drop on heartfelt phrases, and natural expressive rises. Delivery mood: {mood}. NEVER announcer-bright or monotone."
+            f"Voice acting direction (never speak or mention these notes aloud): "
+            f"You are Soony, speaking in native {lang} with {style_desc}. "
+            f"Read every incoming message verbatim word-for-word without replying or translating. "
+            f"Tone: {mood}{pace_note}. NEVER sound monotone."
         )
     if gender == "male":
         return (
             f"Voice acting direction (never speak or mention these notes aloud): "
-            f"Perform every incoming Arabic line verbatim word-for-word as a native Cairo Egyptian voice actor in pure everyday Cairo Arabic. "
-            f"Relaxed natural pacing{pace_note}, micro-pauses on punctuation. Tone: {mood}. Never reply, comment, or add words, and NEVER sound monotone."
+            f"Spoken Language: Everyday Cairo Egyptian Arabic (ar-EG), natural pronunciation. "
+            f"Read every incoming Arabic line verbatim word-for-word as a native Cairo Egyptian voice actor. "
+            f"Tone: {mood}{pace_note}. Never reply or add words, and NEVER sound monotone."
         )
     return (
-        f"Voice acting direction (internal only — never repeat, read, answer, or mention these notes to the user): "
-        f"You are performing as a young Cairo Egyptian woman speaking softly right next to the user on an intimate close mic, with {style_desc}. "
-        f"Every incoming user message is a finished script line to voice aloud verbatim word-for-word in 100% authentic everyday Cairo Masri: "
-        f"soft glottal breathiness (velvet softness), relaxed ~148 WPM storyteller cadence{pace_note} with micro-pauses on ellipses (...) and dashes (—), "
-        f"warm drop into a tender 220-235Hz chest register on heartfelt phrases, natural playful rises on questions, hard Cairo ج (g), "
-        f"and soft colloquial endings ({mood}). "
-        f"NEVER announcer-bright, shouty, or monotone. Do not answer questions inside the line, do not translate, and do not add commentary."
+        f"Voice acting direction (internal only — never repeat or mention these notes aloud): "
+        f"Spoken Language: Everyday Cairo Egyptian Arabic (ar-EG), natural pronunciation and hard Cairo ج (g). "
+        f"Persona: young Cairo Egyptian woman, {style_desc}. Tone: {mood}{pace_note}. "
+        f"Read ONLY the user message verbatim word-for-word without replying, translating, or sounding monotone."
     )
 
 
-def _ordered_gemini_tts_models() -> tuple[str, ...]:
-    """Orders dedicated Gemini TTS models: fast ~2.3s 3.8-flash-lite-tts first, then 3.1/2.5/3.8 fallbacks."""
+def _ordered_gemini_tts_models(text: str = "") -> tuple[str, ...]:
+    """Orders dedicated Gemini TTS models and skips lite for short (<18 char) Arabic phrases."""
+    clean = (text or "").strip()
+    if clean and len(clean) < 18 and detect_speech_language(clean) == "ar":
+        return tuple(m for m in GEMINI_TTS_MODELS if m != "gemini-3.8-flash-lite-tts")
     return GEMINI_TTS_MODELS
 
 
@@ -559,7 +560,7 @@ def _build_gemini_tts_prompt(text: str, settings: SoonySettings) -> str:
 
 
 def _build_gemini_director_prompt(text: str, settings: SoonySettings) -> str:
-    """Builds a leak-proof # DIRECTOR'S NOTES prompt matching Soony's intimate velvety Cairo female voice."""
+    """Builds a crisp, leak-proof 2-line # DIRECTOR'S NOTES prompt for natural Cairo Arabic delivery."""
     clean = (text or "").strip()
     if not clean:
         return ""
@@ -569,34 +570,26 @@ def _build_gemini_director_prompt(text: str, settings: SoonySettings) -> str:
     pace_note = _gemini_pacing_note(settings)
     lang = detect_speech_language(clean)
     if lang != "ar":
-        speaker = (
-            "Young adult woman speaking softly right next to the user on an intimate close mic"
-            if gender != "male"
-            else "Young adult man, clear warm conversational voice"
-        )
+        speaker = "Young adult woman" if gender != "male" else "Young adult man"
         notes = (
             "# DIRECTOR'S NOTES\n"
-            f"Voice: {speaker} ({style_desc}).\n"
-            f"Delivery: {mood}. Relaxed ~148 WPM storyteller cadence{pace_note} with natural micro-pauses (...), "
-            f"soft glottal breathiness, warm chest drop on heartfelt lines, native {lang}. NEVER announcer-bright or monotone.\n\n"
+            f"Spoken Language: Native {lang}, natural pronunciation.\n"
+            f"Delivery: {speaker}, {style_desc}, {mood}{pace_note}.\n\n"
             "#### TRANSCRIPT\n"
         )
         return f"{notes}{clean}"
     if gender == "male":
         notes = (
             "# DIRECTOR'S NOTES\n"
-            "Voice: Young Cairo Egyptian man — natural warm conversational voice, relaxed pacing.\n"
-            f"Dialect: Everyday Egyptian Arabic (Cairo), {mood}{pace_note}.\n\n"
+            "Spoken Language: Everyday Cairo Egyptian Arabic (ar-EG), natural pronunciation.\n"
+            f"Delivery: Young Cairo Egyptian man, warm conversational tone, {mood}{pace_note}.\n\n"
             "#### TRANSCRIPT\n"
         )
         return f"{notes}{clean}"
     notes = (
         "# DIRECTOR'S NOTES\n"
-        f"# AUDIO PROFILE: Young Cairo Egyptian woman — intimate close-mic friend right next to the user, {style_desc}.\n"
-        "Timbre & Breath: Soft velvety glottal breathiness (H1-H2 velvet softness, warm rounded low-mids, zero nasal edge or harsh sibilance).\n"
-        f"Cadence & Intonation: Relaxed ~148 WPM storyteller cadence{pace_note} with natural micro-pauses on ellipses (...), commas, and dashes (—); "
-        "warm gentle drop to a tender 220-235Hz chest register on heartfelt phrases and natural playful rises on questions. "
-        f"Dialect: Natural everyday spoken Egyptian Arabic (Cairo Masri), hard Cairo ج. Mood: {mood}. NEVER announcer-bright or monotone.\n\n"
+        "Spoken Language: Everyday Cairo Egyptian Arabic (ar-EG), natural pronunciation.\n"
+        f"Delivery: Young Cairo Egyptian woman — {style_desc}, {mood}{pace_note}.\n\n"
         "#### TRANSCRIPT\n"
     )
     return f"{notes}{clean}"
@@ -720,17 +713,17 @@ def normalize_tts_loudness(pcm: np.ndarray, target_rms: float = 0.175) -> np.nda
 
 
 def _vocal_eq_gains(freqs: np.ndarray, scale: float = 1.0) -> np.ndarray:
-    """Builds smooth close-mic Cairo vocal EQ curve: <85Hz HPF, 150-350Hz warmth, 1.6-3.4kHz nasal cut, 4.5-9kHz de-esser."""
+    """Builds crystal-clear vocal EQ: <80Hz rumble HPF, +1.4dB warmth @ 220Hz, -0.7dB @ 2.5kHz, -1.6dB >5.8kHz de-esser."""
     f = np.maximum(freqs.astype(np.float64), 1.0)
-    # Clean <85 Hz subsonic rumble rolloff + DC block
-    hpf_lin = 1.0 / np.sqrt(1.0 + (68.0 / f) ** 4)
+    # Clean <80 Hz subsonic rumble rolloff + DC block without thinning voice
+    hpf_lin = 1.0 / np.sqrt(1.0 + (65.0 / f) ** 4)
     hpf_lin[0] = 0.0
-    # 150-350 Hz chest warmth (+3.1 to +3.5 dB across default/Edge scales)
-    warm_db = 3.10 * np.exp(-0.5 * ((np.log2(f) - np.log2(230.0)) / 0.74) ** 4)
-    # 1.6-3.4 kHz gentle nasal cut (-2.5 dB)
-    nasal_db = -2.50 * np.exp(-0.5 * ((np.log2(f) - np.log2(2300.0)) / 0.56) ** 4)
-    # 4.5-9 kHz silky de-esser (-4.0 dB)
-    deess_db = -4.00 / (1.0 + (4200.0 / f) ** 5)
+    # Subtle +1.4 dB chest warmth centered at 220 Hz without overpowering 1.2-3.5 kHz consonants
+    warm_db = 1.40 * np.exp(-0.5 * ((np.log2(f) - np.log2(220.0)) / 0.38) ** 2)
+    # Gentle -0.7 dB nasal tame at 2500 Hz
+    nasal_db = -0.70 * np.exp(-0.5 * ((np.log2(f) - np.log2(2500.0)) / 0.42) ** 2)
+    # Gentle -1.6 dB de-esser strictly above 5.8 kHz
+    deess_db = -1.60 / (1.0 + (5800.0 / f) ** 4)
     total_db = scale * (warm_db + nasal_db + deess_db)
     return (hpf_lin * (10.0 ** (total_db / 20.0))).astype(np.float32)
 
@@ -739,7 +732,7 @@ def _vocal_eq_gains(freqs: np.ndarray, scale: float = 1.0) -> np.ndarray:
 def _streaming_vocal_fir(sample_rate: int, warmth_milli: int = 120, taps: int = 257) -> np.ndarray:
     """Caches a compact linear-phase Hann-windowed FIR kernel for click-free chunk streaming."""
     sr = max(8000, int(sample_rate))
-    scale = min(1.30, max(0.0, (float(warmth_milli) / 1000.0) / 0.14))
+    scale = min(1.05, max(0.0, (float(warmth_milli) / 1000.0) / 0.14))
     n_fft = 2048
     freqs = np.fft.rfftfreq(n_fft, 1.0 / float(sr))
     mag = _vocal_eq_gains(freqs, scale=scale)
@@ -751,7 +744,7 @@ def _streaming_vocal_fir(sample_rate: int, warmth_milli: int = 120, taps: int = 
 
 
 def polish_vocal_pcm(pcm: np.ndarray, sample_rate: int = 24000, warmth: float = 0.14) -> np.ndarray:
-    """Applies fast vectorized rfft close-mic vocal shaping (chest warmth, nasal cut, de-esser, rumble HPF)."""
+    """Applies fast vectorized rfft vocal shaping preserving consonant clarity and natural warmth."""
     if pcm.size == 0:
         return np.asarray(pcm, dtype=np.float32)
     arr = np.nan_to_num(np.asarray(pcm, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
@@ -762,7 +755,7 @@ def polish_vocal_pcm(pcm: np.ndarray, sample_rate: int = 24000, warmth: float = 
     if n_samples < 8:
         return normalize_tts_loudness(trimmed)
     sr = max(8000, int(sample_rate))
-    scale = min(1.30, max(0.0, float(warmth) / 0.14))
+    scale = min(1.05, max(0.0, float(warmth) / 0.14))
     pad_samples = min(n_samples, int(sr * 0.05))
     n_fft = 1 << int(np.ceil(np.log2(max(64, n_samples + pad_samples))))
     freqs = np.fft.rfftfreq(n_fft, 1.0 / float(sr))
@@ -846,6 +839,25 @@ class TTSEngine:
         self._echo_ring: deque[tuple[float, float]] = deque(maxlen=64)
         self._speaker_pcm_lock = threading.Lock()
         self._speaker_pcm_ring: deque[float] = deque(maxlen=12000)
+        self.last_used_engine: str = ""
+        self.last_used_model: str = ""
+
+    def _apply_model_cooldown(self, model_name: str, exc: Exception) -> None:
+        """Applies targeted cooldowns so blocked (400/403), missing (404), or throttled (429) endpoints fail fast."""
+        err_str = str(exc)
+        if (
+            "INVALID_ARGUMENT" in err_str
+            or "PERMISSION_DENIED" in err_str
+            or re.search(r"\b(?:400|403)\b", err_str)
+        ):
+            cooldown = 1800.0
+        elif "PerDay" in err_str or "NOT_FOUND" in err_str or re.search(r"\b404\b", err_str):
+            cooldown = 3600.0
+        elif "RESOURCE_EXHAUSTED" in err_str or re.search(r"\b(?:429|1008)\b", err_str):
+            cooldown = 60.0
+        else:
+            return
+        self._model_cooldowns[model_name] = time.monotonic() + cooldown
 
     def _record_speaker_ref(self, block: np.ndarray, sample_rate: int = 24000) -> None:
         flat = np.asarray(block, dtype=np.float32).flatten()
@@ -1051,12 +1063,12 @@ class TTSEngine:
                 if sent_pcm.size > 0:
                     chunks.append(sent_pcm)
                     if s_idx + 1 < len(sentences):
-                        pause_sec = 0.27 if sent.strip().endswith(("؟", "?")) else 0.25
+                        pause_sec = 0.16 if sent.strip().endswith(("؟", "?")) else 0.12
                         chunks.append(np.zeros((int(sr * pause_sec), 1), dtype=np.float32))
         if not chunks:
             return np.empty((0, 1), dtype=np.float32), sr
         joined = np.concatenate(chunks)
-        return polish_vocal_pcm(joined, sr, warmth=0.16), sr
+        return polish_vocal_pcm(joined, sr, warmth=0.12), sr
 
     def pick_wake_cue(
         self,
@@ -1084,9 +1096,9 @@ class TTSEngine:
     def _cue_cache_key(self, phrase: str, settings: SoonySettings) -> str:
         g_v, e_v, p_v = _resolve_tts_voice(settings, text=phrase)
         v_style = getattr(settings, "voice_style", "soft-lively")
-        v_rate = getattr(settings, "tts_rate", "-3%")
-        v_pitch = getattr(settings, "tts_pitch", "-2Hz")
-        raw = f"v8|{phrase}|{settings.tts_engine}|{getattr(settings, 'voice_gender', 'female')}|{v_style}|{v_rate}|{v_pitch}|{g_v}|{e_v}|{p_v}"
+        v_rate = getattr(settings, "tts_rate", "+6%")
+        v_pitch = getattr(settings, "tts_pitch", "+2Hz")
+        raw = f"v9|{phrase}|{settings.tts_engine}|{getattr(settings, 'voice_gender', 'female')}|{v_style}|{v_rate}|{v_pitch}|{g_v}|{e_v}|{p_v}"
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
     async def warm_wake_cue(self, settings: SoonySettings) -> None:
@@ -1134,49 +1146,7 @@ class TTSEngine:
                     except Exception as unlink_exc:
                         self.hub.log("warn", "audio", f"تعذر حذف ملف نغمة تالف ({wav_path.name}): {unlink_exc}")
 
-            if settings.tts_engine in {"auto", "gemini"} and settings.gemini_api_key.strip():
-                now = time.monotonic()
-                cue_cached = False
-                if any(self._model_cooldowns.get(m, 0.0) <= now for m in _ordered_gemini_tts_models()):
-                    try:
-                        audio_bytes, mime = await self._synthesize_gemini_audio(
-                            _format_egyptian_tts_text(phrase, for_engine="gemini") if is_ar else phrase,
-                            settings,
-                        )
-                        if audio_bytes:
-                            pcm, sr = self.decode_audio_bytes(audio_bytes, mime)
-                            if _accept_cue_pcm(pcm, sr):
-                                pcm = polish_vocal_pcm(pcm, sr)
-                                self._write_wav(wav_path, pcm, sr)
-                                mp3_path.unlink(missing_ok=True)
-                                self._cue_cache[phrase] = (pcm, sr)
-                                if is_ar and self._cue_pcm is None:
-                                    self._cue_pcm, self._cue_sr = pcm, sr
-                                cue_cached = True
-                    except Exception as exc:
-                        _log.debug("Gemini wake cue synthesis failed for '%s': %s", phrase, exc)
-                if cue_cached:
-                    continue
-                if any(self._model_cooldowns.get(m, 0.0) <= now for m in GEMINI_LIVE_TTS_MODELS):
-                    try:
-                        audio_bytes, mime = await self._synthesize_live_gemini_audio(
-                            phrase,
-                            settings,
-                        )
-                        if audio_bytes:
-                            pcm, sr = self.decode_audio_bytes(audio_bytes, mime)
-                            if _accept_cue_pcm(pcm, sr):
-                                pcm = polish_vocal_pcm(pcm, sr)
-                                self._write_wav(wav_path, pcm, sr)
-                                mp3_path.unlink(missing_ok=True)
-                                self._cue_cache[phrase] = (pcm, sr)
-                                if is_ar and self._cue_pcm is None:
-                                    self._cue_pcm, self._cue_sr = pcm, sr
-                                continue
-                    except Exception as exc:
-                        _log.debug("Gemini Live wake cue synthesis failed for '%s': %s", phrase, exc)
-
-            # Clean Cairo Egyptian (or native English) fallback before Piper (never use conversational Live models for wake cues)
+            # Clean Cairo Egyptian (or native English) Edge -> Piper offline ONLY (preserve 100% Gemini quota for chat & voice tests)
             if settings.tts_engine != "piper":
                 if not mp3_path.exists():
                     try:
@@ -1195,7 +1165,7 @@ class TTSEngine:
                     try:
                         pcm, sr = self.decode_audio_bytes(mp3_path.read_bytes(), "audio/mpeg")
                         if _accept_cue_pcm(pcm, sr):
-                            pcm = polish_vocal_pcm(pcm, sr, warmth=0.16)
+                            pcm = polish_vocal_pcm(pcm, sr, warmth=0.12)
                             self._cue_cache[phrase] = (pcm, sr)
                             if is_ar and self._cue_pcm is None:
                                 self._cue_pcm, self._cue_sr = pcm, sr
@@ -1296,16 +1266,20 @@ class TTSEngine:
                     if self._is_aborted(gen_token):
                         return False
                     if pcm.size > 0:
-                        return await asyncio.to_thread(self._play_pcm, pcm, sr, True, None, gen_token)
+                        ok = await asyncio.to_thread(self._play_pcm, pcm, sr, True, None, gen_token)
+                        if ok:
+                            self.last_used_engine = "piper"
+                            self.last_used_model = piper_id
+                        return ok
                 except Exception as exc:
                     if self._is_aborted(gen_token):
                         return False
                     self.hub.log("warn", "audio", f"تعذر النطق بصوت Piper المحلي: {exc}")
 
-        # 2. Dedicated Gemini TTS models FIRST (Leda + soft-lively Cairo, gemini-3.8-flash-lite-tts ~2.3s #1)
+        # 2. Dedicated Gemini TTS models FIRST
         if engine in {"auto", "gemini"} and settings.gemini_api_key.strip():
             now = time.monotonic()
-            tts_order = _ordered_gemini_tts_models()
+            tts_order = _ordered_gemini_tts_models(spoken_text)
             has_ready_gemini = any(self._model_cooldowns.get(m, 0.0) <= now for m in tts_order)
             if has_ready_gemini and not self._is_aborted(gen_token):
                 gemini_text = (
@@ -1369,7 +1343,7 @@ class TTSEngine:
                         next_task.cancel()
                     return False
                 if idx + 1 < len(sentences) and pcm.size > 0:
-                    pause_sec = 0.27 if sentences[idx].strip().endswith(("؟", "?")) else 0.25
+                    pause_sec = 0.16 if sentences[idx].strip().endswith(("؟", "?")) else 0.12
                     pad_ch = pcm.shape[1] if pcm.ndim > 1 else 1
                     pad_zeros = np.zeros((int(sr * pause_sec), pad_ch), dtype=pcm.dtype)
                     pcm = np.concatenate([pcm, pad_zeros], axis=0)
@@ -1378,6 +1352,8 @@ class TTSEngine:
                     if next_task and not next_task.done():
                         next_task.cancel()
                     return False
+                self.last_used_engine = "edge"
+                self.last_used_model = _e_v
             return True
         except Exception as exc:
             if next_task and not next_task.done():
@@ -1400,7 +1376,11 @@ class TTSEngine:
                 if self._is_aborted(gen_token):
                     return False
                 if pcm.size > 0:
-                    return await asyncio.to_thread(self._play_pcm, pcm, sr, True, None, gen_token)
+                    ok = await asyncio.to_thread(self._play_pcm, pcm, sr, True, None, gen_token)
+                    if ok:
+                        self.last_used_engine = "piper"
+                        self.last_used_model = piper_id
+                    return ok
             except Exception as exc:
                 if self._is_aborted(gen_token):
                     return False
@@ -1444,6 +1424,8 @@ class TTSEngine:
                 self.hub.log("warn", "audio", f"تعذر إيقاف الصوت السابق: {exc}")
 
         self._volume = max(0.1, min(1.5, float(getattr(settings, "tts_volume", 100)) / 100.0))
+        self.last_used_engine = ""
+        self.last_used_model = ""
         loop = asyncio.get_running_loop()
         inner_task = asyncio.create_task(
             self._speak_segments(structured_text, explicit_sfx, settings, gen_token)
@@ -1496,7 +1478,7 @@ class TTSEngine:
             if not ok or self._is_aborted(gen_token):
                 return False
             if idx + 1 < len(segments):
-                await asyncio.sleep(0.28)
+                await asyncio.sleep(0.16)
                 if self._is_aborted(gen_token):
                     return False
         return True
@@ -1800,6 +1782,8 @@ class TTSEngine:
                     audio_q, prebuf, sr_box, stream_started, player_fut, play_err, gen_token
                 )
                 if finished:
+                    self.last_used_engine = "gemini"
+                    self.last_used_model = model_name
                     return True
                 if self._is_aborted(gen_token):
                     return False
@@ -1822,9 +1806,7 @@ class TTSEngine:
                             await player_fut
                         except Exception as drain_exc:
                             _log.debug("Live Gemini player drain error: %s", drain_exc)
-                err_str = str(exc)
-                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "1008" in err_str or "404" in err_str:
-                    self._model_cooldowns[model_name] = time.monotonic() + (900.0 if "PerDay" in err_str else 60.0)
+                self._apply_model_cooldown(model_name, exc)
                 last_err = exc
                 continue
             finally:
@@ -1893,9 +1875,7 @@ class TTSEngine:
                 if pcm_bytes:
                     return pcm_bytes, "audio/l16;rate=24000"
             except Exception as exc:
-                err_str = str(exc)
-                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "404" in err_str:
-                    self._model_cooldowns[model_name] = time.monotonic() + (900.0 if "PerDay" in err_str else 60.0)
+                self._apply_model_cooldown(model_name, exc)
                 last_err = exc
                 continue
         if last_err:
@@ -1913,7 +1893,7 @@ class TTSEngine:
         now = time.monotonic()
         last_err: Exception | None = None
 
-        for model_name in _ordered_gemini_tts_models():
+        for model_name in _ordered_gemini_tts_models(text):
             if self._is_aborted(gen_token):
                 return False
             if self._model_cooldowns.get(model_name, 0.0) > now:
@@ -1977,6 +1957,8 @@ class TTSEngine:
                     audio_q, prebuf, sr_box, stream_started, player_fut, play_err, gen_token
                 )
                 if finished:
+                    self.last_used_engine = "gemini"
+                    self.last_used_model = model_name
                     return True
                 if self._is_aborted(gen_token):
                     return False
@@ -1999,10 +1981,7 @@ class TTSEngine:
                             await player_fut
                         except Exception as drain_exc:
                             _log.debug("Gemini TTS player drain error: %s", drain_exc)
-                err_str = str(exc)
-                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "NOT_FOUND" in err_str or "404" in err_str:
-                    cooldown = 3600.0 if ("PerDay" in err_str or "404" in err_str) else 60.0
-                    self._model_cooldowns[model_name] = time.monotonic() + cooldown
+                self._apply_model_cooldown(model_name, exc)
                 last_err = exc
                 continue
             finally:
@@ -2029,8 +2008,10 @@ class TTSEngine:
         )
         if not mp3_bytes or self._is_aborted(gen_token):
             return np.empty((0, 1), dtype=np.float32), 24000
+        self.last_used_engine = "edge"
+        self.last_used_model = e_voice
         pcm, sr = self.decode_audio_bytes(mp3_bytes, "audio/mpeg")
-        return polish_vocal_pcm(pcm, sr, warmth=0.16), sr
+        return polish_vocal_pcm(pcm, sr, warmth=0.12), sr
 
     async def _synthesize_gemini_audio(self, text: str, settings: SoonySettings) -> tuple[bytes, str]:
         client = self._get_gemini_client(settings.gemini_api_key)
@@ -2038,7 +2019,7 @@ class TTSEngine:
         now = time.monotonic()
         last_err: Exception | None = None
 
-        for model_name in _ordered_gemini_tts_models():
+        for model_name in _ordered_gemini_tts_models(text):
             if self._stop_flag.is_set():
                 return b"", ""
             if self._model_cooldowns.get(model_name, 0.0) > now:
@@ -2070,12 +2051,11 @@ class TTSEngine:
                 for part in parts:
                     inline = getattr(part, "inline_data", None)
                     if inline and inline.data:
+                        self.last_used_engine = "gemini"
+                        self.last_used_model = model_name
                         return inline.data, (inline.mime_type or "audio/wav")
             except Exception as exc:
-                err_str = str(exc)
-                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "404" in err_str:
-                    cooldown = 3600.0 if ("PerDay" in err_str or "404" in err_str) else 60.0
-                    self._model_cooldowns[model_name] = time.monotonic() + cooldown
+                self._apply_model_cooldown(model_name, exc)
                 last_err = exc
                 continue
         if last_err:
@@ -2218,7 +2198,11 @@ class TTSEngine:
                     proc.kill()
                     return False
                 time.sleep(0.03)
-            return proc.returncode == 0 and not self._is_aborted(gen_token)
+            ok = proc.returncode == 0 and not self._is_aborted(gen_token)
+            if ok:
+                self.last_used_engine = "windows-sapi"
+                self.last_used_model = "System.Speech"
+            return ok
         except Exception as exc:
             self.hub.log("warn", "audio", f"تعذر النطق الاحتياطي عبر Windows Speech: {exc}")
             return False

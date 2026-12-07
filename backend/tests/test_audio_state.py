@@ -306,14 +306,15 @@ def test_egyptian_female_defaults_and_hybrid_wake_enrollment(tmp_path: Path) -> 
     assert cfg.voice_gender == "female"
     assert cfg.gemini_tts_voice == "Leda"
     assert cfg.voice_style == "soft-lively"
-    assert cfg.tts_rate == "-3%"
-    assert cfg.tts_pitch == "-2Hz"
-    assert cfg.tts_profile_ver == 2
-    assert GEMINI_TTS_MODELS[:4] == (
-        "gemini-3.8-flash-lite-tts",
-        "gemini-3.1-flash-tts-preview",
+    assert cfg.tts_rate == "+6%"
+    assert cfg.tts_pitch == "+2Hz"
+    assert cfg.tts_profile_ver == 3
+    assert GEMINI_TTS_MODELS == (
         "gemini-2.5-flash-preview-tts",
+        "gemini-3.1-flash-tts-preview",
         "gemini-3.8-flash-tts",
+        "gemini-3.8-flash-lite-tts",
+        "gemini-2.5-pro-preview-tts",
     )
     assert 0.70 <= cfg.wake_sensitivity <= 0.85
     assert cfg.wake_cue_text == "معاك يا حبي"
@@ -741,31 +742,40 @@ def test_restored_soft_powerful_cairo_voice_config_and_loudness() -> None:
         _build_live_tts_instruction,
         _detect_spoken_instruction_leak,
         _ordered_gemini_tts_models,
+        _vocal_eq_gains,
         normalize_tts_loudness,
         polish_vocal_pcm,
     )
 
     ordered = _ordered_gemini_tts_models()
     assert ordered[:4] == (
-        "gemini-3.8-flash-lite-tts",
-        "gemini-3.1-flash-tts-preview",
         "gemini-2.5-flash-preview-tts",
+        "gemini-3.1-flash-tts-preview",
         "gemini-3.8-flash-tts",
+        "gemini-3.8-flash-lite-tts",
     )
+    short_ar_models = _ordered_gemini_tts_models("معاك يا حبي")
+    assert "gemini-3.8-flash-lite-tts" not in short_ar_models
+    assert short_ar_models[0] == "gemini-2.5-flash-preview-tts"
+    assert "gemini-3.8-flash-lite-tts" in _ordered_gemini_tts_models("أهلاً يا محمد عامل إيه النهاردة؟")
+    assert "gemini-3.8-flash-lite-tts" in _ordered_gemini_tts_models("Ready!")
 
     cfg = SoonySettings(gemini_tts_voice="Leda", voice_gender="female", voice_style="soft-lively")
-    assert cfg.tts_rate == "-3%" and cfg.tts_pitch == "-2Hz" and cfg.tts_profile_ver == 2
+    assert cfg.tts_rate == "+6%" and cfg.tts_pitch == "+2Hz" and cfg.tts_profile_ver == 3
     live_dir = _build_live_tts_instruction("أهلاً يا حبي، عامل إيه النهاردة؟", cfg)
     assert "Cairo" in live_dir
     assert "CRITICAL VOICE RULES" not in live_dir and "triple quotes" not in live_dir
+    assert "H1-H2" not in live_dir and "220-235Hz" not in live_dir and "148 WPM" not in live_dir
     assert _detect_spoken_instruction_leak("Voice acting direction internal only") is True
     assert _detect_spoken_instruction_leak("أهلاً يا حبي، أنا سوني!") is False
 
     assert _build_gemini_tts_prompt("أهلاً يا حبي!", cfg) == "أهلاً يا حبي!"
     director = _build_gemini_director_prompt("أهلاً يا حبي، أنا سوني!", cfg)
     assert "# DIRECTOR'S NOTES" in director
+    assert "Spoken Language: Everyday Cairo Egyptian Arabic (ar-EG), natural pronunciation." in director
     assert "Cairo Egyptian woman" in director
     assert "#### TRANSCRIPT\nأهلاً يا حبي، أنا سوني!" in director
+    assert "H1-H2" not in director and "220-235Hz" not in director and "148 WPM" not in director
 
     sr = 24000
     quiet = (0.11 * np.sin(2 * np.pi * 280 * np.linspace(0, 0.3, int(sr * 0.3)))).astype(np.float32)
@@ -805,8 +815,15 @@ def test_restored_soft_powerful_cairo_voice_config_and_loudness() -> None:
     warm_p = float(np.sum(mag_sq[(freqs >= 150.0) & (freqs <= 350.0)]))
     nasal_p = float(np.sum(mag_sq[(freqs >= 1600.0) & (freqs <= 3400.0)]))
     sib_p = float(np.sum(mag_sq[(freqs >= 4500.0) & (freqs <= 9000.0)]))
-    assert warm_p > nasal_p * 2.5
-    assert warm_p > sib_p * 3.0
+    assert warm_p > nasal_p * 1.35
+    assert warm_p > sib_p * 1.45
+
+    # _vocal_eq_gains keeps 1.2-3.5kHz consonant clarity crisp while trimming sub-80Hz rumble and >5.8kHz sibilance
+    eq_probe = _vocal_eq_gains(np.array([40.0, 220.0, 1200.0, 2000.0, 2500.0, 3500.0, 8000.0]))
+    assert float(eq_probe[0]) < 0.45
+    assert float(eq_probe[1]) > 1.14
+    assert all(float(g) >= 0.88 for g in eq_probe[2:6])
+    assert float(eq_probe[6]) < 0.90
 
 
 def test_tts_priority_order_and_legacy_rate_pitch_migration(
@@ -822,34 +839,34 @@ def test_tts_priority_order_and_legacy_rate_pitch_migration(
         encoding="utf-8",
     )
     migrated = SettingsManager(data_dir=v1_dir).current
-    assert migrated.tts_rate == "-3%" and migrated.tts_pitch == "-2Hz" and migrated.tts_profile_ver == 2
+    assert migrated.tts_rate == "+6%" and migrated.tts_pitch == "+2Hz" and migrated.tts_profile_ver == 3
 
-    v1_old_default = tmp_path / "v1_old_default"
-    v1_old_default.mkdir()
-    (v1_old_default / "settings.json").write_text(
-        '{"voice_gender": "female", "tts_rate": "+4%", "tts_pitch": "+5Hz", "tts_profile_ver": 1}',
+    v2_old_default = tmp_path / "v2_old_default"
+    v2_old_default.mkdir()
+    (v2_old_default / "settings.json").write_text(
+        '{"voice_gender": "female", "tts_rate": "-3%", "tts_pitch": "-2Hz", "tts_profile_ver": 2}',
         encoding="utf-8",
     )
-    migrated_old = SettingsManager(data_dir=v1_old_default).current
-    assert migrated_old.tts_rate == "-3%" and migrated_old.tts_pitch == "-2Hz" and migrated_old.tts_profile_ver == 2
+    migrated_v2 = SettingsManager(data_dir=v2_old_default).current
+    assert migrated_v2.tts_rate == "+6%" and migrated_v2.tts_pitch == "+2Hz" and migrated_v2.tts_profile_ver == 3
 
-    v2_custom = tmp_path / "v2_custom"
-    v2_custom.mkdir()
-    (v2_custom / "settings.json").write_text(
-        '{"voice_gender": "female", "tts_rate": "+4%", "tts_pitch": "+5Hz", "tts_profile_ver": 2}',
+    v3_custom = tmp_path / "v3_custom"
+    v3_custom.mkdir()
+    (v3_custom / "settings.json").write_text(
+        '{"voice_gender": "female", "tts_rate": "-3%", "tts_pitch": "-2Hz", "tts_profile_ver": 3}',
         encoding="utf-8",
     )
-    preserved = SettingsManager(data_dir=v2_custom).current
-    assert preserved.tts_rate == "+4%" and preserved.tts_pitch == "+5Hz" and preserved.tts_profile_ver == 2
+    preserved = SettingsManager(data_dir=v3_custom).current
+    assert preserved.tts_rate == "-3%" and preserved.tts_pitch == "-2Hz" and preserved.tts_profile_ver == 3
 
-    v2_edited = tmp_path / "v2_edited"
-    v2_edited.mkdir()
-    (v2_edited / "settings.json").write_text(
-        '{"voice_gender": "female", "tts_rate": "-6%", "tts_pitch": "+3Hz", "tts_profile_ver": 2}',
+    v3_edited = tmp_path / "v3_edited"
+    v3_edited.mkdir()
+    (v3_edited / "settings.json").write_text(
+        '{"voice_gender": "female", "tts_rate": "-6%", "tts_pitch": "+3Hz", "tts_profile_ver": 3}',
         encoding="utf-8",
     )
-    preserved_edited = SettingsManager(data_dir=v2_edited).current
-    assert preserved_edited.tts_rate == "-6%" and preserved_edited.tts_pitch == "+3Hz" and preserved_edited.tts_profile_ver == 2
+    preserved_edited = SettingsManager(data_dir=v3_edited).current
+    assert preserved_edited.tts_rate == "-6%" and preserved_edited.tts_pitch == "+3Hz" and preserved_edited.tts_profile_ver == 3
 
     hub = EventHub(log_dir=tmp_path / "logs")
     tts = TTSEngine(hub=hub, cache_dir=tmp_path / "tts_cache")
@@ -932,8 +949,8 @@ def test_tts_prosody_untruncated_splits_mood_and_edge_questions(
         tts._synthesize_edge_mp3(
             "إزيك يا محمد؟؟ Ready to start?!",
             voice="ar-EG-SalmaNeural",
-            rate="-3%",
-            pitch="-2Hz",
+            rate="+6%",
+            pitch="+2Hz",
         )
     )
     assert mp3_out == b"FAKE_EDGE_MP3"
@@ -941,5 +958,85 @@ def test_tts_prosody_untruncated_splits_mood_and_edge_questions(
     assert "؟" in captured[0]["text"] and "?" in captured[0]["text"]
     assert "؟؟" not in captured[0]["text"] and "??" not in captured[0]["text"]
     hub.close()
+
+
+def test_tts_v3_wake_cue_quota_cooldown_ellipsis_and_engine_telemetry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import time
+    from audio.tts import _format_egyptian_tts_text
+
+    # 1. _format_egyptian_tts_text collapses '...' to Arabic comma pause for Edge while keeping Gemini intact
+    edge_ellip = _format_egyptian_tts_text("أهلاً يا محمد... قولّي تحب نبدأ...", for_engine="edge")
+    assert "..." not in edge_ellip
+    assert "، قُولِي" in edge_ellip
+    assert edge_ellip.endswith(".")
+    gem_ellip = _format_egyptian_tts_text("أهلاً يا محمد... قولّي", for_engine="gemini")
+    assert "..." in gem_ellip
+
+    hub = EventHub(log_dir=tmp_path / "v3_logs")
+    tts = TTSEngine(hub=hub, cache_dir=tmp_path / "v3_cache")
+    assert tts.last_used_engine == "" and tts.last_used_model == ""
+
+    # 2. _apply_model_cooldown cools 400/403 (1800s), 404/PerDay (3600s), 429/1008 (60s), ignoring false 4030
+    before = time.monotonic()
+    tts._apply_model_cooldown("m-400", RuntimeError("HTTP 400 INVALID_ARGUMENT"))
+    tts._apply_model_cooldown("m-403", RuntimeError("HTTP 403 PERMISSION_DENIED"))
+    tts._apply_model_cooldown("m-404", RuntimeError("404 NOT_FOUND"))
+    tts._apply_model_cooldown("m-429", RuntimeError("429 RESOURCE_EXHAUSTED"))
+    tts._apply_model_cooldown("m-safe", RuntimeError("custom code 4030"))
+    assert 1750.0 <= tts._model_cooldowns["m-400"] - before <= 1810.0
+    assert 1750.0 <= tts._model_cooldowns["m-403"] - before <= 1810.0
+    assert 3550.0 <= tts._model_cooldowns["m-404"] - before <= 3610.0
+    assert 50.0 <= tts._model_cooldowns["m-429"] - before <= 65.0
+    assert "m-safe" not in tts._model_cooldowns
+
+    # 3. warm_wake_cue uses Edge/Piper ONLY with zero Gemini TTS or Live calls
+    gem_calls: list[str] = []
+    edge_calls: list[str] = []
+
+    async def fail_if_gemini(*_a, **_kw):
+        gem_calls.append("gemini")
+        raise AssertionError("warm_wake_cue must not consume Gemini quota")
+
+    async def fake_edge_cue(text: str, **_kw) -> bytes:
+        edge_calls.append(text)
+        return b"FAKE_MP3"
+
+    monkeypatch.setattr(tts, "_synthesize_gemini_audio", fail_if_gemini)
+    monkeypatch.setattr(tts, "_synthesize_live_gemini_audio", fail_if_gemini)
+    monkeypatch.setattr(tts, "_synthesize_edge_mp3", fake_edge_cue)
+    monkeypatch.setattr(
+        TTSEngine,
+        "decode_audio_bytes",
+        staticmethod(lambda *_a, **_kw: (np.ones((24000, 1), dtype=np.float32) * 0.1, 24000)),
+    )
+    wake_cfg = SoonySettings(
+        gemini_api_key="AIzaDummyKeyForUnitTest",
+        tts_engine="auto",
+        wake_cue_variants=["معاك يا حبي"],
+    )
+    asyncio.run(tts.warm_wake_cue(wake_cfg))
+    assert gem_calls == []
+    assert len(edge_calls) >= 1
+    assert "معاك يا حبي" in tts._cue_cache
+
+    # 4. last_used_engine and last_used_model record active Edge engine + model on speak()
+    async def fake_edge_pcm(_text: str, _settings: SoonySettings, gen_token: int | None = None):
+        return np.ones((2400, 1), dtype=np.float32) * 0.1, 24000
+
+    monkeypatch.setattr(tts, "_synthesize_edge_pcm", fake_edge_pcm)
+    monkeypatch.setattr(tts, "_play_pcm", lambda *_a, **_kw: True)
+    ok = asyncio.run(tts.speak("أهلاً يا محمد!", SoonySettings(tts_engine="edge", gemini_api_key="")))
+    assert ok is True
+    assert tts.last_used_engine == "edge"
+    assert tts.last_used_model == "ar-EG-SalmaNeural"
+
+    monkeypatch.setattr(tts, "_play_pcm", lambda *_a, **_kw: False)
+    ok_abort = asyncio.run(tts.speak("أهلاً يا محمد!", SoonySettings(tts_engine="edge", gemini_api_key="")))
+    assert ok_abort is False
+    assert tts.last_used_engine == "" and tts.last_used_model == ""
+    hub.close()
+
 
 

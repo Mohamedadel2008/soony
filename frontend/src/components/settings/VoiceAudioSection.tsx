@@ -79,8 +79,12 @@ export function VoiceAudioSection({
   const activeGeminiVoice = voiceOptions.some((v) => v.value === settings.gemini_tts_voice)
     ? (settings.gemini_tts_voice as string)
     : voiceOptions[0].value;
-  const rateVal = parseSignedOffset(settings.tts_rate, -3, -10, 10);
-  const pitchVal = parseSignedOffset(settings.tts_pitch, -2, -10, 10);
+  const defaultRate = isMale ? 0 : 6;
+  const defaultPitch = isMale ? 0 : 2;
+  const defaultRateStr = formatSignedOffset(defaultRate, "%");
+  const defaultPitchStr = formatSignedOffset(defaultPitch, "Hz");
+  const rateVal = parseSignedOffset(settings.tts_rate, defaultRate, -10, 10);
+  const pitchVal = parseSignedOffset(settings.tts_pitch, defaultPitch, -10, 10);
   const activeRateStr = formatSignedOffset(rateVal, "%");
   const activePitchStr = formatSignedOffset(pitchVal, "Hz");
 
@@ -116,6 +120,8 @@ export function VoiceAudioSection({
         rate?: string;
         pitch?: string;
         engine?: string;
+        engine_used?: string;
+        model_used?: string;
       }>("/audio/test-voice", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -129,8 +135,27 @@ export function VoiceAudioSection({
         }),
       });
       if (d?.ok) {
-        const meta = [d.voice, d.style, d.rate, d.pitch].filter(Boolean).join(" · ");
-        setVoiceTestMsg(`✓ شغال (${meta})`);
+        let summaryParts: string[];
+        if (d.engine_used) {
+          summaryParts =
+            d.engine_used === "gemini"
+              ? [
+                  d.engine_used,
+                  d.voice,
+                  d.model_used && d.model_used !== d.voice ? d.model_used : undefined,
+                  d.style,
+                  d.rate,
+                  d.pitch,
+                ].filter((x): x is string => Boolean(x))
+              : [d.engine_used, d.model_used, d.style, d.rate, d.pitch].filter(
+                  (x): x is string => Boolean(x)
+                );
+        } else {
+          summaryParts = [d.voice, d.style, d.rate, d.pitch].filter(
+            (x): x is string => Boolean(x)
+          );
+        }
+        setVoiceTestMsg(`✓ شغال (${summaryParts.join(" · ")})`);
       } else {
         setVoiceTestMsg("تعذر تشغيل عينة الصوت");
         onShowToast?.("تعذر تشغيل عينة الصوت — تحقق من إعدادات الصوت ومفتاح Gemini");
@@ -384,6 +409,8 @@ export function VoiceAudioSection({
                 gemini_tts_voice: g === "female" ? "Leda" : "Kore",
                 tts_voice: g === "female" ? "ar-EG-SalmaNeural" : "ar-EG-ShakirNeural",
                 piper_voice_id: g === "female" ? "arabic-female" : "arabic-kareem",
+                tts_rate: g === "female" ? "+6%" : "+0%",
+                tts_pitch: g === "female" ? "+2Hz" : "+0Hz",
               });
             }}
             className={`w-full px-3 py-2 rounded-xl border ${inputCls}`}
@@ -444,57 +471,70 @@ export function VoiceAudioSection({
       </div>
 
       {/* Speech Rate & Pitch Warmth Sliders */}
-      <div className="p-3.5 rounded-xl glass-subtle border border-current/10 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-        <div>
-          <label className="flex justify-between font-semibold mb-1">
-            <span>سرعة النطق</span>
-            <span className="font-mono text-accent" dir="ltr">
-              {activeRateStr}
-            </span>
-          </label>
-          <input
-            type="range"
-            min="-10"
-            max="10"
-            step="1"
-            aria-label="سرعة النطق"
-            value={rateVal}
-            onChange={(e) => safePatch({ tts_rate: formatSignedOffset(parseInt(e.target.value, 10), "%") })}
-            style={sliderBg(((rateVal + 10) / 20) * 100)}
-            className="w-full soony-range"
-          />
-          <div className="flex justify-between text-[10px] opacity-65 mt-1">
-            <span>أهدأ وأبطأ</span>
-            <span>
-              متوازن دافئ (<span dir="ltr">-3%</span>)
-            </span>
-            <span>أسرع</span>
-          </div>
+      <div className="p-3.5 rounded-xl glass-subtle border border-current/10 space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-bold opacity-85">ضبط سرعة ونغمة الصوت</span>
+          <button
+            type="button"
+            disabled={rateVal === defaultRate && pitchVal === defaultPitch}
+            onClick={() => safePatch({ tts_rate: defaultRateStr, tts_pitch: defaultPitchStr })}
+            className="px-2.5 py-1 rounded-lg chip-neutral text-[11px] font-bold hover:brightness-110 disabled:opacity-45"
+          >
+            استعادة الافتراضي (<span dir="ltr">{defaultRateStr} · {defaultPitchStr}</span>)
+          </button>
         </div>
-        <div>
-          <label className="flex justify-between font-semibold mb-1">
-            <span>درجة دفء وطبقة الصوت</span>
-            <span className="font-mono text-accent" dir="ltr">
-              {activePitchStr}
-            </span>
-          </label>
-          <input
-            type="range"
-            min="-10"
-            max="10"
-            step="1"
-            aria-label="درجة دفء وطبقة الصوت"
-            value={pitchVal}
-            onChange={(e) => safePatch({ tts_pitch: formatSignedOffset(parseInt(e.target.value, 10), "Hz") })}
-            style={sliderBg(((pitchVal + 10) / 20) * 100)}
-            className="w-full soony-range"
-          />
-          <div className="flex justify-between text-[10px] opacity-65 mt-1">
-            <span>أعمق وأدفأ</span>
-            <span>
-              مخملي قاهري (<span dir="ltr">-2Hz</span>)
-            </span>
-            <span>أرفع</span>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="flex justify-between font-semibold mb-1">
+              <span>سرعة النطق</span>
+              <span className="font-mono text-accent" dir="ltr">
+                {activeRateStr}
+              </span>
+            </label>
+            <input
+              type="range"
+              min="-10"
+              max="10"
+              step="1"
+              aria-label="سرعة النطق"
+              value={rateVal}
+              onChange={(e) => safePatch({ tts_rate: formatSignedOffset(parseInt(e.target.value, 10), "%") })}
+              style={sliderBg(((rateVal + 10) / 20) * 100)}
+              className="w-full soony-range"
+            />
+            <div className="flex justify-between text-[10px] opacity-65 mt-1">
+              <span>أهدأ وأبطأ</span>
+              <span>
+                واضح وحيوي (<span dir="ltr">{defaultRateStr}</span>)
+              </span>
+              <span>أسرع</span>
+            </div>
+          </div>
+          <div>
+            <label className="flex justify-between font-semibold mb-1">
+              <span>درجة دفء وطبقة الصوت</span>
+              <span className="font-mono text-accent" dir="ltr">
+                {activePitchStr}
+              </span>
+            </label>
+            <input
+              type="range"
+              min="-10"
+              max="10"
+              step="1"
+              aria-label="درجة دفء وطبقة الصوت"
+              value={pitchVal}
+              onChange={(e) => safePatch({ tts_pitch: formatSignedOffset(parseInt(e.target.value, 10), "Hz") })}
+              style={sliderBg(((pitchVal + 10) / 20) * 100)}
+              className="w-full soony-range"
+            />
+            <div className="flex justify-between text-[10px] opacity-65 mt-1">
+              <span>أعمق وأدفأ</span>
+              <span>
+                ناعم وواضح (<span dir="ltr">{defaultPitchStr}</span>)
+              </span>
+              <span>أرفع</span>
+            </div>
           </div>
         </div>
       </div>
@@ -503,7 +543,7 @@ export function VoiceAudioSection({
       <div className="p-3 rounded-xl glass-subtle border border-accent/25 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2">
           <Volume2 className="w-4 h-4 text-accent" aria-hidden="true" />
-          <span className="font-bold">تجربة صوت سوني القاهري الدافئ دلوقتي</span>
+          <span className="font-bold">تجربة صوت سوني القاهري الواضح دلوقتي</span>
           {voiceTestMsg && <span className="text-[11px] opacity-80">{voiceTestMsg}</span>}
         </div>
         <button

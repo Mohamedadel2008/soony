@@ -460,10 +460,17 @@ def test_github_30_mega_skills_and_connected_accounts_hub(
     monkeypatch.setattr(ah_mod.webbrowser, "open", lambda _u: None)
 
     spoken_calls: list[tuple[str, SoonySettings]] = []
+    speak_result = True
 
     async def fake_speak(text: str, s: SoonySettings) -> bool:
         spoken_calls.append((text, s))
-        return bool(text)
+        if speak_result:
+            main_mod.voice_mgr.tts.last_used_engine = "edge"
+            main_mod.voice_mgr.tts.last_used_model = "ar-EG-SalmaNeural"
+        else:
+            main_mod.voice_mgr.tts.last_used_engine = ""
+            main_mod.voice_mgr.tts.last_used_model = ""
+        return bool(text) and speak_result
 
     monkeypatch.setattr(main_mod.voice_mgr.tts, "speak", fake_speak)
 
@@ -498,17 +505,18 @@ def test_github_30_mega_skills_and_connected_accounts_hub(
             tv["ok"] is True
             and tv["voice"] == "Leda"
             and tv["style"] == "soft-lively"
-            and tv["rate"] == "-3%"
-            and tv["pitch"] == "-2Hz"
+            and tv["rate"] == "+6%"
+            and tv["pitch"] == "+2Hz"
+            and tv["engine_used"] == "edge"
+            and tv["model_used"] == "ar-EG-SalmaNeural"
             and tv["text"] == "أهلاً يا محمد!"
         )
         tv2 = client.post("/audio/test-voice", json={"voice_style": "enthusiastic"}).json()
         assert (
             tv2["ok"] is True
             and tv2["style"] == "enthusiastic"
-            and "..." in tv2["text"]
-            and "بسمعك وبفهمك وبشتغل قدام عينيك" in tv2["text"]
-            and "!" not in tv2["text"]
+            and "..." not in tv2["text"]
+            and "معاك وبسمعك وبفهمك" in tv2["text"]
             and tv2["text"].endswith("؟")
         )
         tv3 = client.post(
@@ -523,8 +531,19 @@ def test_github_30_mega_skills_and_connected_accounts_hub(
             and spoken_calls[-1][1].tts_rate == "-5%"
             and spoken_calls[-1][1].tts_pitch == "-4Hz"
             and spoken_calls[-1][1].gemini_tts_voice == "Sulafat"
-            and test_mgr.current.tts_rate == "-3%"
+            and test_mgr.current.tts_rate == "+6%"
         )
+        test_mgr.update({"user_name": "Mohamed"})
+        tv_en = client.post("/audio/test-voice", json={}).json()
+        assert "Mohamed" not in tv_en["text"] and "أهلاً يا محمد، أنا سوني!" in tv_en["text"]
+        test_mgr.update({"user_name": "User"})
+        tv_user = client.post("/audio/test-voice", json={}).json()
+        assert "User" not in tv_user["text"] and "أهلاً يا صديقي، أنا سوني!" in tv_user["text"]
+        speak_result = False
+        tv_fail = client.post("/audio/test-voice", json={}).json()
+        assert tv_fail["ok"] is False and tv_fail["engine_used"] == "" and tv_fail["model_used"] == ""
+        speak_result = True
+        test_mgr.update({"user_name": "باشمهندس محمد"})
 
         del_res = client.delete("/accounts/github").json()
         assert del_res["ok"] is True

@@ -3124,6 +3124,21 @@ async def test_wake_cue() -> dict[str, Any]:
     return {"ok": True, "cue": cue}
 
 
+def _arabic_spoken_user_name(raw_name: Any) -> str:
+    """Normalizes ASCII/default user names into clean Arabic for smooth Egyptian TTS."""
+    name = str(raw_name or "").strip()
+    if not name:
+        return "صديقي"
+    low = name.lower()
+    if re.search(r"\b(?:moham+[ae]d|muham+ad)\b", low):
+        ar_only = re.sub(r"[A-Za-z0-9_.\-]+", " ", name).strip()
+        return f"{ar_only} محمد".strip() if ar_only else "محمد"
+    if re.search(r"[A-Za-z]", name):
+        ar_only = re.sub(r"[A-Za-z0-9_.\-]+", " ", name).strip()
+        return ar_only or "صديقي"
+    return name
+
+
 @app.post("/audio/test-voice")
 async def test_soony_voice(payload: dict[str, Any] | None = None) -> dict[str, Any]:
     cfg = settings_mgr.current
@@ -3147,12 +3162,8 @@ async def test_soony_voice(payload: dict[str, Any] | None = None) -> dict[str, A
                     cfg = cfg.__class__(**{**cfg.model_dump(), k: v})
                 except Exception as field_exc:
                     _log.debug("Ignoring invalid test-voice override %s=%r: %s", k, v, field_exc)
-    user_label = (getattr(cfg, "user_name", "") or "").strip()
-    greeting = f"أهلاً يا {user_label}" if user_label else "أهلاً بيك"
-    default_sample = (
-        f"{greeting}... أنا سوني. بسمعك وبفهمك وبشتغل قدام عينيك... "
-        "قولّي تحب نبدأ بإيه سوا دلوقتي؟"
-    )
+    spoken_name = _arabic_spoken_user_name(getattr(cfg, "user_name", ""))
+    default_sample = f"أهلاً يا {spoken_name}، أنا سوني! معاك وبسمعك وبفهمك، قولي تحب نبدأ بإيه دلوقتي؟"
     raw_text = body.get("text")
     sample = (str(raw_text).strip() if raw_text is not None else "") or default_sample
     hub.set_phase("speaking", sample[:60])
@@ -3164,9 +3175,11 @@ async def test_soony_voice(payload: dict[str, Any] | None = None) -> dict[str, A
         "ok": bool(ok),
         "voice": cfg.gemini_tts_voice,
         "style": getattr(cfg, "voice_style", "soft-lively"),
-        "rate": getattr(cfg, "tts_rate", "-3%"),
-        "pitch": getattr(cfg, "tts_pitch", "-2Hz"),
+        "rate": getattr(cfg, "tts_rate", "+6%"),
+        "pitch": getattr(cfg, "tts_pitch", "+2Hz"),
         "engine": getattr(cfg, "tts_engine", "auto"),
+        "engine_used": getattr(voice_mgr.tts, "last_used_engine", "") if ok else "",
+        "model_used": getattr(voice_mgr.tts, "last_used_model", "") if ok else "",
         "text": sample,
     }
 
