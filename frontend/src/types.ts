@@ -151,6 +151,8 @@ export interface SystemHealth {
   silero_vad_ready?: boolean;
   whisper_model_ready?: boolean;
   piper_voice_ready?: boolean;
+  gemini_voice_pack_ready?: boolean;
+  gemini_voice_pack_count?: number;
   tts_engine?: string;
   audio_devices?: {
     input_name: string;

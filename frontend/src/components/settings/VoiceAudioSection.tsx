@@ -54,6 +54,30 @@ function formatSignedOffset(value: number, unit: "%" | "Hz"): string {
   return `${value >= 0 ? "+" : ""}${value}${unit}`;
 }
 
+const DEMO_OFFLINE_PRESETS: { id: string; label: string; text?: string }[] = [
+  { id: "greet", label: "الترحيب الرسمي" },
+  {
+    id: "identity",
+    label: "أنا سوني (تعريف)",
+    text: "أنا سوني، مساعدتك الذكية المصرية! بسمعك، بفهم الشاشة معاك، وبنفذ معاك الشغل خطوة بخطوة.",
+  },
+  {
+    id: "story",
+    label: "قصة سوني للعرض",
+    text: "خليني أحكيلكم عن طالب. طالب فاهم، شاطر، بس الدنيا كانت كتير عليه.\nمحاضرات، وتكاليف، وشغل بيتراكم، وكل يوم يقول «بكرة أعملها»… وبكرة يبقى امبارح.\nيوم من الأيام قعد على اللابتوب بعد نص الليل، والعرض بتاعه لسه صفحة بيضا.\nبص على الشاشة وقال: أنا مش هخلص.\nوأنا كنت قاعدة معاه على الشاشة دي.\nما عملتش مكانه… عملت معاه. فكرنا سوا، رتبنا اللي مبعزق، وجهزنا اللي ناقص خطوة خطوة.\nصحى الصبح، العرض جاهز، والملفات مترتبة، وراح الكلية وهو مش شايل هم حاجة.\nأنا سوني. ولسه معاه… ومعاكم.",
+  },
+  {
+    id: "capabilities",
+    label: "قدرات سوني",
+    text: "أنا أقدر أفتحلك البرامج، أرتب ملفاتك، أبحثلك على الويب، وأعملك عروض وملفات كاملة — قولي بس تحب نبدأ بإيه!",
+  },
+  {
+    id: "offline",
+    label: "جاهزية الأوفلاين",
+    text: "حتى لو النت قطع، أنا لسه معاك وبشتغل محلياً بأقصى سرعة عشان الديمو يكمل من غير أي عطل!",
+  },
+];
+
 export function VoiceAudioSection({
   settings,
   micLevel,
@@ -115,11 +139,22 @@ export function VoiceAudioSection({
     }
   };
 
-  const handleTestVoice = async () => {
+  const handleTestVoice = async (customText?: string) => {
     if (testingVoice) return;
     setTestingVoice(true);
     setVoiceTestMsg("سوني بتتكلم دلوقتي...");
     try {
+      const reqBody: Record<string, string> = {
+        voice_gender: settings.voice_gender || "female",
+        tts_engine: settings.tts_engine || "auto",
+        gemini_tts_voice: activeGeminiVoice,
+        voice_style: settings.voice_style || "soft-lively",
+        tts_rate: activeRateStr,
+        tts_pitch: activePitchStr,
+      };
+      if (customText) {
+        reqBody.text = customText;
+      }
       const d = await apiJson<{
         ok?: boolean;
         voice?: string;
@@ -132,22 +167,16 @@ export function VoiceAudioSection({
       }>("/audio/test-voice", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          voice_gender: settings.voice_gender || "female",
-          tts_engine: settings.tts_engine || "auto",
-          gemini_tts_voice: activeGeminiVoice,
-          voice_style: settings.voice_style || "soft-lively",
-          tts_rate: activeRateStr,
-          tts_pitch: activePitchStr,
-        }),
+        body: JSON.stringify(reqBody),
       });
       if (d?.ok) {
         let summaryParts: string[];
         if (d.engine_used) {
+          const engLabel = d.engine_used === "gemini-pack" ? "gemini-pack (أوفلاين ✓)" : d.engine_used;
           summaryParts =
-            d.engine_used === "gemini"
+            d.engine_used === "gemini" || d.engine_used === "gemini-pack"
               ? [
-                  d.engine_used,
+                  engLabel,
                   d.voice,
                   d.model_used && d.model_used !== d.voice ? d.model_used : undefined,
                   d.style,
@@ -546,21 +575,37 @@ export function VoiceAudioSection({
         </div>
       </div>
 
-      {/* Instant Live Voice Test Bar */}
-      <div className="p-3 rounded-xl glass-subtle border border-accent/25 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2">
-          <Volume2 className="w-4 h-4 text-accent" aria-hidden="true" />
-          <span className="font-bold">تجربة صوت سوني القاهري الواضح دلوقتي</span>
-          {voiceTestMsg && <span className="text-[11px] opacity-80">{voiceTestMsg}</span>}
+      {/* Instant Live Voice Test & Offline Gemini Demo Pack Bar */}
+      <div className="p-3.5 rounded-xl glass-subtle border border-accent/25 space-y-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Volume2 className="w-4 h-4 text-accent" aria-hidden="true" />
+            <span className="font-bold">تجربة صوت سوني القاهري الواضح دلوقتي</span>
+            {voiceTestMsg && <span className="text-[11px] opacity-80">{voiceTestMsg}</span>}
+          </div>
+          <button
+            type="button"
+            disabled={testingVoice}
+            onClick={() => void handleTestVoice()}
+            className="px-4 py-1.5 rounded-xl btn-accent font-bold disabled:opacity-50"
+          >
+            {testingVoice ? "جاري النطق..." : "جرّب صوت سوني دلوقتي"}
+          </button>
         </div>
-        <button
-          type="button"
-          disabled={testingVoice}
-          onClick={() => void handleTestVoice()}
-          className="px-4 py-1.5 rounded-xl btn-accent font-bold disabled:opacity-50"
-        >
-          {testingVoice ? "جاري النطق..." : "جرّب صوت سوني دلوقتي"}
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-current/10">
+          <span className="text-[11px] opacity-75 font-semibold ml-1">باك العرض الجاهز أوفلاين (Gemini):</span>
+          {DEMO_OFFLINE_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              disabled={testingVoice}
+              onClick={() => void handleTestVoice(preset.text)}
+              className="px-2.5 py-1 rounded-lg border pill-accent text-[11px] font-bold hover:brightness-110 disabled:opacity-50"
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Open-Source Local Human Arabic Voice (Piper ONNX) */}

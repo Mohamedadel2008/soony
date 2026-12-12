@@ -1447,19 +1447,37 @@ class LLMRouter:
                 self.hub.log("warn", "router", err)
 
         latency = (time.perf_counter() - started) * 1000.0
-        if not any(
+        any_key = any(
             [
                 settings.gemini_api_key.strip(),
                 settings.groq_api_key.strip(),
                 settings.openrouter_api_key.strip(),
             ]
-        ):
+        )
+        if any_key:
+            from audio.voice_pack import match_offline_demo_reply
+
+            demo_reply = match_offline_demo_reply(
+                prompt,
+                user_name=getattr(settings, "user_name", ""),
+                gender=getattr(settings, "voice_gender", "female"),
+            )
+            if demo_reply:
+                self.hub.log("ai", "router", "Offline demo voice-pack fallback matched while providers unreachable")
+                return LLMReply(
+                    text=demo_reply,
+                    provider="offline-demo",
+                    model_used="gemini-voice-pack",
+                    speed_tier="offline",
+                    latency_ms=round(latency, 1),
+                    used_fallback=True,
+                )
+            msg = f"تعذر الاتصال بكل المزودين حالياً. التفاصيل: {' | '.join(errors[:2])}"
+        else:
             msg = (
                 "لسه مفيش مفتاح API متسجل. افتح «الإعدادات ← الذكاء والـ API» وحط مفتاح Google Gemini المجاني "
                 "من Google AI Studio (أو Groq)، أو شغّل Ollama كبديل أوفلاين."
             )
-        else:
-            msg = f"تعذر الاتصال بكل المزودين حالياً. التفاصيل: {' | '.join(errors[:2])}"
 
         self.hub.log("error", "router", msg)
         return LLMReply(

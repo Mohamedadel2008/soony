@@ -25,6 +25,7 @@ import numpy as np
 from google import genai
 from google.genai import types
 
+from audio.voice_pack import find_voice_pack_entry, get_voice_pack_status
 from config import SoonySettings
 from logging_hub import EventHub
 
@@ -56,10 +57,10 @@ GEMINI_LIVE_TTS_MODELS: tuple[str, ...] = (
 )
 
 GEMINI_TTS_MODELS: tuple[str, ...] = (
-    "gemini-2.5-flash-preview-tts",
-    "gemini-3.1-flash-tts-preview",
     "gemini-3.8-flash-tts",
+    "gemini-3.1-flash-tts-preview",
     "gemini-3.8-flash-lite-tts",
+    "gemini-2.5-flash-preview-tts",
     "gemini-2.5-pro-preview-tts",
 )
 
@@ -909,9 +910,11 @@ class TTSEngine:
         self.last_used_model: str = ""
 
     def _apply_model_cooldown(self, model_name: str, exc: Exception) -> None:
-        """Applies targeted cooldowns so blocked (400/403), missing (404), or throttled (429) endpoints fail fast."""
+        """Applies targeted cooldowns so blocked (400/403), missing (404), timed-out, or throttled (429) endpoints fail fast."""
         err_str = str(exc)
-        if (
+        if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "timed out" in err_str.lower():
+            cooldown = 300.0
+        elif (
             "INVALID_ARGUMENT" in err_str
             or "PERMISSION_DENIED" in err_str
             or re.search(r"\b(?:400|403)\b", err_str)
@@ -1212,7 +1215,29 @@ class TTSEngine:
                     except Exception as unlink_exc:
                         self.hub.log("warn", "audio", f"تعذر حذف ملف نغمة تالف ({wav_path.name}): {unlink_exc}")
 
-            # Clean Cairo Egyptian (or native English) Edge -> Piper offline ONLY (preserve 100% Gemini quota for chat & voice tests)
+            # Clean pre-rendered Gemini Voice Pack first (0 API quota, <20ms), then Edge -> Piper fallback
+            if settings.tts_engine not in {"piper", "edge"}:
+                g_voice_target, _, _ = _resolve_tts_voice(settings, text=phrase)
+                pack_entry = find_voice_pack_entry(
+                    phrase,
+                    gender=getattr(settings, "voice_gender", "female"),
+                    voice_name=g_voice_target,
+                    allow_gender_fallback=False,
+                )
+                if pack_entry is not None:
+                    try:
+                        mime = "audio/mpeg" if str(pack_entry["path"]).endswith(".mp3") else "audio/wav"
+                        pcm, sr = self.decode_audio_bytes(pack_entry["path"].read_bytes(), mime)
+                        if _accept_cue_pcm(pcm, sr):
+                            clean = normalize_tts_loudness(trim_silence_and_fade(pcm, sr))
+                            self._cue_cache[phrase] = (clean, sr)
+                            if is_ar and self._cue_pcm is None:
+                                self._cue_pcm, self._cue_sr = clean, sr
+                            continue
+                    except Exception as exc:
+                        _log.debug("Gemini pack wake cue load failed (%s): %s", phrase, exc)
+
+            # Clean Cairo Egyptian (or native English) Edge -> Piper offline fallback
             if settings.tts_engine != "piper":
                 if not mp3_path.exists():
                     try:
@@ -1304,6 +1329,57 @@ class TTSEngine:
         sfx_pcm = synthesize_sfx_pcm(kind, sample_rate=24000)
         await asyncio.to_thread(self._play_pcm, sfx_pcm, 24000, False, None, gen_token)
 
+    async def _play_bundled_voice_pack(
+        self,
+        spoken_text: str,
+        settings: SoonySettings,
+        gen_token: int | None = None,
+        *,
+        allow_gender_fallback: bool = True,
+    ) -> bool:
+        """Plays a matching pre-rendered Gemini WAV clip instantaneously from local assets if present."""
+        if self._is_aborted(gen_token):
+            return False
+        g_voice_target, _, _ = _resolve_tts_voice(settings, text=spoken_text)
+        entry = find_voice_pack_entry(
+            spoken_text,
+            gender=getattr(settings, "voice_gender", "female"),
+            voice_name=g_voice_target,
+            allow_gender_fallback=allow_gender_fallback,
+        )
+        if entry is None:
+            return False
+        try:
+            raw_bytes = await asyncio.to_thread(entry["path"].read_bytes)
+            if self._is_aborted(gen_token):
+                return False
+            mime = "audio/mpeg" if str(entry["path"]).endswith(".mp3") else "audio/wav"
+            pcm, sr = self.decode_audio_bytes(raw_bytes, mime)
+            if pcm.size == 0 or self._is_aborted(gen_token):
+                return False
+            ok = await asyncio.to_thread(self._play_pcm, pcm, sr, True, None, gen_token)
+            if ok:
+                self.last_used_engine = "gemini-pack"
+                self.last_used_model = str(entry.get("model") or entry.get("voice") or "Leda")
+            return ok
+        except Exception as exc:
+            _log.debug("Bundled Gemini voice pack playback failed (%s): %s", entry.get("id"), exc)
+            return False
+
+    @staticmethod
+    def _should_use_pack_first(settings: SoonySettings) -> bool:
+        """Uses instant local Gemini pack first only when engine='auto' with default Cairo voice & near-default sliders."""
+        if getattr(settings, "tts_engine", "auto") != "auto":
+            return False
+        gender = getattr(settings, "voice_gender", "female")
+        style = getattr(settings, "voice_style", "soft-lively")
+        g_voice = str(getattr(settings, "gemini_tts_voice", "") or "").strip()
+        r_val = _parse_signed_int(getattr(settings, "tts_rate", "+6%"), 6)
+        p_val = _parse_signed_int(getattr(settings, "tts_pitch", "+2Hz"), 2)
+        if gender == "male":
+            return g_voice in {"", "Achird"} and style in {"soft-lively", "natural"} and -1 <= r_val <= 4 and -2 <= p_val <= 2
+        return g_voice in {"", "Leda"} and style == "soft-lively" and 3 <= r_val <= 8 and 0 <= p_val <= 4
+
     async def _speak_single_segment(
         self,
         spoken_text: str,
@@ -1343,6 +1419,15 @@ class TTSEngine:
                         return False
                     self.hub.log("warn", "audio", f"تعذر النطق بصوت Piper المحلي: {exc}")
 
+        # 1b. Instant pre-rendered Gemini pack for matching fixed demo/greeting/intro clips
+        if self._should_use_pack_first(settings):
+            if await self._play_bundled_voice_pack(
+                spoken_text, settings, gen_token=gen_token, allow_gender_fallback=False
+            ):
+                return True
+            if self._is_aborted(gen_token):
+                return False
+
         # 2. Dedicated Gemini TTS models FIRST
         if engine in {"auto", "gemini"} and settings.gemini_api_key.strip():
             now = time.monotonic()
@@ -1381,10 +1466,19 @@ class TTSEngine:
                 except Exception as exc:
                     if self._is_aborted(gen_token):
                         return False
-                    _log.debug("Gemini Live backup unavailable (%s); falling back to Edge Salma", exc)
+                    _log.debug("Gemini Live backup unavailable (%s); falling back to offline pack / Edge", exc)
 
         if self._is_aborted(gen_token):
             return False
+
+        # 2c. Bundled Gemini Voice Pack offline/delay fallback BEFORE synthetic Edge or robotic Piper
+        if engine in {"auto", "gemini"}:
+            if await self._play_bundled_voice_pack(
+                spoken_text, settings, gen_token=gen_token, allow_gender_fallback=True
+            ):
+                return True
+            if self._is_aborted(gen_token):
+                return False
 
         # 3. Pipelined Cairo Egyptian / Native World Language Microsoft Edge TTS
         sentences = split_tts_sentences(_format_egyptian_tts_text(spoken_text, for_engine="edge"))
@@ -1978,6 +2072,8 @@ class TTSEngine:
             player_fut: asyncio.Future[None] | None = None
             stream_state: dict[str, Any] = {}
             try:
+                first_chunk = True
+                ttfa_deadline = time.monotonic() + 10.0
                 stream = await asyncio.wait_for(
                     client.aio.models.generate_content_stream(
                         model=model_name,
@@ -1991,11 +2087,16 @@ class TTSEngine:
                             ),
                         ),
                     ),
-                    timeout=28.0,
+                    timeout=10.0,
                 )
-                first_chunk = True
-                async for ch in stream:
+                async_iter = stream.__aiter__()
+                while True:
                     if self._is_aborted(gen_token):
+                        break
+                    chunk_wait = max(0.5, ttfa_deadline - time.monotonic()) if first_chunk else 15.0
+                    try:
+                        ch = await asyncio.wait_for(async_iter.__anext__(), timeout=chunk_wait)
+                    except StopAsyncIteration:
                         break
                     candidates = getattr(ch, "candidates", None) or []
                     if not candidates:

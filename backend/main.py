@@ -42,7 +42,8 @@ from agent.downloader import (
 from agent.launcher import discover_installed_apps, open_anything_on_device
 from agent.safety import SafetyGate
 from agent.web_search import web_search_and_fact_check
-from audio.manager import VoiceManager, is_app_quit_command, is_camera_vision_query, is_stop_command
+from audio.manager import VoiceManager
+from audio.voice_pack import get_voice_pack_status, is_app_quit_command, is_camera_vision_query, is_stop_command
 from config import SettingsManager, get_app_version, get_outputs_dir, get_repo_root
 from logging_hub import EventHub
 from powershell import open_powershell_visible, run_powershell_capture
@@ -783,6 +784,8 @@ async def get_health() -> dict[str, Any]:
         "silero_vad_ready": voice_mgr.vad.is_ready,
         "whisper_model_ready": voice_mgr.stt.is_whisper_ready(getattr(cfg, "offline_stt_model", "base")),
         "piper_voice_ready": voice_mgr.tts.is_piper_voice_ready(getattr(cfg, "piper_voice_id", "arabic-female")),
+        "gemini_voice_pack_ready": bool(get_voice_pack_status().get("ready")),
+        "gemini_voice_pack_count": int(get_voice_pack_status().get("count") or 0),
         "tts_engine": getattr(cfg, "tts_engine", "auto"),
         "agent_running": cua_agent.is_running,
         "app_quitting": _app_quit_requested,
