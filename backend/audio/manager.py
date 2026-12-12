@@ -1208,6 +1208,7 @@ class VoiceManager:
         self._audio_thread: threading.Thread | None = None
         self._frame_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=120)
         self._active_voice_session_id: str | None = None
+        self._voice_retry_prompted = False
         self._last_level_broadcast = 0.0
         self._last_emitted_level = 0.0
         self._barge_in_triggered = False
@@ -1666,6 +1667,7 @@ class VoiceManager:
         """Runs initial wake turn + 30s follow-up loop with polite check-in before standby."""
         self._in_turn.set()
         self._cancel_turn.clear()
+        self._voice_retry_prompted = False  # one-shot "please repeat" prompt fires at most once per wake session
         is_first_turn = True
         asked_followup = False
 
@@ -1929,7 +1931,78 @@ class VoiceManager:
                 self.hub.set_phase("standby")
             return False
         if not is_valid_spoken_transcript(transcript):
-            if is_retry_hint:
+            # One-shot recovery: on an audible wake/addressed turn whose speech we could
+            # not comprehend, ask the user once to repeat (spoken only when voice replies are on).
+            if (
+                is_retry_hint
+                and has_speech
+                and clip_rms >= 0.0055
+                and not self._voice_retry_prompted
+                and not self._cancel_turn.is_set()
+            ):
+                self._voice_retry_prompted = True
+                raw_tr = transcript or ""
+                has_arabic = bool(re.search(r"[\u0600-\u06FF]", raw_tr))
+                has_latin = bool(re.search(r"[A-Za-z]", raw_tr))
+                wants_english = (has_latin and not has_arabic) or (
+                    not has_latin
+                    and not has_arabic
+                    and getattr(self.wake, "last_wake_language", "ar") == "en"
+                )
+                if wants_english:
+                    retry_line = "Sorry, I couldn't hear you clearly — could you say that once more?"
+                else:
+                    retry_line = "معلش مسمعتكش بوضوح، ممكن تقولها تاني؟"
+                if not self._cancel_turn.is_set():
+                    try:
+                        if not settings.incognito:
+                            sid = self._active_voice_session_id
+                            if not sid:
+                                default_session_getter = getattr(self.db, "get_or_create_default_session", None)
+                                if callable(default_session_getter):
+                                    sid = default_session_getter()["id"]
+                                else:
+                                    sid = self.db.create_session(title="محادثة صوتية")["id"]
+                            a_msg = self.db.add_message(
+                                session_id=sid,
+                                role="assistant",
+                                content=retry_line,
+                                provider="soony-system",
+                                model_used="voice-retry",
+                                speed_tier="fast",
+                                latency_ms=1.0,
+                                has_screen=False,
+                            )
+                            self.hub.broadcast("chat_message", a_msg)
+                        else:
+                            self.hub.broadcast(
+                                "chat_message",
+                                {
+                                    "id": f"voice-retry-{int(time.time() * 1000)}",
+                                    "session_id": self._active_voice_session_id or "incognito-session",
+                                    "role": "assistant",
+                                    "content": retry_line,
+                                    "provider": "soony-system",
+                                    "model_used": "voice-retry",
+                                    "speed_tier": "fast",
+                                    "latency_ms": 1.0,
+                                    "has_screen": False,
+                                },
+                            )
+                    except Exception as exc:
+                        self.hub.log("warn", "audio", f"تعذر حفظ رسالة إعادة المحاولة الصوتية: {exc}")
+                if getattr(settings, "voice_reply_enabled", False) and not self._cancel_turn.is_set():
+                    try:
+                        self.hub.set_phase("speaking", "مسمعتكش بوضوح...")
+                        await self.tts.speak(retry_line, settings)
+                    except Exception as exc:
+                        self.hub.log("warn", "audio", f"تعذر نطق رسالة إعادة المحاولة الصوتية: {exc}")
+                    finally:
+                        self._drain_frames()
+                if not self._is_agent_busy():
+                    self.hub.set_phase("listening", "قولي تاني...")
+                return True
+            if is_retry_hint and not self._voice_retry_prompted:
                 self.hub.log("warn", "stt", "الصوت مكانش واضح — جرب تقولي تاني")
                 self.hub.broadcast("toast", {"kind": "warn", "text": "مسمعتكش بوضوح — جرب تقولي تاني"})
             if not self._is_agent_busy():
