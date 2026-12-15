@@ -437,6 +437,9 @@ class SkillRegistry:
             SkillSpec("accounts.telegram_send", "accounts", "إرسال رسالة عبر Telegram Bot", "يرسل تنبيهات أو رسائل مباشرة على تليجرام من البوت المربوط", ("ابعت رسالة تليجرام", "telegram send"), args_hint="chat_id|الرسالة (أو الرسالة فقط)"),
             SkillSpec("accounts.webhook_post", "accounts", "النشر على Discord أو Slack", "يرسل تحديثات أو رسائل مباشرة لقنوات Discord أو Slack عبر Webhook المربوط", ("انشر على ديسكورد", "post discord slack"), args_hint="discord|الرسالة أو slack|الرسالة"),
             SkillSpec("accounts.notion_append", "accounts", "إنشاء صفحة أو بحث في Notion", "يضيف صفحة جديدة في قاعدة Notion المربوطة أو يبحث في صفحاتك", ("سجل في نوشن", "notion append"), args_hint="العنوان|المحتوى أو search:كلمة"),
+            SkillSpec("accounts.instabox_boxes", "accounts", "عرض صناديق InstaBox السحابية", "يعرض صناديق Linux السحابية المتاحة وحالتها في حساب InstaBox المربوط", ("هات صناديق انستابوكس", "instabox boxes"), args_hint="اختياري"),
+            SkillSpec("accounts.instabox_exec", "accounts", "تنفيذ أمر داخل صندوق InstaBox", "ينفذ أوامر Linux وبناء واختبار المشاريع عن بُعد داخل صندوق InstaBox", ("شغل على انستابوكس", "instabox exec"), args_hint="اسم_الصندوق|الأمر أو الأمر فقط"),
+            SkillSpec("accounts.instabox_create", "accounts", "إنشاء صندوق InstaBox سحابي جديد", "ينشئ صندوق Linux جديد جاهز بالأدوات السحابية عبر حساب InstaBox", ("انشئ صندوق انستابوكس", "instabox create"), args_hint="الاسم (اختياري)|القالب"),
             # AI Image Generator, Code Inspector/Patcher & Game/App DirectInput Control (4)
             SkillSpec("creative.generate_image", "tools", "توليد ورسم الصور بالذكاء الاصطناعي", "يرسم وينتج أي صورة جديدة بالذكاء الاصطناعي ويحفظها بدقة عالية", ("اعملي صورة عن الفضاء", "ارسمي لوجو مودرن", "generate image"), args_hint="وصف الصورة المطلوب توليدها"),
             SkillSpec("code.inspect_file", "tools", "قراءة وتحليل ملفات الكود", "يقرأ أي ملف كود برمجي بأرقام الأسطر ويستخرج الدوال والكلاسات والهيكل", ("اقرأ ملف الكود", "inspect code"), args_hint="مسار ملف الكود"),
@@ -750,6 +753,12 @@ class SkillRegistry:
         m_gh_repos = re.fullmatch(r"(?:هات\s+مستودعاتي(?:\s+على\s+جيت\s*هاب)?|my\s+github\s+repos|مستودعات\s+حسابي)", raw.strip(), flags=re.I)
         if m_gh_repos:
             return "accounts.github_repos", {}
+        m_ib_boxes = re.fullmatch(r"(?:هات\s+صناديق\s+(?:انستابوكس|instabox)|instabox\s+boxes|صناديق\s+انستابوكس)", raw.strip(), flags=re.I)
+        if m_ib_boxes:
+            return "accounts.instabox_boxes", {}
+        m_ib_exec = re.search(r"^(?:شغل\s+على\s+(?:انستابوكس|instabox)|نفذ\s+على\s+(?:انستابوكس|instabox)|instabox\s+exec)\s+(.+)$", raw.strip(), flags=re.I)
+        if m_ib_exec:
+            return "accounts.instabox_exec", {"cmd": m_ib_exec.group(1).strip()}
         m_gmail_s = re.search(r"^(?:دور\s+في\s+(?:الإيميل|الايميل|جيميل|gmail)\s+عن|search\s+gmail)\s+(.+)$", raw.strip(), flags=re.I)
         if m_gmail_s:
             return "accounts.gmail_search", {"query": m_gmail_s.group(1).strip()}

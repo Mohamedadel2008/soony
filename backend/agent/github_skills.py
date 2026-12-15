@@ -344,6 +344,29 @@ def execute_github_mega_skill(
                     content = str(p.get("content") or (parts[1] if len(parts) >= 2 else raw_input)).strip()
                     res = _run_async_sync(execute_account_action("notion", "create_page", {"title": title, "content": content}, db, settings))
                 return {"ok": bool(res.get("ok")), "skill_id": skill_id, "text": str(res.get("text") or "")}
+
+            if skill_id == "accounts.instabox_boxes":
+                res = _run_async_sync(execute_account_action("instabox", "list_boxes", {}, db, settings))
+                return {"ok": bool(res.get("ok")), "skill_id": skill_id, "machines": res.get("machines", []), "text": str(res.get("text") or "")}
+
+            if skill_id == "accounts.instabox_exec":
+                parts = _split_pipe(raw_input, 2)
+                if p.get("cmd"):
+                    box_name = str(p.get("box") or "").strip()
+                    cmd = str(p.get("cmd") or "").strip()
+                elif len(parts) == 2 and parts[0].strip() and " " not in parts[0].strip():
+                    box_name, cmd = parts[0].strip(), parts[1].strip()
+                else:
+                    box_name, cmd = str(p.get("box") or "").strip(), raw_input.strip()
+                res = _run_async_sync(execute_account_action("instabox", "exec", {"box": box_name, "cmd": cmd, "cwd": p.get("cwd", "")}, db, settings))
+                return {"ok": bool(res.get("ok")), "skill_id": skill_id, "text": str(res.get("text") or "")}
+
+            if skill_id == "accounts.instabox_create":
+                parts = _split_pipe(raw_input, 2)
+                name = str(p.get("name") or (parts[0] if parts and parts[0] else "")).strip()
+                tmpl = str(p.get("template") or (parts[1] if len(parts) >= 2 and parts[1] else "agent-browser")).strip()
+                res = _run_async_sync(execute_account_action("instabox", "create_box", {"name": name, "template": tmpl}, db, settings))
+                return {"ok": bool(res.get("ok")), "skill_id": skill_id, "text": str(res.get("text") or "")}
         finally:
             if should_close:
                 db.close()

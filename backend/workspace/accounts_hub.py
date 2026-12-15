@@ -56,6 +56,17 @@ ACCOUNT_CATALOG: tuple[dict[str, Any], ...] = (
         "capabilities_ar": "عرض مستودعاتك، فتح Issues، التعليق على PRs، إنشاء Gists، قراءة الكود، واستنساخ المشاريع",
     },
     {
+        "provider": "instabox",
+        "display_name": "InstaBox",
+        "category": "developer",
+        "auth_kind": "api+browser",
+        "fields": [
+            {"key": "api_key", "label": "InstaBox API Key (ibk_...)", "secret": True, "placeholder": "ibk_..."},
+        ],
+        "login_url": "https://dashboard.instabox.sh/api-keys",
+        "capabilities_ar": "إنشاء وإدارة صناديق Linux السحابية، تنفيذ الأوامر عن بُعد، وبناء واختبار المشاريع عبر InstaBox",
+    },
+    {
         "provider": "telegram",
         "display_name": "Telegram",
         "category": "messaging",
@@ -462,6 +473,22 @@ async def verify_connected_account(
             db.mark_account_checked(key, "error")
             return {"ok": False, "provider": key, "detail": f"HTTP {r.status_code}"}
 
+        if key == "instabox":
+            tok = str(creds.get("api_key") or creds.get("token") or os.environ.get("INSTABOX_API_KEY") or "").strip()
+            if not tok:
+                return {"ok": False, "provider": key, "detail": "أدخل InstaBox API Key (ibk_...) أولاً"}
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                r = await client.get(
+                    "https://api.instabox.sh/v1/machines",
+                    headers={"X-API-Key": tok},
+                )
+            if r.status_code == 200:
+                machines = (r.json() or {}).get("machines") or []
+                db.mark_account_checked(key, "verified", {"boxes_count": len(machines)})
+                return {"ok": True, "provider": key, "detail": f"متصل بحساب InstaBox ({len(machines)} صندوق)"}
+            db.mark_account_checked(key, "error")
+            return {"ok": False, "provider": key, "detail": f"HTTP {r.status_code}"}
+
         if key == "telegram":
             bot = creds.get("bot_token", "")
             if not bot:
@@ -676,6 +703,75 @@ async def execute_account_action(
             if r.status_code in {200, 201}:
                 return {"ok": True, "url": r.json().get("url", ""), "text": f"تم إنشاء صفحة «{title}» في Notion بنجاح!"}
             return {"ok": False, "text": f"تعذر النشر في Notion (HTTP {r.status_code}): {r.text[:160]}"}
+
+    if key == "instabox":
+        tok = str(creds.get("api_key") or creds.get("token") or os.environ.get("INSTABOX_API_KEY") or "").strip()
+        if not tok:
+            return {"ok": False, "text": "اربط InstaBox API Key (ibk_...) من «ربط الحسابات» أولاً."}
+        ib_headers = {"X-API-Key": tok}
+        base_api = "https://api.instabox.sh/v1"
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            if act == "list_boxes":
+                r = await client.get(f"{base_api}/machines", headers=ib_headers)
+                if r.status_code != 200:
+                    return {"ok": False, "text": f"تعذر جلب صناديق InstaBox (HTTP {r.status_code})"}
+                machines = (r.json() or {}).get("machines") or []
+                lines = [
+                    f"- {m.get('name')} ({m.get('id')}) — {m.get('state')} · "
+                    f"{m.get('vcpus') or (m.get('spec') or {}).get('vcpus')} vCPU / "
+                    f"{m.get('memMiB') or (m.get('spec') or {}).get('memMiB')} MiB"
+                    for m in machines[:15]
+                ]
+                return {"ok": True, "machines": machines, "text": "\n".join(lines) or "لا توجد صناديق InstaBox حالياً."}
+
+            if act == "create_box":
+                payload_b: dict[str, Any] = {"templateId": str(params.get("template") or "agent-browser").strip()}
+                if params.get("name"):
+                    payload_b["name"] = str(params["name"]).strip()
+                r = await client.post(f"{base_api}/machines", headers=ib_headers, json=payload_b)
+                if r.status_code in {200, 201, 202}:
+                    m = (r.json() or {}).get("machine") or r.json() or {}
+                    return {"ok": True, "machine": m, "text": f"تم إنشاء صندوق InstaBox: {m.get('name') or m.get('id')}"}
+                return {"ok": False, "text": f"تعذر إنشاء الصندوق (HTTP {r.status_code}): {r.text[:200]}"}
+
+            if act in {"exec", "start", "stop", "suspend", "resume"}:
+                target = str(params.get("box") or "").strip()
+                r_list = await client.get(f"{base_api}/machines", headers=ib_headers)
+                if r_list.status_code != 200:
+                    return {"ok": False, "text": f"تعذر قراءة الصناديق (HTTP {r_list.status_code})"}
+                machines = (r_list.json() or {}).get("machines") or []
+                box_obj = None
+                if target:
+                    box_obj = next((m for m in machines if m.get("id") == target or m.get("name") == target), None)
+                elif machines:
+                    box_obj = next((m for m in machines if m.get("state") == "running"), machines[0])
+                if not box_obj:
+                    return {"ok": False, "text": "لم يتم العثور على صندوق InstaBox مطابق."}
+                box_id = str(box_obj["id"])
+                if act == "exec":
+                    cmd = str(params.get("cmd") or "").strip()
+                    if not cmd:
+                        return {"ok": False, "text": "اكتب الأمر المطلوب تنفيذه على InstaBox."}
+                    body_ex: dict[str, Any] = {"cmd": cmd}
+                    if params.get("cwd"):
+                        body_ex["cwd"] = str(params["cwd"]).strip()
+                    r_ex = await client.post(f"{base_api}/machines/{box_id}/exec", headers=ib_headers, json=body_ex)
+                    if r_ex.status_code != 200:
+                        return {"ok": False, "text": f"فشل تنفيذ الأمر على InstaBox (HTTP {r_ex.status_code}): {r_ex.text[:200]}"}
+                    ex_data = r_ex.json() or {}
+                    out_txt = (ex_data.get("stdout") or "") + (f"\n[stderr]\n{ex_data.get('stderr')}" if ex_data.get("stderr") else "")
+                    code = int(ex_data.get("exitCode", 0))
+                    return {
+                        "ok": code == 0,
+                        "exitCode": code,
+                        "stdout": ex_data.get("stdout", ""),
+                        "stderr": ex_data.get("stderr", ""),
+                        "text": f"[{box_obj.get('name')} exit={code}]\n{out_txt.strip() or '(بدون مخرجات)'}"[:3500],
+                    }
+                r_act = await client.post(f"{base_api}/machines/{box_id}/{act}", headers=ib_headers)
+                if r_act.status_code in {200, 202}:
+                    return {"ok": True, "text": f"تم إرسال أمر {act} للصندوق {box_obj.get('name')}."}
+                return {"ok": False, "text": f"فشل {act} على InstaBox (HTTP {r_act.status_code}): {r_act.text[:160]}"}
 
     if act == "open_account" or (_CATALOG_MAP.get(key, {}).get("auth_kind") == "browser"):
         return open_account_in_soony_browser(key, db)

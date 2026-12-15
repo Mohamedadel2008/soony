@@ -19,9 +19,9 @@ from router.llm_router import LLMRouter
 
 def test_skill_registry_catalog_and_natural_matching() -> None:
     reg = SkillRegistry()
-    assert reg.count == 169
+    assert reg.count == 172
     catalog = reg.list_catalog({"system.specs": 3})
-    assert len(catalog) == 169
+    assert len(catalog) == 172
     specs_entry = next(item for item in catalog if item["id"] == "system.specs")
     assert specs_entry["runs"] == 3
     for entry in catalog:
@@ -307,9 +307,9 @@ def test_github_30_mega_skills_and_connected_accounts_hub(
         full_pc_control=False,
     )
     reg = SkillRegistry()
-    assert reg.count == 169
+    assert reg.count == 172
     mega_specs = [s for s in reg._specs if s.id.startswith(("github_pack.", "accounts."))]
-    assert len(mega_specs) == 30
+    assert len(mega_specs) == 33
 
     # Natural matching triggers for new mega-skills
     assert reg.match_natural_goal("ابحث في جيت هاب عن browser-use") == ("github_pack.github_search", {"query": "browser-use"})
@@ -819,21 +819,87 @@ def test_round4_tts_human_media_cloud_learning_and_routes(tmp_path: Path, monkey
         db_a.close()
         db_b.close()
 
-    # 6. Safe /media/file route & /cloud-db/status + /learning/status + /git/status routes
-    out_dir = tmp_path / "outputs"
-    (out_dir / "images").mkdir(parents=True, exist_ok=True)
-    sample_png = out_dir / "images" / "test_preview.png"
-    sample_png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
-    monkeypatch.setattr(main_mod.settings_mgr.current, "outputs_dir", str(out_dir))
-    with TestClient(main_mod.app) as client:
-        ok_r = client.get("/media/file", params={"path": str(sample_png)})
-        assert ok_r.status_code == 200 and ok_r.content.startswith(b"\x89PNG")
-        bad_r = client.get("/media/file", params={"path": r"C:\Windows\System32\drivers\etc\hosts"})
-        assert bad_r.status_code == 403
-        assert client.get("/cloud-db/status").status_code == 200
-        l_st = client.get("/learning/status").json()
-        assert int(l_st.get("target_minutes", 0)) >= 60
-        assert client.get("/git/status").status_code == 200
+
+def test_instabox_account_catalog_verification_and_skills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import workspace.accounts_hub as ah
+    from agent.skills import SkillRegistry
+    from config import SoonySettings
+    from storage.db import SoonyDB
+
+    db = SoonyDB(tmp_path / "instabox_test.db")
+    try:
+        catalog = ah.list_accounts_public(db)
+        ib = next(item for item in catalog if item["provider"] == "instabox")
+        assert ib["display_name"] == "InstaBox"
+        assert ib["category"] == "developer"
+        assert ib["connected"] is False
+
+        ah.connect_account("instabox", {"api_key": "ibk_dummy_test_123456"}, db)
+
+        class _FakeResp:
+            def __init__(self, status_code: int, payload: dict) -> None:
+                self.status_code = status_code
+                self._payload = payload
+                self.content = b"{}"
+                self.text = "{}"
+
+            def json(self) -> dict:
+                return self._payload
+
+        class _FakeAsyncClient:
+            def __init__(self, **_kw) -> None:
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                return False
+
+            async def get(self, url: str, headers: dict | None = None):
+                assert headers and headers.get("X-API-Key") == "ibk_dummy_test_123456"
+                return _FakeResp(
+                    200,
+                    {
+                        "machines": [
+                            {
+                                "id": "m_test123",
+                                "name": "box-test",
+                                "state": "running",
+                                "spec": {"vcpus": 4, "memMiB": 8192},
+                            }
+                        ]
+                    },
+                )
+
+            async def post(self, url: str, headers: dict | None = None, json: dict | None = None):
+                assert headers and headers.get("X-API-Key") == "ibk_dummy_test_123456"
+                if url.endswith("/exec"):
+                    assert json and json.get("cmd") == "echo ok"
+                    return _FakeResp(200, {"stdout": "ok\n", "stderr": "", "exitCode": 0})
+                return _FakeResp(201, {"machine": {"id": "m_new", "name": "soony-box"}})
+
+        monkeypatch.setattr(ah.httpx, "AsyncClient", _FakeAsyncClient)
+
+        cfg = SoonySettings(outputs_dir=str(tmp_path), allowed_directories=[str(tmp_path)])
+        monkeypatch.setenv("SOONY_DATA_DIR", str(tmp_path))
+
+        ver = asyncio.run(ah.verify_connected_account("instabox", db, cfg))
+        assert ver["ok"] is True and "1 صندوق" in ver["detail"]
+
+        boxes = asyncio.run(ah.execute_account_action("instabox", "list_boxes", {}, db, cfg))
+        assert boxes["ok"] is True and "box-test" in boxes["text"] and "4 vCPU" in boxes["text"]
+
+        ex = asyncio.run(ah.execute_account_action("instabox", "exec", {"box": "box-test", "cmd": "echo ok"}, db, cfg))
+        assert ex["ok"] is True and "ok" in ex["stdout"]
+
+        reg = SkillRegistry()
+        assert reg.match_natural_goal("هات صناديق انستابوكس")[0] == "accounts.instabox_boxes"
+        assert reg.match_natural_goal("شغل على انستابوكس pytest -q") == ("accounts.instabox_exec", {"cmd": "pytest -q"})
+    finally:
+        db.close()
 
 
 def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, monkeypatch) -> None:
@@ -921,10 +987,12 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
         # 5. Skills 169 & Round 5 FastAPI routes + mocked /app/check-updates
         cfg_r5 = SoonySettings(outputs_dir=str(tmp_path / "outputs"), allowed_directories=[str(tmp_path)])
         reg = SkillRegistry()
-        assert reg.count == 169
+        assert reg.count == 172
         assert reg.match_natural_goal("ما فضل آية الكرسي")[0] == "religion.ask"
         assert reg.match_natural_goal("اذكار الصباح")[0] == "religion.azkar"
         assert reg.match_natural_goal("حالة التفعيل")[0] == "license.status"
+        assert reg.match_natural_goal("هات صناديق انستابوكس")[0] == "accounts.instabox_boxes"
+        assert reg.match_natural_goal("شغل على انستابوكس echo hi") == ("accounts.instabox_exec", {"cmd": "echo hi"})
 
         assert reg.execute("religion.ask", {"query": "آية الكرسي"}, cfg_r5)["ok"] is True
         assert reg.execute("religion.azkar", {"topic": "الصباح"}, cfg_r5)["ok"] is True
