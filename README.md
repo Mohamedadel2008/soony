@@ -1,8 +1,7 @@
-# Soony (سوني) — Personal Open-Source Windows Desktop AI Assistant
+# Soony (سوني) — Personal Windows Desktop AI Assistant
 
 Soony is an Egyptian-Arabic-first desktop AI assistant built with **Electron + React + Tailwind CSS** and a **Python (`FastAPI` + `uv` / PyInstaller)** backend.
 
-- **License:** MIT ([LICENSE](LICENSE))
 - **Current Version:** tracked in [VERSION](VERSION) (`1.4.8`)
 
 ---
