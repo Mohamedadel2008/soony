@@ -23,7 +23,7 @@ import {
   X,
 } from "lucide-react";
 import soonyOrbImg from "../../assets/soony-icon.png";
-import { apiJson, formatArabicNumber, formatArabicTime, withTokenQuery } from "../utils/api";
+import { apiJson, copyTextToClipboard, formatArabicNumber, formatArabicTime, withTokenQuery } from "../utils/api";
 import { HyperSpeedLoader } from "./HyperSpeedLoader";
 import { isDarkTheme, isVoidTheme } from "./Sidebar";
 import type {
@@ -174,9 +174,18 @@ function parseSafeSvgNode(cleanSvg: string): Element | null {
   }
 }
 
-function MermaidBlock({ code, isDark }: { code: string; isDark: boolean }) {
+function MermaidBlock({
+  code,
+  isDark,
+  onShowToast,
+}: {
+  code: string;
+  isDark: boolean;
+  onShowToast?: (msg: string) => void;
+}) {
   const [svg, setSvg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
   const svgHostRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -231,12 +240,18 @@ function MermaidBlock({ code, isDark }: { code: string; isDark: boolean }) {
         <span>مخطط تفاعلي آمن</span>
         <button
           type="button"
-          onClick={() => navigator.clipboard?.writeText(code)}
+          onClick={async () => {
+            const ok = await copyTextToClipboard(code, onShowToast, "تم نسخ كود المخطط ✓", "تعذر نسخ كود المخطط");
+            if (ok) {
+              setCopiedCode(true);
+              setTimeout(() => setCopiedCode(false), 1800);
+            }
+          }}
           aria-label="نسخ كود المخطط"
           className="inline-flex items-center gap-1 hover:opacity-100"
         >
-          <Copy className="w-3 h-3" aria-hidden="true" />
-          نسخ الكود
+          {copiedCode ? <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" /> : <Copy className="w-3 h-3" aria-hidden="true" />}
+          {copiedCode ? "تم النسخ" : "نسخ الكود"}
         </button>
       </div>
       <div ref={svgHostRef} className="rounded-xl overflow-auto max-h-80" />
@@ -299,7 +314,16 @@ function extractInlineMediaPaths(content: string): { path: string; kind: "image"
   return out;
 }
 
-function MessageContent({ content, isDark }: { content: string; isDark: boolean }) {
+function MessageContent({
+  content,
+  isDark,
+  onShowToast,
+}: {
+  content: string;
+  isDark: boolean;
+  onShowToast?: (msg: string) => void;
+}) {
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const segments = parseSegments(content);
   const mediaItems = extractInlineMediaPaths(content);
   return (
@@ -313,7 +337,7 @@ function MessageContent({ content, isDark }: { content: string; isDark: boolean 
                 isDark ? "bg-slate-950/60 border-white/15" : "bg-white/90 border-sky-200"
               }`}
             >
-              <MermaidBlock code={seg.code} isDark={isDark} />
+              <MermaidBlock code={seg.code} isDark={isDark} onShowToast={onShowToast} />
             </div>
           );
         }
@@ -324,12 +348,18 @@ function MessageContent({ content, isDark }: { content: string; isDark: boolean 
                 <span>{seg.lang || "كود"}</span>
                 <button
                   type="button"
-                  onClick={() => navigator.clipboard?.writeText(seg.code)}
+                  onClick={async () => {
+                    const ok = await copyTextToClipboard(seg.code, onShowToast, "تم نسخ الكود للحافظة ✓", "تعذر نسخ الكود");
+                    if (ok) {
+                      setCopiedIdx(i);
+                      setTimeout(() => setCopiedIdx((cur) => (cur === i ? null : cur)), 1800);
+                    }
+                  }}
                   aria-label="نسخ الكود"
                   className="inline-flex items-center gap-1 hover:text-white transition-colors"
                 >
-                  <Copy className="w-3 h-3" aria-hidden="true" />
-                  نسخ
+                  {copiedIdx === i ? <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" /> : <Copy className="w-3 h-3" aria-hidden="true" />}
+                  {copiedIdx === i ? "تم النسخ" : "نسخ"}
                 </button>
               </div>
               <pre
@@ -497,9 +527,12 @@ export function ChatView({
   const [showPersonaHint, setShowPersonaHint] = useState(true);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [capturingCamera, setCapturingCamera] = useState(false);
   const [attachment, setAttachment] = useState<{ name: string; base64: string } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const cancelledTurnRef = useRef<boolean>(false);
 
   const isDark = isDarkTheme(settings?.theme);
@@ -595,6 +628,11 @@ export function ChatView({
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!input.trim() && !attachment && !busyGenerating) {
+      inputRef.current?.focus();
+      onShowToast("اكتب سؤالك أو أرفق ملفاً أولاً");
+      return;
+    }
     await sendDirect(input);
   };
 
@@ -623,7 +661,9 @@ export function ChatView({
     }
   };
 
-  const handleReadAloud = async (text: string) => {
+  const handleReadAloud = async (msgId: string, text: string) => {
+    if (speakingMsgId) return;
+    setSpeakingMsgId(msgId);
     try {
       await apiJson("/voice/speak", {
         method: "POST",
@@ -632,6 +672,8 @@ export function ChatView({
       });
     } catch (err) {
       onShowToast(err instanceof Error && err.message ? err.message : "تعذر تشغيل القراءة الصوتية");
+    } finally {
+      setSpeakingMsgId(null);
     }
   };
 
@@ -876,9 +918,18 @@ export function ChatView({
                 return (
                   <div
                     key={s.id}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => {
                       setActiveSessionId(s.id);
                       setShowHistory(false);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setActiveSessionId(s.id);
+                        setShowHistory(false);
+                      }
                     }}
                     className={`group flex items-center justify-between gap-3 px-4 py-3.5 rounded-[18px] border text-xs cursor-pointer transition-all ${
                       isActive
@@ -935,6 +986,7 @@ export function ChatView({
                       onClick={() => {
                         if (card.prompt.endsWith(": ")) {
                           setInput(card.prompt);
+                          inputRef.current?.focus();
                         } else {
                           void sendDirect(card.prompt);
                         }
@@ -974,7 +1026,7 @@ export function ChatView({
                     }`}
                   >
                     <div className="whitespace-pre-wrap">
-                      <MessageContent content={m.content} isDark={isDark} />
+                      <MessageContent content={m.content} isDark={isDark} onShowToast={onShowToast} />
                     </div>
                     {m.role === "assistant" && !m.id.startsWith("temp-") && (
                       <div className="mt-3 pt-2.5 border-t border-current/10 space-y-2">
@@ -1016,11 +1068,12 @@ export function ChatView({
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleReadAloud(m.content)}
+                            disabled={Boolean(speakingMsgId)}
+                            onClick={() => void handleReadAloud(m.id, m.content)}
                             aria-label="قراءة الرد بصوت سوني"
-                            className="px-2.5 py-1 rounded-full chip-neutral hover:text-accent inline-flex items-center gap-1"
+                            className="px-2.5 py-1 rounded-full chip-neutral hover:text-accent inline-flex items-center gap-1 disabled:opacity-50"
                           >
-                            <Volume2 className="w-3 h-3 text-accent" aria-hidden="true" /> اسمع
+                            <Volume2 className="w-3 h-3 text-accent" aria-hidden="true" /> {speakingMsgId === m.id ? "جاري..." : "اسمع"}
                           </button>
                         </div>
 
@@ -1040,10 +1093,12 @@ export function ChatView({
                           </span>
                           <button
                             type="button"
-                            onClick={() => {
-                              navigator.clipboard?.writeText(m.content);
-                              setCopiedId(m.id);
-                              setTimeout(() => setCopiedId((cur) => (cur === m.id ? null : cur)), 1800);
+                            onClick={async () => {
+                              const ok = await copyTextToClipboard(m.content, onShowToast, "تم نسخ الرد للحافظة ✓", "تعذر نسخ الرد للحافظة");
+                              if (ok) {
+                                setCopiedId(m.id);
+                                setTimeout(() => setCopiedId((cur) => (cur === m.id ? null : cur)), 1800);
+                              }
                             }}
                             aria-label="نسخ الرد"
                             className="inline-flex items-center gap-1 font-semibold hover:text-accent transition-colors"
@@ -1186,7 +1241,10 @@ export function ChatView({
 
                 <button
                   type="button"
+                  disabled={capturingCamera}
                   onClick={async () => {
+                    if (capturingCamera) return;
+                    setCapturingCamera(true);
                     try {
                       const d = await apiJson<{ ok?: boolean; image_base64?: string; error?: string }>(
                         "/camera/capture",
@@ -1203,12 +1261,14 @@ export function ChatView({
                       onShowToast(
                         err instanceof Error && err.message ? err.message : "تعذر الاتصال بالكاميرا"
                       );
+                    } finally {
+                      setCapturingCamera(false);
                     }
                   }}
-                  className="px-3 py-1 rounded-full font-semibold inline-flex items-center gap-1 opacity-80 hover:opacity-100"
+                  className="px-3 py-1 rounded-full font-semibold inline-flex items-center gap-1 opacity-80 hover:opacity-100 disabled:opacity-50"
                 >
                   <Camera className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
-                  كاميرا
+                  {capturingCamera ? "جاري..." : "كاميرا"}
                 </button>
 
                 {attachment && (
@@ -1230,6 +1290,7 @@ export function ChatView({
 
             <div className="flex items-center gap-2">
               <input
+                ref={inputRef}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onPaste={handlePaste}

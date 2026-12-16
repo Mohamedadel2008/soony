@@ -991,13 +991,14 @@ def test_tts_v3_wake_cue_quota_cooldown_ellipsis_and_engine_telemetry(
     assert 50.0 <= tts._model_cooldowns["m-429"] - before <= 65.0
     assert "m-safe" not in tts._model_cooldowns
 
-    # 3. warm_wake_cue uses Edge/Piper ONLY with zero Gemini TTS or Live calls
+    # 3. warm_wake_cue hits bundled Gemini Voice Pack (0 Gemini & 0 Edge calls) for default cues,
+    #    and falls back cleanly to Edge/Piper for custom phrases when Gemini API key is empty
     gem_calls: list[str] = []
     edge_calls: list[str] = []
 
     async def fail_if_gemini(*_a, **_kw):
         gem_calls.append("gemini")
-        raise AssertionError("warm_wake_cue must not consume Gemini quota")
+        raise AssertionError("warm_wake_cue must not consume Gemini quota for bundled or keyless cues")
 
     async def fake_edge_cue(text: str, **_kw) -> bytes:
         edge_calls.append(text)
@@ -1018,8 +1019,18 @@ def test_tts_v3_wake_cue_quota_cooldown_ellipsis_and_engine_telemetry(
     )
     asyncio.run(tts.warm_wake_cue(wake_cfg))
     assert gem_calls == []
-    assert len(edge_calls) >= 1
+    assert edge_calls == []
     assert "معاك يا حبي" in tts._cue_cache
+
+    custom_cfg = SoonySettings(
+        gemini_api_key="",
+        tts_engine="auto",
+        wake_cue_variants=["تحت أمرك يا فندم دلوقتي"],
+    )
+    asyncio.run(tts.warm_wake_cue(custom_cfg))
+    assert gem_calls == []
+    assert len(edge_calls) >= 1
+    assert "تحت أمرك يا فندم دلوقتي" in tts._cue_cache
 
     # 4. last_used_engine and last_used_model record active Edge engine + model on speak()
     async def fake_edge_pcm(_text: str, _settings: SoonySettings, gen_token: int | None = None):
@@ -1120,6 +1131,153 @@ def test_v1413_gendered_voices_cairo_acting_and_msa_bridges(tmp_path: Path) -> N
     assert "لِيه" in edge_cairo
     assert "أَهْلاً بِيْك" in edge_cairo
     assert _format_egyptian_tts_text(msa_sample, for_engine="gemini") == msa_sample
+
+
+def test_v1415_unified_gemini_voice_pack_streaming_and_fast_turn_dispatch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import inspect
+    import queue as py_queue
+    from audio.tts import TTSEngine, _format_egyptian_tts_text
+    from audio.voice_pack import find_voice_pack_entry, get_voice_pack_status, load_voice_pack
+
+    # 1. Bundled Gemini Voice Pack manifest.json ready=True & entries indexed cleanly
+    vp_status = get_voice_pack_status()
+    assert vp_status["ready"] is True
+    assert vp_status["count"] >= 21
+    pack = load_voice_pack()
+    assert len(pack["entries"]) == vp_status["count"]
+    assert find_voice_pack_entry("معاك يا حبي", gender="female") is not None
+    assert find_voice_pack_entry("Hey! I'm here.", gender="female") is not None
+
+    # 2. _cue_cache_key uses v10, purges stale cache files, and caches custom live Gemini cue once
+    hub = EventHub(log_dir=tmp_path / "v1415_logs")
+    cache_dir = tmp_path / "v1415_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    stale_cue = cache_dir / "cue_deadbeef0000.wav"
+    stale_cue.write_bytes(b"RIFF0000")
+
+    tts = TTSEngine(hub=hub, cache_dir=cache_dir)
+    cfg = SoonySettings(gemini_api_key="AIzaDummyKey", tts_engine="auto", wake_cue_variants=["معاك يا حبي"])
+    assert tts._cue_cache_key("معاك يا حبي", cfg) != tts._cue_cache_key("معاك يا حبي", SoonySettings(tts_engine="edge"))
+
+    custom_phrase = "حاضر يا باشمهندس تحت أمرك"
+    gem_synth_calls: list[str] = []
+
+    async def fake_gem_audio(text: str, _settings: SoonySettings, **_kw):
+        gem_synth_calls.append(text)
+        return b"FAKE_WAV", "audio/L16;codec=pcm;rate=24000"
+
+    monkeypatch.setattr(tts, "_synthesize_gemini_audio", fake_gem_audio)
+    monkeypatch.setattr(
+        TTSEngine,
+        "decode_audio_bytes",
+        staticmethod(lambda *_a, **_kw: (np.ones((12000, 1), dtype=np.float32) * 0.12, 24000)),
+    )
+    custom_cfg = SoonySettings(
+        gemini_api_key="AIzaDummyKey",
+        tts_engine="auto",
+        wake_cue_variants=[custom_phrase],
+        wake_cue_text=custom_phrase,
+    )
+    asyncio.run(tts.warm_wake_cue(custom_cfg))
+    assert not stale_cue.exists()
+    assert len(gem_synth_calls) == 1
+    assert custom_phrase in tts._cue_cache
+
+    # Second warm loads from persisted cue_*.wav without burning Gemini quota again
+    asyncio.run(tts.warm_wake_cue(custom_cfg))
+    assert len(gem_synth_calls) == 1
+
+    # 3. 12ms prebuffer threshold starts playback on first ~15ms PCM chunk
+    q_pcm: py_queue.Queue = py_queue.Queue()
+    prebuf: list[np.ndarray] = []
+    sr_box = [24000]
+    play_err: list[Exception] = []
+    started_players: list[int] = []
+    raw_15ms = (np.ones(int(24000 * 0.015), dtype=np.int16) * 2000).tobytes()
+
+    async def _probe_12ms_prebuffer() -> tuple[bool, int]:
+        monkeypatch.setattr(
+            tts,
+            "_start_pcm_stream_player",
+            lambda sr_b, aq, pe, gen_token=None: (started_players.append(sr_b[0]), asyncio.get_running_loop().create_future())[1],
+        )
+        _, _, started, fut = tts._enqueue_raw_pcm_bytes(
+            raw_15ms,
+            first_chunk=True,
+            mime_type="audio/L16;codec=pcm;rate=24000",
+            pending_byte=b"",
+            sr_box=sr_box,
+            prebuf=prebuf,
+            audio_q=q_pcm,
+            stream_started=False,
+            player_fut=None,
+            play_err=play_err,
+            gen_token=tts._speak_gen,
+        )
+        q_item = q_pcm.get_nowait()
+        return started and fut is not None, len(q_item)
+
+    started_ok, q_frames = asyncio.run(_probe_12ms_prebuffer())
+    assert started_ok is True
+    assert started_players == [24000]
+    assert q_frames == int(24000 * 0.015)
+    assert prebuf == []
+
+    # 4. Concurrent sentence-pipelined TTS via speak_streaming_sentences & _can_pipeline_gemini
+    long_reply = (
+        "أهلاً يا محمد دي الجملة الأولى الطويلة علشان نختبر التدفق الفوري للصوت. "
+        "ودي الجملة التانية اللي بتتجهز في الخلفية من غير أي تأخير خالص."
+    )
+    assert tts._can_pipeline_gemini(long_reply, cfg) is True
+
+    pipelined_calls: list[str] = []
+    played_lengths: list[int] = []
+
+    async def fake_pipeline_synth(text: str, _settings: SoonySettings, **_kw):
+        pipelined_calls.append(text)
+        return b"FAKE_WAV", "audio/L16;codec=pcm;rate=24000"
+
+    monkeypatch.setattr(tts, "_synthesize_gemini_audio", fake_pipeline_synth)
+    monkeypatch.setattr(tts, "_play_pcm", lambda pcm, *_a, **_kw: (played_lengths.append(len(pcm)), True)[1])
+
+    async def _gen_sentences():
+        yield "دي الجملة الأولى الجاهزة فوراً."
+        yield "ودي الجملة التانية اللي وراها."
+
+    stream_ok = asyncio.run(tts.speak_streaming_sentences(_gen_sentences(), cfg))
+    assert stream_ok is True
+    assert len(pipelined_calls) == 2
+    assert len(played_lengths) == 2
+
+    # 5. Fast turn config (silence_tail_sec <= 0.25, cooldown <= 0.5) & action-first dispatch
+    src_loop = inspect.getsource(VoiceManager._run_conversation_session)
+    m_tail = __import__("re").search(r"silence_tail_sec\s*=\s*([0-9.]+)", src_loop)
+    assert m_tail is not None and float(m_tail.group(1)) <= 0.25
+    src_agent_notify = inspect.getsource(VoiceManager._run_agent_and_notify)
+    m_cool = __import__("re").search(r"_post_task_wake_cooldown\s*=\s*time\.monotonic\(\)\s*\+\s*([0-9.]+)", src_agent_notify)
+    assert m_cool is not None and float(m_cool.group(1)) <= 0.5
+
+    vm_db = SoonyDB(tmp_path / "vm_fast.db")
+    vm_agent = ComputerUseAgent(hub=hub, router=LLMRouter(hub), safety=SafetyGate(hub))
+    vm = VoiceManager(SettingsManager(data_dir=tmp_path), hub, vm_db, LLMRouter(hub), agent=vm_agent)
+    assert should_trigger_voice_agent("اعملي تقرير عن المبيعات") is True
+    assert should_trigger_voice_agent("شغل الاختبارات") is True
+    assert should_trigger_voice_agent("هات صناديق انستابوكس") is True
+    assert should_trigger_voice_agent("يعني إيه Docker؟") is False
+    assert should_trigger_voice_agent("اشرحلي الفرق بين HTTP و HTTPS") is False
+
+    add_res = asyncio.run(vm.dispatch_direct_intent("أضف مهمة مراجعة الكود", cfg))
+    assert add_res is not None and add_res[1] == "local-workspace" and "مراجعة الكود" in add_res[0]
+    list_res = asyncio.run(vm.dispatch_direct_intent("اعرض المهام المفتوحة", cfg))
+    assert list_res is not None and list_res[1] == "local-workspace" and "مراجعة الكود" in list_res[0]
+    lic_res = asyncio.run(vm.dispatch_direct_intent("حالة التفعيل", cfg))
+    assert lic_res is not None and lic_res[1] == "soony-skills" and lic_res[2] == "license.status"
+
+    vm_db.close()
+    hub.close()
+
 
 
 

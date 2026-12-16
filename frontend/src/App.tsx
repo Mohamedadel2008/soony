@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import soonyOrbImg from "../assets/soony-icon.png";
 import { useSoonyStore } from "./store/useSoonyStore";
-import { apiFetch, apiJson, formatArabicNumber } from "./utils/api";
+import { apiFetch, apiJson, formatArabicNumber, openExternalUrl } from "./utils/api";
 import { EdgeGlowOverlay } from "./components/EdgeGlowOverlay";
 import { MiniOrbOverlay } from "./components/MiniOrbOverlay";
 import { SilentAskOverlay } from "./components/SilentAskOverlay";
@@ -402,9 +402,15 @@ export default function App() {
                 if (window.soonyDesktop?.maximizeToggle) {
                   window.soonyDesktop.maximizeToggle();
                 } else if (document.fullscreenElement) {
-                  void document.exitFullscreen?.().catch(() => {});
+                  void document.exitFullscreen?.().catch(() => {
+                    store.showToast("اضغط F11 لتغيير حجم النافذة");
+                  });
+                } else if (document.documentElement.requestFullscreen) {
+                  void document.documentElement.requestFullscreen().catch(() => {
+                    store.showToast("اضغط F11 لتكبير النافذة");
+                  });
                 } else {
-                  void document.documentElement.requestFullscreen?.().catch(() => {});
+                  store.showToast("اضغط F11 لتكبير النافذة");
                 }
               }}
               aria-label="تكبير أو استعادة النافذة"
@@ -600,6 +606,10 @@ export default function App() {
                 href={updateInfo.release_url}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openExternalUrl(updateInfo.release_url, store.showToast);
+                }}
                 className="px-3 py-1 rounded-xl btn-accent inline-flex items-center gap-1"
               >
                 فتح صفحة التحديث
@@ -660,6 +670,7 @@ export default function App() {
                     void store.sendChat(prompt);
                   }}
                   onNavigateTab={setActiveTab}
+                  onShowToast={store.showToast}
                 />
               )}
               {activeTab === "workspace" && (
@@ -725,6 +736,9 @@ export default function App() {
                   health={store.health}
                   logs={store.logs}
                   onClearLogsLocal={() => store.setLogs([])}
+                  onShowToast={store.showToast}
+                  isOnline={store.isOnline}
+                  connectionState={store.connectionState}
                 />
               )}
               {activeTab === "settings" && (

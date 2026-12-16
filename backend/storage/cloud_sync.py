@@ -255,10 +255,14 @@ class CloudSyncManager:
                     },
                 )
 
-            # 2b. Push typed license_codes (bound/locked) and license_violations to central license tables
+            # 2b. Push typed license_codes (bound on this device) and license_violations to central license tables
             lic_upserts: dict[str, dict[str, Any]] = {}
             for lc in snapshot.get("license_codes") or []:
-                if isinstance(lc, dict) and str(lc.get("status") or "unused") != "unused":
+                if (
+                    isinstance(lc, dict)
+                    and str(lc.get("status") or "unused") != "unused"
+                    and str(lc.get("bound_device_id") or "") in {"", dev_id}
+                ):
                     c = str(lc.get("code") or "").strip().upper()
                     if c:
                         lic_upserts[c] = {
@@ -318,7 +322,7 @@ class CloudSyncManager:
                 headers={"apikey": key, "Authorization": f"Bearer {key}"},
             )
             pull_licenses = await hc.get(
-                f"{rest_base}/soony_license_codes?select=*&status=neq.unused&limit=100",
+                f"{rest_base}/soony_license_codes?select=*&status=neq.unused&limit=500",
                 headers={"apikey": key, "Authorization": f"Bearer {key}"},
             )
             merged = self.db.apply_remote_snapshot(
@@ -511,6 +515,145 @@ class CloudSyncManager:
 
     sync_now = sync_pending
     flush = sync_pending
+
+
+def remote_license_binding_lookup(code: str, settings: SoonySettings | None = None) -> dict[str, Any] | None:
+    """Online check of a cloud_online code's binding (code_hash, bound_ip, device_id, activated_at).
+
+    Returns the remote row, {} when the code has no remote binding, or None when the
+    online DB is unconfigured/unreachable (caller then enforces deterministically via local SQLite).
+    """
+    try:
+        cfg = settings or SettingsManager().current
+        mgr = CloudSyncManager(None, cfg)
+        prov = mgr._detect_provider(cfg)
+        if not mgr.is_configured(cfg):
+            return None
+        norm_code = str(code or "").strip().upper()
+        if prov == "supabase":
+            base = cfg.cloud_db_url.strip().rstrip("/")
+            rest_base = base if base.endswith("/rest/v1") else f"{base}/rest/v1"
+            key = cfg.cloud_db_key.strip()
+            headers = {"apikey": key, "Authorization": f"Bearer {key}"}
+            r = httpx.get(
+                f"{rest_base}/soony_license_codes",
+                params={"select": "code,batch_index,bound_ip,bound_device_id,activated_at,status", "code": f"eq.{norm_code}", "limit": "1"},
+                headers=headers,
+                timeout=4.0,
+                trust_env=False,
+            )
+            if r.status_code != 200:
+                return None
+            rows = r.json()
+            if not rows:
+                return {}
+            row = rows[0]
+            if str(row.get("status") or "unused").lower() == "unused" or not (
+                str(row.get("bound_ip") or "").strip() or str(row.get("bound_device_id") or "").strip()
+            ):
+                return {}
+            return dict(row)
+        if prov == "http":
+            base = cfg.cloud_db_url.strip().rstrip("/")
+            pull_base = base[:-10] if base.endswith("/sync/push") else base
+            headers: dict[str, str] = {}
+            if cfg.cloud_db_key.strip():
+                headers["Authorization"] = f"Bearer {cfg.cloud_db_key.strip()}"
+            r = httpx.get(
+                f"{pull_base}/license/binding",
+                params={"code": norm_code},
+                headers=headers,
+                timeout=4.0,
+                trust_env=False,
+            )
+            if r.status_code != 200:
+                return None
+            data = r.json()
+            row = data.get("binding") if isinstance(data, dict) and "binding" in data else data
+            if not isinstance(row, dict) or not row:
+                return {}
+            if str(row.get("status") or "unused").lower() == "unused" or not (
+                str(row.get("bound_ip") or "").strip() or str(row.get("bound_device_id") or "").strip()
+            ):
+                return {}
+            return dict(row)
+        return None
+    except Exception:
+        return None
+
+
+def remote_license_binding_push(binding: dict[str, Any], settings: SoonySettings | None = None) -> bool:
+    """Best-effort immediate push of a cloud_online code activation binding to the remote CloudSync DB."""
+    try:
+        cfg = settings or SettingsManager().current
+        mgr = CloudSyncManager(None, cfg)
+        prov = mgr._detect_provider(cfg)
+        if not mgr.is_configured(cfg):
+            return False
+        code = str(binding.get("code") or "").strip().upper()
+        if not code:
+            return False
+        now = datetime.now(timezone.utc).isoformat()
+        dev_id = str(binding.get("bound_device_id") or binding.get("device_id") or "")
+        row = {
+            "code": code,
+            "batch_index": int(binding.get("batch_index") or 0),
+            "status": str(binding.get("status") or "bound"),
+            "bound_ip": str(binding.get("bound_ip") or ""),
+            "bound_device_id": dev_id,
+            "failed_attempts": int(binding.get("failed_attempts") or 0),
+            "last_failed_ip": str(binding.get("last_failed_ip") or ""),
+            "activated_at": str(binding.get("activated_at") or now),
+            "locked_at": str(binding.get("locked_at") or ""),
+            "updated_at": str(binding.get("updated_at") or now),
+        }
+        if prov == "supabase":
+            base = cfg.cloud_db_url.strip().rstrip("/")
+            rest_base = base if base.endswith("/rest/v1") else f"{base}/rest/v1"
+            key = cfg.cloud_db_key.strip()
+            headers = {
+                "apikey": key,
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+                "Prefer": "resolution=merge-duplicates,return=minimal",
+            }
+            r = httpx.post(
+                f"{rest_base}/soony_license_codes",
+                headers=headers,
+                json=[row],
+                timeout=4.0,
+                trust_env=False,
+            )
+            return r.status_code < 400
+        if prov == "http":
+            base = cfg.cloud_db_url.strip().rstrip("/")
+            push_url = base if base.endswith("/sync/push") else f"{base}/sync/push"
+            headers_http: dict[str, str] = {"Content-Type": "application/json"}
+            if cfg.cloud_db_key.strip():
+                headers_http["Authorization"] = f"Bearer {cfg.cloud_db_key.strip()}"
+            r = httpx.post(
+                push_url,
+                headers=headers_http,
+                json={
+                    "device_id": dev_id,
+                    "events": [
+                        {
+                            "entity_type": "license_code",
+                            "entity_id": code,
+                            "operation": "upsert",
+                            "payload": binding,
+                            "created_at": now,
+                        }
+                    ],
+                    "snapshot": {"license_codes": [row]},
+                },
+                timeout=4.0,
+                trust_env=False,
+            )
+            return r.status_code < 400
+        return False
+    except Exception:
+        return False
 
 
 def get_cloud_sync(db: SoonyDB | None = None, settings: SoonySettings | None = None) -> CloudSyncManager:

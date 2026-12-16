@@ -1,5 +1,5 @@
 import { Sparkles, Volume2, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import soonyOrbImg from "../../assets/soony-icon.png";
 import { apiJson } from "../utils/api";
 
@@ -84,6 +84,12 @@ export function SoonyCharacterGuide({
   onShowToast,
 }: Props) {
   const [stepIdx, setStepIdx] = useState(0);
+  const [speaking, setSpeaking] = useState(false);
+
+  useEffect(() => {
+    if (open) setStepIdx(0);
+  }, [open, mode]);
+
   if (!open) return null;
 
   const steps = PAGE_TOURS[mode] || PAGE_TOURS.onboarding;
@@ -93,6 +99,8 @@ export function SoonyCharacterGuide({
     mode === "onboarding" && activeIdx === 0 ? `أهلاً يا ${userName}! ${current.title}` : current.title;
 
   const speakGuide = async () => {
+    if (speaking) return;
+    setSpeaking(true);
     try {
       await apiJson("/voice/speak", {
         method: "POST",
@@ -103,6 +111,8 @@ export function SoonyCharacterGuide({
       onShowToast?.(
         err instanceof Error && err.message ? err.message : "تعذر تشغيل القراءة الصوتية"
       );
+    } finally {
+      setSpeaking(false);
     }
   };
 
@@ -146,9 +156,10 @@ export function SoonyCharacterGuide({
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={speaking}
                 onClick={() => void speakGuide()}
                 aria-label="اسمع الشرح"
-                className="p-1.5 rounded-lg pill-accent border transition-colors hover:brightness-110"
+                className="p-1.5 rounded-lg pill-accent border transition-colors hover:brightness-110 disabled:opacity-50"
                 title="سماع الشرح بصوت سوني"
               >
                 <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />

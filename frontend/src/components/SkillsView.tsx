@@ -22,7 +22,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { apiFetch, apiJson, formatArabicNumber } from "../utils/api";
+import { apiFetch, apiJson, copyTextToClipboard, formatArabicNumber } from "../utils/api";
 import { isDarkTheme } from "./Sidebar";
 import type { SoonySettings, SoonySkill, SoonyWorkflow } from "../types";
 
@@ -409,6 +409,7 @@ export function SkillsView({ settings, onShowToast }: Props) {
               <button
                 type="submit"
                 disabled={creatingWf || !wfName.trim() || wfSteps.length === 0}
+                title={!wfName.trim() || wfSteps.length === 0 ? "أدخل اسم السلسلة وأضف خطوة واحدة على الأقل" : "حفظ السلسلة"}
                 className="h-9 px-4 rounded-xl btn-accent font-bold disabled:opacity-50"
               >
                 {creatingWf ? "جاري الحفظ..." : "حفظ السلسلة"}
@@ -833,14 +834,14 @@ export function SkillsView({ settings, onShowToast }: Props) {
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard?.writeText(runResult);
-                        onShowToast("تم نسخ النتيجة للحافظة ✓");
-                      } catch {
-                        onShowToast("تعذر نسخ النتيجة تلقائياً");
-                      }
-                    }}
+                    onClick={() =>
+                      void copyTextToClipboard(
+                        runResult,
+                        onShowToast,
+                        "تم نسخ النتيجة للحافظة ✓",
+                        "تعذر نسخ النتيجة تلقائياً"
+                      )
+                    }
                     className="text-[11px] px-2.5 py-1 rounded-lg bg-current/10 hover:bg-current/15 inline-flex items-center gap-1"
                   >
                     <Copy className="w-3 h-3" aria-hidden="true" />

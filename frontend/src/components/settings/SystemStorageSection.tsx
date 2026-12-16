@@ -53,6 +53,7 @@ export function SystemStorageSection({
   const [gitStatus, setGitStatus] = useState<Record<string, any> | null>(null);
   const [gitBusy, setGitBusy] = useState(false);
   const [gitMsg, setGitMsg] = useState("");
+  const [refreshingStatus, setRefreshingStatus] = useState(false);
 
   const [exportingBackup, setExportingBackup] = useState(false);
   const [importingBackup, setImportingBackup] = useState(false);
@@ -176,6 +177,17 @@ export function SystemStorageSection({
     }
   };
 
+  const handleManualStatusRefresh = async () => {
+    if (refreshingStatus) return;
+    setRefreshingStatus(true);
+    try {
+      await loadCloudLearningGit();
+      onShowToast?.("تم تحديث حالة المزامنة والتعلم الذاتي ✓");
+    } finally {
+      setRefreshingStatus(false);
+    }
+  };
+
   const handleLearningAction = async (action: "start" | "stop" | "pause" | "resume") => {
     if (learningBusy) return;
     setLearningBusy(true);
@@ -186,6 +198,13 @@ export function SystemStorageSection({
         body: action === "start" ? JSON.stringify({ force: true }) : undefined,
       });
       await loadCloudLearningGit();
+      const labels: Record<typeof action, string> = {
+        start: "تم تشغيل جلسة التعلم الذاتي ✓",
+        stop: "تم إيقاف جلسة التعلم مؤقتاً",
+        pause: "تم إيقاف الميزانية مؤقتاً",
+        resume: "تم استئناف التعلم الذاتي ✓",
+      };
+      onShowToast?.(labels[action]);
     } catch (err) {
       onShowToast?.(getSettingsErrorMsg(err, "تعذر تحديث حالة التعلم الذاتي"));
     } finally {
@@ -322,10 +341,11 @@ export function SystemStorageSection({
             </div>
             <button
               type="button"
-              onClick={() => void loadCloudLearningGit()}
-              className="px-3 py-1 rounded-full chip-neutral text-[11px] font-bold inline-flex items-center gap-1"
+              disabled={refreshingStatus}
+              onClick={() => void handleManualStatusRefresh()}
+              className="px-3 py-1 rounded-full chip-neutral text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-50"
             >
-              <RefreshCw className="w-3 h-3" aria-hidden="true" />
+              <RefreshCw className={`w-3 h-3 ${refreshingStatus ? "animate-spin" : ""}`} aria-hidden="true" />
               تحديث الحالة
             </button>
           </div>

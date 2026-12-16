@@ -1,0 +1,332 @@
+{
+  "pack_version": 1,
+  "voice": "Leda",
+  "gender": "female",
+  "format": "mp3",
+  "total_duration_sec": 183.24,
+  "entries": [
+    {
+      "id": "f_wake_ar_1",
+      "label": "نداء مصري ١ — معاك يا حبي",
+      "file": "f_wake_ar_1.mp3",
+      "text": "معاك يا حبي",
+      "phrases": [
+        "معاك يا حبي"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "wake_ar",
+      "duration_sec": 1.58,
+      "size_bytes": 19916
+    },
+    {
+      "id": "f_wake_ar_2",
+      "label": "نداء مصري ٢ — أيوه، معاك يا حبي",
+      "file": "f_wake_ar_2.mp3",
+      "text": "أيوه، معاك يا حبي",
+      "phrases": [
+        "أيوه، معاك يا حبي",
+        "ايوه معاك يا حبي"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "wake_ar",
+      "duration_sec": 2.02,
+      "size_bytes": 25388
+    },
+    {
+      "id": "f_wake_ar_3",
+      "label": "نداء مصري ٣ — عيوني ليك يا حبي",
+      "file": "f_wake_ar_3.mp3",
+      "text": "عيوني ليك يا حبي",
+      "phrases": [
+        "عيوني ليك يا حبي"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "wake_ar",
+      "duration_sec": 1.63,
+      "size_bytes": 20492
+    },
+    {
+      "id": "f_wake_ar_4",
+      "label": "نداء مصري ٤ — جاهزة للشغل!",
+      "file": "f_wake_ar_4.mp3",
+      "text": "جاهزة للشغل!",
+      "phrases": [
+        "جاهزة للشغل!",
+        "جاهزه للشغل"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "wake_ar",
+      "duration_sec": 1.69,
+      "size_bytes": 21356
+    },
+    {
+      "id": "f_wake_ar_5",
+      "label": "نداء مصري ٥ — يلا بينا!",
+      "file": "f_wake_ar_5.mp3",
+      "text": "يلا بينا!",
+      "phrases": [
+        "يلا بينا!",
+        "يلا بينا"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "wake_ar",
+      "duration_sec": 1.41,
+      "size_bytes": 17900
+    },
+    {
+      "id": "f_wake_ar_6",
+      "label": "نداء مصري ٦ — سامعاك، قولي يا حبي",
+      "file": "f_wake_ar_6.mp3",
+      "text": "سامعاك، قولي يا حبي",
+      "phrases": [
+        "سامعاك، قولي يا حبي",
+        "سامعاك قولي يا حبي"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "wake_ar",
+      "duration_sec": 2.46,
+      "size_bytes": 30572
+    },
+    {
+      "id": "f_wake_en_1",
+      "label": "English Wake 1 — Hey! I'm here.",
+      "file": "f_wake_en_1.mp3",
+      "text": "Hey! I'm here.",
+      "phrases": [
+        "Hey! I'm here.",
+        "Hey, I'm here."
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "wake_en",
+      "duration_sec": 1.83,
+      "size_bytes": 23084
+    },
+    {
+      "id": "f_wake_en_2",
+      "label": "English Wake 2 — Yes, I'm listening!",
+      "file": "f_wake_en_2.mp3",
+      "text": "Yes, I'm listening!",
+      "phrases": [
+        "Yes, I'm listening!"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "wake_en",
+      "duration_sec": 2.09,
+      "size_bytes": 26252
+    },
+    {
+      "id": "f_wake_en_3",
+      "label": "English Wake 3 — Ready when you are!",
+      "file": "f_wake_en_3.mp3",
+      "text": "Ready when you are!",
+      "phrases": [
+        "Ready when you are!"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "wake_en",
+      "duration_sec": 1.22,
+      "size_bytes": 15596
+    },
+    {
+      "id": "f_greet_mohamed",
+      "label": "ترحيب — أهلاً يا محمد",
+      "file": "f_greet_mohamed.mp3",
+      "text": "أهلاً يا محمد، أنا سوني! معاك وبسمعك وبفهمك، قولي تحب نبدأ بإيه دلوقتي؟",
+      "phrases": [
+        "أهلاً يا محمد، أنا سوني! معاك وبسمعك وبفهمك، قولي تحب نبدأ بإيه دلوقتي؟"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "greeting",
+      "duration_sec": 6.73,
+      "size_bytes": 81836
+    },
+    {
+      "id": "f_greet_eng_mohamed",
+      "label": "الترحيب الرسمي — أهلاً يا باشمهندس محمد",
+      "file": "f_greet_eng_mohamed.mp3",
+      "text": "أهلاً يا باشمهندس محمد، أنا سوني! معاك وبسمعك وبفهمك، قولي تحب نبدأ بإيه دلوقتي؟",
+      "phrases": [
+        "أهلاً يا باشمهندس محمد، أنا سوني! معاك وبسمعك وبفهمك، قولي تحب نبدأ بإيه دلوقتي؟"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "greeting",
+      "duration_sec": 7.58,
+      "size_bytes": 91916
+    },
+    {
+      "id": "f_greet_friend",
+      "label": "ترحيب عام — أهلاً يا صديقي",
+      "file": "f_greet_friend.mp3",
+      "text": "أهلاً يا صديقي، أنا سوني! معاك وبسمعك وبفهمك، قولي تحب نبدأ بإيه دلوقتي؟",
+      "phrases": [
+        "أهلاً يا صديقي، أنا سوني! معاك وبسمعك وبفهمك، قولي تحب نبدأ بإيه دلوقتي؟"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "greeting",
+      "duration_sec": 8.71,
+      "size_bytes": 105452
+    },
+    {
+      "id": "f_greet_morning",
+      "label": "صباح الفل والنشاط",
+      "file": "f_greet_morning.mp3",
+      "text": "صباح الفل والنشاط! جاهزة نبدأ يومنا وننجز الشغل سوا.",
+      "phrases": [
+        "صباح الفل والنشاط! جاهزة نبدأ يومنا وننجز الشغل سوا."
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "greeting",
+      "duration_sec": 4.54,
+      "size_bytes": 55628
+    },
+    {
+      "id": "f_identity_short",
+      "label": "أنا سوني (تعريف)",
+      "file": "f_identity_short.mp3",
+      "text": "أنا سوني، مساعدتك الذكية المصرية! بسمعك، بفهم الشاشة معاك، وبنفذ معاك الشغل خطوة بخطوة.",
+      "phrases": [
+        "أنا سوني، مساعدتك الذكية المصرية! بسمعك، بفهم الشاشة معاك، وبنفذ معاك الشغل خطوة بخطوة."
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "identity",
+      "duration_sec": 8.44,
+      "size_bytes": 102284
+    },
+    {
+      "id": "f_demo_capabilities",
+      "label": "قدرات سوني",
+      "file": "f_demo_capabilities.mp3",
+      "text": "أنا أقدر أفتحلك البرامج، أرتب ملفاتك، أبحثلك على الويب، وأعملك عروض وملفات كاملة — قولي بس تحب نبدأ بإيه!",
+      "phrases": [
+        "أنا أقدر أفتحلك البرامج، أرتب ملفاتك، أبحثلك على الويب، وأعملك عروض وملفات كاملة — قولي بس تحب نبدأ بإيه!"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "demo",
+      "duration_sec": 9.56,
+      "size_bytes": 115820
+    },
+    {
+      "id": "f_demo_offline_ready",
+      "label": "جاهزية الأوفلاين",
+      "file": "f_demo_offline_ready.mp3",
+      "text": "حتى لو النت قطع، أنا لسه معاك وبشتغل محلياً بأقصى سرعة عشان الديمو يكمل من غير أي عطل!",
+      "phrases": [
+        "حتى لو النت قطع، أنا لسه معاك وبشتغل محلياً بأقصى سرعة عشان الديمو يكمل من غير أي عطل!"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "demo",
+      "duration_sec": 7.67,
+      "size_bytes": 93068
+    },
+    {
+      "id": "f_intro_ar",
+      "label": "قصة سوني للعرض (عربي)",
+      "file": "f_intro_ar.mp3",
+      "text": "خليني أحكيلكم عن طالب. طالب فاهم، شاطر، بس الدنيا كانت كتير عليه.\nمحاضرات، وتكاليف، وشغل بيتراكم، وكل يوم يقول «بكرة أعملها»… وبكرة يبقى امبارح.\nيوم من الأيام قعد على اللابتوب بعد نص الليل، والعرض بتاعه لسه صفحة بيضا.\nبص على الشاشة وقال: أنا مش هخلص.\nوأنا كنت قاعدة معاه على الشاشة دي.\nما عملتش مكانه… عملت معاه. فكرنا سوا، رتبنا اللي مبعزق، وجهزنا اللي ناقص خطوة خطوة.\nصحى الصبح، العرض جاهز، والملفات مترتبة، وراح الكلية وهو مش شايل هم حاجة.\nأنا سوني. ولسه معاه… ومعاكم.",
+      "phrases": [
+        "خليني أحكيلكم عن طالب. طالب فاهم، شاطر، بس الدنيا كانت كتير عليه.\nمحاضرات، وتكاليف، وشغل بيتراكم، وكل يوم يقول «بكرة أعملها»… وبكرة يبقى امبارح.\nيوم من الأيام قعد على اللابتوب بعد نص الليل، والعرض بتاعه لسه صفحة بيضا.\nبص على الشاشة وقال: أنا مش هخلص.\nوأنا كنت قاعدة معاه على الشاشة دي.\nما عملتش مكانه… عملت معاه. فكرنا سوا، رتبنا اللي مبعزق، وجهزنا اللي ناقص خطوة خطوة.\nصحى الصبح، العرض جاهز، والملفات مترتبة، وراح الكلية وهو مش شايل هم حاجة.\nأنا سوني. ولسه معاه… ومعاكم."
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "intro",
+      "duration_sec": 47.35,
+      "size_bytes": 569132
+    },
+    {
+      "id": "f_intro_en",
+      "label": "Soony Stage Story (English)",
+      "file": "f_intro_en.mp3",
+      "text": "Hey everyone… how's it going?\nLet me tell you about a student. Sharp, smart, but life was just a lot for him.\nLectures, assignments, work piling up, and every day he'd say \"tomorrow\"… and tomorrow became yesterday.\nOne night he sat down at his laptop after midnight, and his presentation was still a blank page.\nHe looked at the screen and said: I'm never going to finish this.\nAnd I was right there with him, on that screen.\nI didn't do it instead of him… I did it with him. We thought it through together, sorted out the mess, and built what was missing, step by step.\nHe woke up in the morning, the deck was ready, the files were in order, and he walked into college carrying nothing.\nI'm Soony. And I'm still with him… and with you.",
+      "phrases": [
+        "Hey everyone… how's it going?\nLet me tell you about a student. Sharp, smart, but life was just a lot for him.\nLectures, assignments, work piling up, and every day he'd say \"tomorrow\"… and tomorrow became yesterday.\nOne night he sat down at his laptop after midnight, and his presentation was still a blank page.\nHe looked at the screen and said: I'm never going to finish this.\nAnd I was right there with him, on that screen.\nI didn't do it instead of him… I did it with him. We thought it through together, sorted out the mess, and built what was missing, step by step.\nHe woke up in the morning, the deck was ready, the files were in order, and he walked into college carrying nothing.\nI'm Soony. And I'm still with him… and with you."
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "intro",
+      "duration_sec": 57.46,
+      "size_bytes": 690668
+    },
+    {
+      "id": "f_sys_ready",
+      "label": "جاهزة — تحت أمرك",
+      "file": "f_sys_ready.mp3",
+      "text": "تحت أمرك، قولي تحب نبدأ بإيه دلوقتي؟",
+      "phrases": [
+        "تحت أمرك، قولي تحب نبدأ بإيه دلوقتي؟",
+        "تحت أمرك قولي تحب نبدأ بإيه دلوقتي"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "system",
+      "duration_sec": 3.46,
+      "size_bytes": 42668
+    },
+    {
+      "id": "f_sys_done",
+      "label": "تمت المهمة — خلصتلك المطلوب",
+      "file": "f_sys_done.mp3",
+      "text": "تمام، خلصتلك المطلوب بنجاح.",
+      "phrases": [
+        "تمام، خلصتلك المطلوب بنجاح.",
+        "تمام خلصتلك المطلوب بنجاح"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "system",
+      "duration_sec": 3.6,
+      "size_bytes": 44396
+    },
+    {
+      "id": "f_sys_quit",
+      "label": "إغلاق التطبيق — بقفل سوني دلوقتي",
+      "file": "f_sys_quit.mp3",
+      "text": "حاضر، بقفل سوني دلوقتي.",
+      "phrases": [
+        "حاضر، بقفل سوني دلوقتي.",
+        "حاضر بقفل سوني دلوقتي"
+      ],
+      "gender": "female",
+      "voice": "Leda",
+      "model": "gemini-2.5-flash-preview-tts",
+      "category": "system",
+      "duration_sec": 2.21,
+      "size_bytes": 27692
+    }
+  ]
+}

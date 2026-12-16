@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Activity, Copy, Cpu, Download, HardDrive, RefreshCw, Search, Trash2, Zap } from "lucide-react";
-import { apiFetch, apiJson, formatArabicNumber } from "../utils/api";
+import { apiFetch, apiJson, copyTextToClipboard, formatArabicNumber } from "../utils/api";
 import { isDarkTheme } from "./Sidebar";
 import type { LogEntry, SoonySettings, SystemHealth } from "../types";
 
@@ -127,16 +127,15 @@ export function LogsHealthView({
     }
     setCopying(true);
     try {
-      if (!navigator.clipboard?.writeText) {
-        throw new Error("الحافظة غير متاحة في المتصفح الحالي");
-      }
       const text = source
         .map((l) => `[${l.ts}] [${l.level}] (${l.category}) ${l.message}`)
         .join("\n");
-      await navigator.clipboard.writeText(text);
-      notify(`تم نسخ ${formatArabicNumber(source.length)} سجل إلى الحافظة ✓`);
-    } catch (err) {
-      notify(err instanceof Error && err.message ? err.message : "تعذر نسخ السجل إلى الحافظة");
+      await copyTextToClipboard(
+        text,
+        notify,
+        `تم نسخ ${formatArabicNumber(source.length)} سجل إلى الحافظة ✓`,
+        "تعذر نسخ السجل إلى الحافظة"
+      );
     } finally {
       setCopying(false);
     }
@@ -241,7 +240,7 @@ export function LogsHealthView({
               onClick={() => setConfirmClear(true)}
               disabled={clearing || logs.length === 0}
               aria-label="مسح السجل"
-              title="مسح سجل الأحداث بالكامل"
+              title={logs.length === 0 ? "لا توجد سجلات لمسحها حالياً" : "مسح سجل الأحداث بالكامل"}
               className={`px-4 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 border transition-colors disabled:opacity-50 ${
                 isDark
                   ? "bg-rose-500/15 border-rose-400/25 text-rose-300 hover:bg-rose-500/25"

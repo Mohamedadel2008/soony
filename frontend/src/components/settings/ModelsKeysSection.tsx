@@ -163,7 +163,7 @@ export function ModelsKeysSection({
       });
       const msg = d?.ok ? `✓ ${d.detail || "متصل"}` : `تعذر التحقق: ${d?.detail || d?.error || ""}`;
       setAcctMsg((m) => ({ ...m, [acct.provider]: msg }));
-      if (!d?.ok) onShowToast?.(msg);
+      onShowToast?.(msg);
       await loadAccounts();
     } catch (err) {
       const msg = getSettingsErrorMsg(err, "تعذر اختبار الحساب");
@@ -185,7 +185,7 @@ export function ModelsKeysSection({
       );
       const msg = d?.ok ? d.message || "تم فتح المتصفح ✓" : d?.error || "تعذر فتح المتصفح";
       setAcctMsg((m) => ({ ...m, [acct.provider]: msg }));
-      if (!d?.ok) onShowToast?.(msg);
+      onShowToast?.(msg);
       await loadAccounts();
     } catch (err) {
       const msg = getSettingsErrorMsg(err, "تعذر فتح المتصفح");
@@ -313,6 +313,7 @@ export function ModelsKeysSection({
               type="button"
               disabled={savingKeys || (!geminiKey.trim() && !groqKey.trim() && !openrouterKey.trim())}
               onClick={() => void saveKeys()}
+              title={!geminiKey.trim() && !groqKey.trim() && !openrouterKey.trim() ? "أدخل مفتاح API واحداً على الأقل للحفظ" : "حفظ المفاتيح"}
               className="px-4 py-2 rounded-xl btn-accent text-xs font-bold disabled:opacity-50"
             >
               {savingKeys ? "جاري الحفظ..." : "حفظ المفاتيح"}

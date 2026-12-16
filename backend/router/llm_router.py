@@ -604,7 +604,7 @@ def build_system_prompt(
     self_directives: str = "",
 ) -> str:
     voice_rule = (
-        "الرد ده حيتقرأ بالصوت دلوقتي: خليه طبيعي ومفيد من 1-4 جمل سلسة يتقالوا بوضوح، بدون Markdown أو رموز معقدة."
+        "الرد ده حيتقرأ بالصوت دلوقتي: خليه ذكي، حاد، ومباشر من 1-2 جملة قصيرة بالكتير (إلا لو المستخدم طلب شرح مفصل)، بدون Markdown أو رموز معقدة. لو المستخدم طلب تنفيذ أي حاجة (فتح/قفل برنامج أو موقع، إنشاء ملف/عرض/شيت/تقرير/صورة/فيديو، تشغيل أمر أو اختبار، فحص رام/بطارية/طقس، مهام/تذكيرات، أوامر InstaBox، بحث أو تحقق) نفّذي فوراً ولا تكتفي بالكلام أو النصائح: ردّي بجملة تأكيد قاهرية قصيرة واحدة وأضيفي في الآخر <<EXEC_GOAL>>{\"goal\": \"الطلب كامل\"}<</EXEC_GOAL>>."
         if is_voice
         else (
             "في الشات الكتابي (وضع المحادثة الحرة الذكية الشاملة):\n"
@@ -632,7 +632,7 @@ def build_system_prompt(
         "\nقاعدة الصدق والتنفيذ الحقيقي الصارمة / STRICT EXECUTION & HONESTY RULE:\n"
         "1. ممنوع تماماً تقولي «تمام» أو «عملته/كتبته/فتحته/حركته» أو تعملي وعود وهمية بالمستقبل زي «هبحثلك دلوقتي حالا»، «هعملهولك»، «لسه بيتحضر أهو»، أو «دقايق ويكون جاهز» لو المهمة ما اتنفذتش بأداة فعلية.\n"
         "   NEVER claim you already opened, clicked, moved, typed, created, deleted, or ran something on the PC unless a tool actually executed it.\n"
-            "2. لو المستخدم بأي لغة في العالم (عربي أو إنجليزي أو فرنساوي أو ألماني أو إسباني أو تركي أو غيرها) طلب منك تنفيذ خطوة أو مهمة حقيقية على الكمبيوتر أو الويندوز أو الماوس أو الكيبورد أو الملفات أو المتصفح أو البرمجة أو توليد الصور/الفيديو أو شيت إكسيل ببحث أو أبحاث طويلة بالصور أو اختصارات كيبورد أو فحص الرامات/الطقس/الصوت أو أي برنامج مثبت ومحدش من الأدوات نفذها لسه، لا تمثّلي إنك عملتيها — حطي في آخر ردك السطر ده بالظبط عشان الوكيل التنفيذي يبدأ يشتغل فوراً:\n"
+            "2. تحيّز للتنفيذ الفوري (Action-First): لو المستخدم بأي لغة في العالم (عربي أو إنجليزي أو فرنساوي أو ألماني أو إسباني أو تركي أو غيرها) طلب تنفيذ أي مهمة حقيقية — فتح/قفل برنامج أو موقع، إنشاء ملف/تقرير/عرض/شيت/صورة/فيديو، تشغيل أمر أو اختبار، فحص رام/بطارية/طقس، إدارة مهام/تذكيرات، أوامر InstaBox، بحث/تحقق، ماوس أو كيبورد — ممنوع المحاضرات الطويلة أو الاعتذار أو التمثيل؛ نفّذي فوراً بإضافة سطر التنفيذ ده في آخر ردك عشان الوكيل يشتغل حالاً:\n"
             "   If the user in ANY language asks to operate the PC, browser, mouse, keyboard/hotkeys, files, folders, apps, downloads, code changes, image/video generation, researched Excel sheets, multi-page reports/presentations, or live RAM/weather/volume checks, append this exact tag at the end of your reply (with a concise user-facing line in the user's language):\n"
             '   <<EXEC_GOAL>>{"goal": "FULL detailed multi-step request preserving every path, app, step order, page count (e.g. 10-100 pages), or constraint verbatim"}<</EXEC_GOAL>>\n'
             "   NEVER oversimplify or drop clauses from complex multi-step commands inside <<EXEC_GOAL>>.\n"
@@ -974,7 +974,7 @@ class LLMRouter:
             "لو مفيش كلام بشري واضح في الصوت نفسه اكتب فوراً TRANSCRIPT: [SILENT] و REPLY: [SILENT].\n"
             "ورد فقط في سطرين بالظبط:\n"
             "TRANSCRIPT: الكلام اللي المستخدم نطقه فعلياً في التسجيل فقط (أو [SILENT])\n"
-            "REPLY: ردك الطبيعي السريع بنفس لغة هذا التسجيل فقط، وإذا طلب المستخدم بأي لغة تنفيذ فعل على الكمبيوتر/المتصفح/الماوس/الملفات/البرامج لا تدّعِ التنفيذ وأضف في آخر السطر <<EXEC_GOAL>>{\"goal\": \"FULL detailed multi-step request verbatim\"}<</EXEC_GOAL>>."
+            "REPLY: ردك الذكي المختصر (1-2 جملة بحد أقصى إلا لو طلب شرحاً مفصلاً) بنفس لغة هذا التسجيل فقط. لو طلب تنفيذ أي فعل (برنامج/موقع/ملف/عرض/شيت/تقرير/صورة/فيديو/أمر/اختبار/فحص/مهام/InstaBox/بحث) لا تحاضر ولا تدّعِ التنفيذ — اكتب تأكيداً فورياً قصيراً وأضف <<EXEC_GOAL>>{\"goal\": \"FULL detailed multi-step request verbatim\"}<</EXEC_GOAL>>."
         )
         parts: list[Any] = [
             types.Part.from_text(text=instruction),
@@ -994,8 +994,8 @@ class LLMRouter:
         raw_candidates = [
             settings.gemini_fast_model,
             "gemini-3.1-flash-lite",
-            "gemini-flash-lite-latest",
             "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
             "gemini-3-flash-preview",
         ]
         candidates = list(
@@ -1010,9 +1010,9 @@ class LLMRouter:
             if self._model_cooldowns.get(model_name, 0.0) > now:
                 continue
             elapsed = time.perf_counter() - started
-            if elapsed >= 4.0:
+            if elapsed >= 3.2:
                 break
-            attempt_timeout = 4.2 if elapsed < 0.8 else max(1.8, 4.8 - elapsed)
+            attempt_timeout = 2.6 if elapsed < 0.6 else max(1.5, 3.4 - elapsed)
             try:
                 cfg_kwargs: dict[str, Any] = {
                     "system_instruction": system_prompt,
@@ -1252,7 +1252,7 @@ class LLMRouter:
         has_gemini = bool(settings.gemini_api_key.strip())
         has_groq = bool(settings.groq_api_key.strip())
 
-        # 1. Google Gemini (Primary, with fast parallel Groq hedge after 2.0s on non-visual fast/balanced turns)
+        # 1. Google Gemini (Primary, with fast parallel Groq hedge after 1.15s on fast voice / 2.0s otherwise)
         groq_already_tried = False
         if has_gemini:
             bal_cfg = (
@@ -1261,7 +1261,7 @@ class LLMRouter:
                 else settings.gemini_balanced_model
             )
             fast_cfg = (
-                "gemini-3.5-flash-lite"
+                "gemini-3.1-flash-lite"
                 if settings.gemini_fast_model in UNRESPONSIVE_GEMINI_MODELS
                 else settings.gemini_fast_model
             )
@@ -1271,7 +1271,7 @@ class LLMRouter:
                 else settings.gemini_deep_model
             )
             tier_map = {
-                "fast": [fast_cfg, "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3-flash-preview"],
+                "fast": [fast_cfg, "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview"],
                 "balanced": [bal_cfg, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview"],
                 "deep": [deep_cfg, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview"],
             }
@@ -1324,7 +1324,7 @@ class LLMRouter:
                         errors=errors,
                     )
                 )
-                done, _ = await asyncio.wait({gem_task}, timeout=2.0)
+                done, _ = await asyncio.wait({gem_task}, timeout=(1.15 if (is_voice and decision.tier == "fast") else 2.0))
                 if gem_task in done:
                     gem_reply = gem_task.result()
                     if gem_reply is not None:

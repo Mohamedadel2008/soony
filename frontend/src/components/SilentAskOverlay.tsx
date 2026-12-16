@@ -12,7 +12,7 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { API_BASE } from "../store/useSoonyStore";
+import { apiFetch, copyTextToClipboard } from "../utils/api";
 
 type AskMode = "screen" | "hover" | "general" | "agent" | "crop";
 
@@ -77,7 +77,7 @@ export function SilentAskOverlay({ onSend }: Props) {
       }
     };
     window.addEventListener("keydown", onKey);
-    fetch(`${API_BASE}/affordances/current`)
+    apiFetch("/affordances/current")
       .then((r) => (r && r.ok ? r.json() : null))
       .then((d) => {
         if (Array.isArray(d?.suggestions)) {
@@ -96,13 +96,18 @@ export function SilentAskOverlay({ onSend }: Props) {
       return;
     }
     const q = promptText.trim();
-    if (!q || loading) return;
+    if (loading) return;
+    if (!q) {
+      inputRef.current?.focus();
+      setSavedNotice("اكتب سؤالك أولاً");
+      return;
+    }
     setLoading(true);
     setReplyPreview("");
     setSavedNotice("");
     try {
       if (currentMode.id === "agent") {
-        const res = await fetch(`${API_BASE}/agent/run`, {
+        const res = await apiFetch("/agent/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ goal: q }),
@@ -110,12 +115,14 @@ export function SilentAskOverlay({ onSend }: Props) {
         if (res.ok) {
           setText("");
           window.soonyDesktop?.hideSilentAsk();
+        } else {
+          setSavedNotice(`تعذر تشغيل المهمة (رمز ${res.status})`);
         }
         return;
       }
 
       if (currentMode.id === "hover") {
-        const res = await fetch(`${API_BASE}/vision/ask-cursor`, {
+        const res = await apiFetch("/vision/ask-cursor", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ prompt: q }),
@@ -125,7 +132,11 @@ export function SilentAskOverlay({ onSend }: Props) {
           if (data?.answer) {
             setReplyPreview(data.answer);
             setText("");
+          } else {
+            setSavedNotice("لم يرد نص من أداة القراءة عند المؤشر");
           }
+        } else {
+          setSavedNotice(`تعذر قراءة المنطقة عند المؤشر (رمز ${res.status})`);
         }
         return;
       }
@@ -137,7 +148,11 @@ export function SilentAskOverlay({ onSend }: Props) {
       if (res?.message?.content) {
         setReplyPreview(res.message.content);
         setText("");
+      } else if (res?.error) {
+        setSavedNotice(String(res.error));
       }
+    } catch {
+      setSavedNotice("تعذر الاتصال بالخادم المحلي");
     } finally {
       setLoading(false);
     }
@@ -151,20 +166,24 @@ export function SilentAskOverlay({ onSend }: Props) {
   const quickSave = async (kind: "note" | "task") => {
     if (!replyPreview) return;
     const title = replyPreview.split("\n")[0].slice(0, 48) || "ملاحظة صامتة";
-    if (kind === "note") {
-      await fetch(`${API_BASE}/outputs`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, kind: "note", content: replyPreview }),
-      });
-      setSavedNotice("حُفظ كملاحظة ✓");
-    } else {
-      await fetch(`${API_BASE}/tasks`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, priority: "medium", source: "silent-ask" }),
-      });
-      setSavedNotice("أُضيف للمهام ✓");
+    try {
+      if (kind === "note") {
+        const res = await apiFetch("/outputs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, kind: "note", content: replyPreview }),
+        });
+        setSavedNotice(res.ok ? "حُفظ كملاحظة ✓" : "تعذر الحفظ كملاحظة");
+      } else {
+        const res = await apiFetch("/tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, priority: "medium", source: "silent-ask" }),
+        });
+        setSavedNotice(res.ok ? "أُضيف للمهام ✓" : "تعذر الإضافة للمهام");
+      }
+    } catch {
+      setSavedNotice("تعذر الاتصال بالخادم للحفظ");
     }
   };
 
@@ -255,6 +274,10 @@ export function SilentAskOverlay({ onSend }: Props) {
           </div>
         )}
 
+        {savedNotice && !replyPreview && (
+          <div className="mt-2 text-[11px] text-amber-300 font-semibold">{savedNotice}</div>
+        )}
+
         {replyPreview && (
           <div className="mt-2.5 text-xs text-sky-100 bg-white/5 border border-white/10 rounded-xl p-2.5 space-y-2">
             <div className="max-h-24 overflow-y-auto leading-relaxed whitespace-pre-wrap">
@@ -264,10 +287,7 @@ export function SilentAskOverlay({ onSend }: Props) {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(replyPreview);
-                    setSavedNotice("تم النسخ ✓");
-                  }}
+                  onClick={() => void copyTextToClipboard(replyPreview, setSavedNotice, "تم النسخ ✓", "تعذر النسخ")}
                   className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 inline-flex items-center gap-1"
                 >
                   <Copy className="w-3 h-3" aria-hidden="true" />
@@ -275,7 +295,7 @@ export function SilentAskOverlay({ onSend }: Props) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => quickSave("note")}
+                  onClick={() => void quickSave("note")}
                   className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-sky-500/30 inline-flex items-center gap-1"
                 >
                   <BookmarkPlus className="w-3 h-3" aria-hidden="true" />
@@ -283,7 +303,7 @@ export function SilentAskOverlay({ onSend }: Props) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => quickSave("task")}
+                  onClick={() => void quickSave("task")}
                   className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-emerald-500/30 inline-flex items-center gap-1"
                 >
                   <CheckSquare className="w-3 h-3" aria-hidden="true" />
@@ -293,13 +313,18 @@ export function SilentAskOverlay({ onSend }: Props) {
               </div>
               <button
                 type="button"
-                onClick={() =>
-                  fetch(`${API_BASE}/voice/speak`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ text: replyPreview }),
-                  })
-                }
+                onClick={async () => {
+                  try {
+                    const res = await apiFetch("/voice/speak", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ text: replyPreview }),
+                    });
+                    if (!res.ok) setSavedNotice("تعذر تشغيل القراءة الصوتية");
+                  } catch {
+                    setSavedNotice("تعذر تشغيل القراءة الصوتية");
+                  }
+                }}
                 aria-label="قراءة الرد بالصوت"
                 className="p-1.5 rounded-lg bg-white/10 hover:bg-sky-500/30 text-sky-200 shrink-0 transition-colors"
               >

@@ -10,7 +10,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { API_BASE } from "../store/useSoonyStore";
+import { apiFetch } from "../utils/api";
 import { SoonyAvatar3D } from "./SoonyAvatar3D";
 import type { AgentPlanState, SoonyPhase, SoonySettings, TtsLipState } from "../types";
 
@@ -93,11 +93,16 @@ export function MiniOrbOverlay({
   }, [expanded, gaming, agentPlan]);
 
   const handleHoverExplain = async () => {
-    if (hoverBusy || settings?.hover_lookup_enabled === false) return;
+    if (hoverBusy) return;
+    if (settings?.hover_lookup_enabled === false) {
+      setHoverCaption("ميزة الشرح عند المؤشر متوقفة من الإعدادات");
+      setTimeout(() => setHoverCaption(""), 3500);
+      return;
+    }
     setHoverBusy(true);
     setHoverCaption("ببص على اللي عند المؤشر...");
     try {
-      const res = await fetch(`${API_BASE}/vision/ask-cursor`, {
+      const res = await apiFetch("/vision/ask-cursor", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "اشرح أو ترجم العنصر اللي عند مؤشر الماوس باختصار" }),
@@ -107,10 +112,12 @@ export function MiniOrbOverlay({
         setHoverCaption(d?.answer || "مقدرتش أقرأ المنطقة دي.");
         setTimeout(() => setHoverCaption(""), 9000);
       } else {
-        setHoverCaption("");
+        setHoverCaption("تعذر قراءة المنطقة عند المؤشر");
+        setTimeout(() => setHoverCaption(""), 4000);
       }
     } catch {
-      setHoverCaption("");
+      setHoverCaption("تعذر قراءة المنطقة عند المؤشر");
+      setTimeout(() => setHoverCaption(""), 4000);
     } finally {
       setHoverBusy(false);
     }
@@ -136,6 +143,7 @@ export function MiniOrbOverlay({
         }`}
       >
         <button
+          type="button"
           onClick={active ? onCancel : onWake}
           aria-label={active ? "إيقاف الجلسة الصوتية" : "نادي سوني"}
           title={active ? "إيقاف الجلسة" : "نادي سوني"}
@@ -176,6 +184,7 @@ export function MiniOrbOverlay({
         <div className="no-drag flex items-center gap-1 shrink-0">
           {active && (
             <button
+              type="button"
               onClick={onCancel}
               aria-label="إلغاء"
               title="إلغاء الجلسة أو الوكيل"
@@ -185,6 +194,7 @@ export function MiniOrbOverlay({
             </button>
           )}
           <button
+            type="button"
             onClick={onToggleMute}
             aria-pressed={muted}
             aria-label={muted ? "فتح المايك" : "كتم المايك"}
@@ -200,6 +210,7 @@ export function MiniOrbOverlay({
           {!gaming && (
             <>
               <button
+                type="button"
                 onClick={handleHoverExplain}
                 aria-label="شرح ما عند المؤشر"
                 title="نظرة عند الماوس (Hover Capture)"
@@ -208,6 +219,7 @@ export function MiniOrbOverlay({
                 <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
               <button
+                type="button"
                 onClick={() => window.soonyDesktop?.openSilentAsk()}
                 aria-label="الكتابة السريعة"
                 title="الكتابة السريعة (Alt+Shift+S)"
@@ -216,6 +228,7 @@ export function MiniOrbOverlay({
                 <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
               <button
+                type="button"
                 onClick={() => window.soonyDesktop?.openDashboard()}
                 aria-label="فتح لوحة سوني"
                 title="فتح لوحة سوني"
@@ -226,6 +239,7 @@ export function MiniOrbOverlay({
             </>
           )}
           <button
+            type="button"
             onClick={() => {
               if (active) onCancel();
               if (agentStepText && onCancelAgent) onCancelAgent();
@@ -262,6 +276,7 @@ export function MiniOrbOverlay({
               </div>
               {onCancelAgent && (
                 <button
+                  type="button"
                   onClick={onCancelAgent}
                   className="px-2 py-0.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 text-rose-200 font-bold shrink-0"
                 >
@@ -277,6 +292,7 @@ export function MiniOrbOverlay({
               </div>
               {onCancelAgent && (
                 <button
+                  type="button"
                   onClick={onCancelAgent}
                   className="px-2 py-0.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 text-rose-200 font-bold shrink-0"
                 >
@@ -288,6 +304,7 @@ export function MiniOrbOverlay({
             <div className="flex items-center justify-between gap-2">
               <span className="truncate flex-1">{hoverCaption}</span>
               <button
+                type="button"
                 onClick={() => setHoverCaption("")}
                 aria-label="إغلاق التعليق"
                 className="p-0.5 rounded hover:bg-white/10 shrink-0"
@@ -300,6 +317,7 @@ export function MiniOrbOverlay({
               <span className="truncate flex-1">{proactiveNudge.suggestion}</span>
               {onDismissNudge && (
                 <button
+                  type="button"
                   onClick={onDismissNudge}
                   aria-label="إغلاق الاقتراح"
                   className="p-0.5 rounded hover:bg-white/10 shrink-0"

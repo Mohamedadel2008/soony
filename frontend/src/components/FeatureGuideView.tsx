@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BookOpen, Bot, Globe, Keyboard, Languages, Layers, Mic, Monitor, Search, Sparkles, Zap } from "lucide-react";
+import { BookOpen, Bot, Globe, Keyboard, Languages, Layers, Mic, Monitor, Search, Sparkles, X, Zap } from "lucide-react";
 import { isDarkTheme } from "./Sidebar";
 import type { SoonySettings } from "../types";
 
@@ -175,9 +175,20 @@ export function FeatureGuideView({ settings, onTryPrompt, onShowCharacter }: Pro
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              aria-label="بحث في دليل الميزات"
               placeholder="ابحث عن ميزة أو أمر..."
               className="w-full bg-transparent text-xs focus:outline-none"
             />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                aria-label="مسح البحث"
+                className="opacity-70 hover:opacity-100"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -197,6 +208,8 @@ export function FeatureGuideView({ settings, onTryPrompt, onShowCharacter }: Pro
           ].map((pill) => (
             <button
               key={pill.id}
+              type="button"
+              aria-pressed={catFilter === pill.id}
               onClick={() => setCatFilter(pill.id)}
               className={`px-3 py-1 rounded-full font-bold border transition-all ${
                 catFilter === pill.id
@@ -255,6 +268,7 @@ export function FeatureGuideView({ settings, onTryPrompt, onShowCharacter }: Pro
                 {sec.examples.map((ex, i) => (
                   <button
                     key={i}
+                    type="button"
                     onClick={() => onTryPrompt(ex)}
                     className="px-2.5 py-1 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 chip-neutral hover:border-accent"
                   >

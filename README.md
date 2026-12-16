@@ -2,7 +2,7 @@
 
 Soony is an Egyptian-Arabic-first desktop AI assistant built with **Electron + React + Tailwind CSS** and a **Python (`FastAPI` + `uv` / PyInstaller)** backend.
 
-- **Current Version:** tracked in [VERSION](VERSION) (`1.4.14`)
+- **Current Version:** tracked in [VERSION](VERSION) (`1.4.15`)
 
 ---
 
@@ -12,8 +12,10 @@ Soony is an Egyptian-Arabic-first desktop AI assistant built with **Electron + R
 - **3-Speed Hybrid AI Router (`fast` / `balanced` / `deep`):** Automatic complexity-based routing across **Google Gemini**, **Groq**, **OpenRouter**, and on-demand local **Ollama** (`keep_alive=0`).
 - **Screen Intelligence & Privacy:** Active multi-monitor capture, Region Crop overlay, Silent Ask (`Alt+Shift+S`), Incognito mode (`Ctrl+Shift+P`), and automatic window/process Privacy Blacklist.
 - **Workspace Hub & 2D Memory Map:** Startup briefing, tasks, spoken reminders (edge-glow + notification + TTS), document/media generation (`.docx`, `.xlsx`, `.pptx`, `.pdf`, `.png`, `.mp4`), routines, local 30-day activity tracking, `Ctrl+K` command palette, and interactive 2D memory graph.
-- **PC Automation & 172 Deterministic Skills:** System diagnostics, window management, browser CDP automation, deep web research, deterministic Arabic/English `decide_search` routing, **InstaBox Cloud Linux Sandboxes** (`accounts.instabox_boxes`, `accounts.instabox_exec`, `accounts.instabox_create`), and Islamic knowledge retrieval — guarded by explicit `SafetyGate` confirmations.
-- **Fast Cairo Streaming TTS & Offline Gemini Voice Pack:** Sub-second streaming via `gemini-3.8-flash-tts` / `gemini-3.1-flash-tts-preview` (`Leda` female / `Achird` male), automatic timeout cooldowns, bundled pre-rendered offline Gemini voice pack (`backend/assets/gemini_voice_pack/`), `Edge TTS`, and local `Piper ONNX` fallback.
+- **PC Automation & 172 Deterministic Skills:** System diagnostics, window management, browser CDP automation, deep web research, deterministic Arabic/English `decide_search` routing, **InstaBox Cloud Linux Sandboxes** (`accounts.instabox_boxes`, `accounts.instabox_exec`, `accounts.instabox_create`), and a **123-entry Verified Islamic Knowledge Base** (Qur'an, Azkar, Hadith, Fiqh, Seerah with Egyptian colloquial query normalization) — guarded by explicit `SafetyGate` confirmations.
+- **Unified Instant Gemini Voice & Live Sentence Streaming:** Sub-second streaming via `gemini-3.8-flash-tts` / `gemini-3.1-flash-tts-preview` (`Leda` female / `Achird` male), 12ms audio prebuffering, concurrent sentence-pipelined TTS (`speak_streaming_sentences`), live `/chat/stream` early sentence playback (guarding `<<EXEC_GOAL>>` tags), `v10` wake-cue cache backed by a 21-clip bundled Gemini Voice Pack (`backend/assets/gemini_voice_pack/manifest.json`), `Edge TTS`, and local `Piper ONNX` fallback.
+- **10x Faster Turn Latency & Action-First Agent:** Snappy `0.24s` end-of-speech tail, `0.45s` post-task cooldown, `thinking_budget=0` fast turns (`gemini-3.1-flash-lite`) with `1.15s` fast voice Groq hedging, and immediate deterministic skill/workspace execution ahead of conversational fallback.
+- **150-Code 1-IP/Device Licensing & Full UI Control Audit:** 150 deterministic 8-character `[A-Z0-9]{8}` activation codes (`100` `standard` local+IP-bound + `50` `cloud_online` cloud-DB-synced via `CloudSync`), upgrade activation persistence, clean NSIS binary replacement (`frontend/build/installer.nsh`) preserving `%LOCALAPPDATA%\Soony\data`, 3-attempt progressive app-only lock (`@mo7amed3dl` contact), and fully wired UI buttons, external links, clipboard helpers, and toast feedback across all views.
 - **Database Backup & Self-Learning:** Full SQLite + settings `.zip` export/restore and budget-capped daily self-learning cycles.
 
 ---
@@ -92,7 +94,11 @@ User settings (`settings.json`), logs (`logs/soony.log`), outputs (`outputs/`), 
 | --- | --- | --- |
 | `tts_engine` | `"auto"` (`settings.json`) | `"auto"` (Bundled Gemini Pack -> Live Gemini TTS -> Edge -> Piper), `"gemini"`, `"edge"`, or `"piper"`. |
 | `voice_gender` / `gemini_tts_voice` | `"female"` / `"Leda"` | Gender-paired Cairo persona (`Leda` + `ar-EG-SalmaNeural` + `arabic-female`, or `Achird` + `ar-EG-ShakirNeural` + `arabic-kareem`). |
-| `voice_style` / `tts_rate` / `tts_pitch` | `"soft-lively"` / `"+6%"` / `"+2Hz"` | Dynamic Cairo vocal warmth, speed, and pitch offsets with live `/audio/test-voice` & offline demo presets. |
+| `voice_style` / `tts_rate` / `tts_pitch` | `"soft-lively"` / `"+6%"` / `"+2Hz"` | Dynamic Cairo vocal warmth, speed, and pitch offsets with live `/audio/test-voice`, 12ms prebuffer, and concurrent sentence-pipelined streaming. |
+| **Voice Turn Latency** | `silence_tail_sec=0.24` / `cooldown=0.45s` | Fast utterance cutoff, `1.15s` fast voice Groq hedge, `thinking_budget=0`, and `/chat/stream` early sentence TTS pipelining. |
+| **License & 150-Code Binding** | `soony.db` (`100` `standard` + `50` `cloud_online`) | 150 8-char `[A-Z0-9]{8}` codes (1 IP/device), `CloudSync` remote binding lookup/push (`cloud_online`), upgrade persistence, and 3-attempt app-only lock (`@mo7amed3dl`). |
+| **Islamic Knowledge Base** | `backend/agent/religious_knowledge.py` (`123` entries) | Qur'an, Azkar, Hadith, Fiqh & Seerah corpus with Egyptian colloquial normalization and `/religion/search` + `/religion/ask` routes. |
+| **UI Action & Link Helpers** | `frontend/src/utils/api.ts` | Unified `openExternalUrl` (`soonyDesktop`/`web.open_url`/fallback) and `copyTextToClipboard` with toast/error feedback across all views & overlays. |
 | **InstaBox Cloud Account** | DPAPI-encrypted in `soony.db` (`provider="instabox"`) or `INSTABOX_API_KEY` | Connects to `https://api.instabox.sh/v1` (`X-API-Key: ibk_...`) via **Settings -> Connected Accounts Hub** (`ربط الحسابات`). Powers `accounts.instabox_boxes`, `accounts.instabox_exec`, and `accounts.instabox_create`. |
 | **Remote Server Sync (`soony`)** | `/data/workspace/Soony` on InstaBox | Canonical Linux cloud deployment & CI sandbox synced directly from `origin/main` after every GitHub push. |
 

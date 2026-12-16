@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AlertTriangle, Check, CheckCircle2, Copy, KeyRound, Lock, ShieldAlert } from "lucide-react";
 import soonyOrbImg from "../../assets/soony-icon.png";
-import { apiFetch } from "../utils/api";
+import { apiFetch, copyTextToClipboard } from "../utils/api";
 import type { LicenseActivateResult, LicenseStatus } from "../types";
 
 interface Props {
@@ -11,7 +11,7 @@ interface Props {
 }
 
 export function normalizeLicenseCode(raw: string): string {
-  return raw.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 8);
+  return raw.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 24);
 }
 
 export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) {
@@ -36,16 +36,15 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
     mismatchAttempts >= 2;
 
   const handleCopyWhatsapp = async () => {
-    try {
-      if (!navigator.clipboard?.writeText) {
-        throw new Error("clipboard_unavailable");
-      }
-      await navigator.clipboard.writeText(whatsappHandle);
+    const ok = await copyTextToClipboard(
+      whatsappHandle,
+      onShowToast,
+      `تم نسخ حساب واتساب ${whatsappHandle}`,
+      `تعذر النسخ التلقائي — انسخ الحساب يدوياً: ${whatsappHandle}`
+    );
+    if (ok) {
       setCopiedHandle(true);
-      onShowToast?.(`تم نسخ حساب واتساب ${whatsappHandle}`);
       setTimeout(() => setCopiedHandle(false), 2000);
-    } catch {
-      onShowToast?.(`تعذر النسخ التلقائي — انسخ الحساب يدوياً: ${whatsappHandle}`);
     }
   };
 
@@ -53,14 +52,16 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
     e.preventDefault();
     const cleaned = normalizeLicenseCode(code);
     if (submitting) return;
-    if (cleaned.length !== 8) {
+    if (cleaned.length < 8) {
+      const msg = "من فضلك أدخل كود التفعيل المكوّن من 8 حروف أو أرقام إنجليزية (A-Z, 0-9).";
       setFeedback({
         ok: false,
         activated: false,
         attempt: mismatchAttempts,
         error_code: "invalid_format",
-        message: "من فضلك أدخل كود التفعيل المكوّن من 8 حروف أو أرقام إنجليزية (A-Z, 0-9).",
+        message: msg,
       });
+      onShowToast?.(msg);
       return;
     }
 
@@ -81,17 +82,35 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
           rawData?.detail ||
           rawData?.error ||
           `تعذر التحقق من كود التفعيل (رمز ${res.status}).`;
-        const errFeedback: LicenseActivateResult = rawData && "attempt" in rawData
-          ? { ...rawData, ok: false, activated: false, message: errMessage }
-          : {
-              ok: false,
-              activated: false,
-              attempt: mismatchAttempts,
-              error_code: "server_error",
-              message: errMessage,
-            };
+        const nextAttempt = rawData?.attempt ?? mismatchAttempts;
+        const lockedNow = Boolean(rawData?.app_locked || rawData?.locked || res.status === 403 || nextAttempt >= 3);
+        const errFeedback: LicenseActivateResult =
+          rawData && ("attempt" in rawData || "app_locked" in rawData || "locked" in rawData)
+            ? {
+                ...rawData,
+                ok: false,
+                activated: false,
+                locked: lockedNow,
+                app_locked: lockedNow,
+                attempt: nextAttempt,
+                whatsapp: rawData.whatsapp || (lockedNow || nextAttempt >= 2 ? "@mo7amed3dl" : undefined),
+                message: errMessage,
+              }
+            : {
+                ok: false,
+                activated: false,
+                locked: lockedNow,
+                app_locked: lockedNow,
+                attempt: nextAttempt,
+                whatsapp: lockedNow || nextAttempt >= 2 ? "@mo7amed3dl" : undefined,
+                error_code: lockedNow ? "app_locked_violation" : "server_error",
+                message: errMessage,
+              };
         setFeedback(errFeedback);
         onShowToast?.(errMessage);
+        if (lockedNow) {
+          await onActivated(errFeedback);
+        }
         return;
       }
 
@@ -265,7 +284,7 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
                 كود التفعيل (8 حروف وأرقام)
               </label>
               <span className="font-mono text-[11px] opacity-70" dir="ltr">
-                {code.length} / 8
+                {code.length} / 24
               </span>
             </div>
             <input
@@ -275,7 +294,7 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
               autoComplete="off"
               spellCheck={false}
               dir="ltr"
-              maxLength={8}
+              maxLength={24}
               disabled={submitting}
               value={code}
               onChange={(e) => setCode(normalizeLicenseCode(e.target.value))}
@@ -286,7 +305,7 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
 
           <button
             type="submit"
-            disabled={submitting || code.length !== 8}
+            disabled={submitting}
             aria-label={isLocked ? "فتح القفل بكود مصرّح" : "تفعيل النسخة وفتح التطبيق"}
             className="w-full py-3 rounded-2xl btn-accent font-extrabold text-sm inline-flex items-center justify-center gap-2 disabled:opacity-50"
           >

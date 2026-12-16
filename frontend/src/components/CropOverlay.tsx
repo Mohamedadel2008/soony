@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Send, Volume2, X, ZoomIn, ZoomOut } from "lucide-react";
-import { API_BASE } from "../store/useSoonyStore";
+import { Copy, Send, Volume2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { apiFetch, copyTextToClipboard } from "../utils/api";
 
 export function CropOverlay() {
   const [start, setStart] = useState<{ x: number; y: number } | null>(null);
@@ -40,7 +40,7 @@ export function CropOverlay() {
     if (!box || loading) return;
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/vision/ask-region`, {
+      const res = await apiFetch("/vision/ask-region", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -55,8 +55,12 @@ export function CropOverlay() {
       });
       if (res.ok) {
         const data = await res.json();
-        setAnswer(data.answer || "");
+        setAnswer(data.answer || "لم يرد وصف للمنطقة المحددة.");
+      } else {
+        setAnswer(`تعذر تحليل المنطقة المحددة (رمز ${res.status})`);
       }
+    } catch {
+      setAnswer("تعذر الاتصال بخادم التحليل حالياً");
     } finally {
       setLoading(false);
     }
@@ -93,6 +97,7 @@ export function CropOverlay() {
       <div className="crop-panel fixed top-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-slate-900/95 border border-cyan-400/50 text-white text-xs font-bold flex items-center gap-3 shadow-xl cursor-default">
         <span>اسحب لتحديد منطقة · العجلة لتوسيع/تقليص التحديد · Esc للإغلاق</span>
         <button
+          type="button"
           onClick={() => window.soonyDesktop?.hideCrop()}
           aria-label="إغلاق أداة قص الشاشة"
           className="hover:text-rose-400 p-0.5 rounded"
@@ -180,20 +185,34 @@ export function CropOverlay() {
           {answer && (
             <div className="text-xs text-sky-100 bg-white/5 rounded-xl p-2.5 flex items-start justify-between gap-2">
               <div className="max-h-32 overflow-y-auto leading-relaxed flex-1">{answer}</div>
-              <button
-                type="button"
-                onClick={() =>
-                  fetch(`${API_BASE}/voice/speak`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ text: answer }),
-                  })
-                }
-                aria-label="قراءة الإجابة بالصوت"
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-sky-500/30 text-sky-200 shrink-0"
-              >
-                <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void copyTextToClipboard(answer)}
+                  aria-label="نسخ الإجابة"
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-sky-200"
+                >
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await apiFetch("/voice/speak", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ text: answer }),
+                      });
+                    } catch {
+                      // ignore speak failure in overlay
+                    }
+                  }}
+                  aria-label="قراءة الإجابة بالصوت"
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-sky-500/30 text-sky-200"
+                >
+                  <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
             </div>
           )}
         </div>

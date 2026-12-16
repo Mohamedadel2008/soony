@@ -620,14 +620,16 @@ describe("AYO parity features (Skills, Mermaid, Transform, Affordances, Island, 
     });
   });
 
-  it("SettingsView displays 50-code 1-IP license telemetry and checks app updates", async () => {
+  it("SettingsView displays 150-code 1-IP license telemetry and checks app updates", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/license/status")) {
         return {
           ok: true,
           json: async () => ({
-            total_codes: 50,
+            total_codes: 150,
+            standard_codes: 100,
+            online_codes: 50,
             activated: true,
             activated_code: "AB12CD34",
             bound_ip: "192.168.1.50",
@@ -635,7 +637,7 @@ describe("AYO parity features (Skills, Mermaid, Transform, Affordances, Island, 
             needs_activation: false,
             app_locked: false,
             mismatch_attempts: 0,
-            version: "1.4.7",
+            version: "1.4.8",
           }),
         } as Response;
       }
@@ -701,8 +703,9 @@ describe("AYO parity features (Skills, Mermaid, Transform, Affordances, Island, 
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/التفعيل والترخيص - 50 كود \/ IP واحد/)).toBeInTheDocument();
+      expect(screen.getByText(/التفعيل والترخيص - 150 كود \/ IP واحد/)).toBeInTheDocument();
       expect(screen.getByText("AB12CD34")).toBeInTheDocument();
+      expect(screen.getByTestId("license-codes-telemetry")).toHaveTextContent("150");
     });
 
     fireEvent.click(screen.getByRole("button", { name: /التحقق من التحديثات/ }));
@@ -716,7 +719,7 @@ describe("AYO parity features (Skills, Mermaid, Transform, Affordances, Island, 
 
     const licInput = screen.getByLabelText("كود التفعيل اليدوي") as HTMLInputElement;
     fireEvent.change(licInput, { target: { value: "ef56gh78" } });
-    fireEvent.click(screen.getByRole("button", { name: /تفعيل الكود/ }));
+    fireEvent.click(screen.getByRole("button", { name: /تفعيل النسخة/ }));
     await waitFor(() => {
       expect(screen.getByText("تم تفعيل النسخة بنجاح!")).toBeInTheDocument();
       expect(onShowToast).toHaveBeenCalledWith("تم تفعيل النسخة بنجاح!");

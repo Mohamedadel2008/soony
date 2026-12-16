@@ -43,6 +43,7 @@ from agent.launcher import discover_installed_apps, open_anything_on_device
 from agent.safety import SafetyGate
 from agent.web_search import web_search_and_fact_check
 from audio.manager import VoiceManager, is_app_quit_command, is_camera_vision_query, is_stop_command
+from audio.tts import split_tts_sentences
 from audio.voice_pack import get_voice_pack_status
 from config import SettingsManager, get_app_version, get_outputs_dir, get_repo_root
 from logging_hub import EventHub
@@ -595,11 +596,20 @@ def _is_app_locked_now() -> bool:
 
 def _raise_if_app_locked() -> None:
     if _is_app_locked_now():
+        attempts = 3
+        if hasattr(db, "get_license_status"):
+            try:
+                st = db.get_license_status(current_version=SOONY_APP_VERSION) or {}
+                attempts = max(3, int(st.get("mismatch_attempts") or 3))
+            except Exception:
+                attempts = 3
         raise HTTPException(
             status_code=403,
             detail={
                 "error": "app_locked",
                 "app_locked": True,
+                "locked": True,
+                "attempt": attempts,
                 "whatsapp": "@mo7amed3dl",
                 "message": "تم قفل تشغيل تطبيق سوني على هذه النسخة نظراً لمخالفة المعلومات وتكرار محاولة التفعيل على IP مختلف. للمراجعة تواصل مع @mo7amed3dl.",
             },
@@ -1242,6 +1252,20 @@ def _clean_chat_reply_text(req: ChatRequest, session_id: str, cfg: Any, reply: L
     return display_text, spoken_raw
 
 
+def _remaining_after_early_tts(full_clean: str, spoken_parts: list[str]) -> tuple[bool, str]:
+    rem = (full_clean or "").strip()
+    for part in spoken_parts:
+        words = " ".join((part or "").split()).strip().split()
+        if not words:
+            continue
+        pat = r"\s+".join(re.escape(w) for w in words)
+        m = re.match(r"^\s*" + pat + r"\s*", rem)
+        if not m:
+            return False, ""
+        rem = rem[m.end() :]
+    return True, rem.strip()
+
+
 def _finalize_chat_reply(
     req: ChatRequest,
     session_id: str,
@@ -1251,6 +1275,7 @@ def _finalize_chat_reply(
     privacy_note: str,
     *,
     cleaned_pair: tuple[str, str] | None = None,
+    early_handled: bool = False,
 ) -> dict[str, Any]:
     display_text, spoken_raw = cleaned_pair or _clean_chat_reply_text(req, session_id, cfg, reply)
     attachments, output_files = _extract_media_attachments(display_text)
@@ -1285,7 +1310,13 @@ def _finalize_chat_reply(
 
     hub.broadcast("chat_message", ai_msg)
     speak_clean = strip_leaked_ai_instructions(spoken_raw or "", strip_exec_tags=True)
-    if req.speak_reply and not is_stop_command(req.prompt) and reply.model_used != "stopped" and speak_clean.strip():
+    if (
+        not early_handled
+        and req.speak_reply
+        and not is_stop_command(req.prompt)
+        and reply.model_used != "stopped"
+        and speak_clean.strip()
+    ):
         hub.set_phase("speaking", display_text[:70])
         asyncio.create_task(_speak_and_reset(speak_clean))
 
@@ -1398,6 +1429,24 @@ async def post_chat_stream(req: ChatRequest, raw_request: Request) -> StreamingR
 
             reply: LLMReply | None = None
             streamed_live_chunks = False
+            early_tts_queue: asyncio.Queue[str | None] | None = None
+            early_tts_task: asyncio.Task[None] | None = None
+            early_tts_closed = False
+            early_spoken_parts: list[str] = []
+            early_buf = ""
+            early_stopped = False
+
+            def _enqueue_early_tts(sentence_text: str) -> None:
+                nonlocal early_tts_queue, early_tts_task
+                cand = strip_leaked_ai_instructions(sentence_text or "", strip_exec_tags=True).strip()
+                if not cand:
+                    return
+                if early_tts_queue is None:
+                    early_tts_queue = asyncio.Queue()
+                    hub.set_phase("speaking", cand[:70])
+                    early_tts_task = asyncio.create_task(_speak_queue_and_reset(early_tts_queue))
+                early_tts_queue.put_nowait(cand)
+                early_spoken_parts.append(cand)
 
             if ctx["direct_hit"] is not None:
                 d_text, d_prov, d_model, d_tier, d_lat = ctx["direct_hit"]
@@ -1415,7 +1464,7 @@ async def post_chat_stream(req: ChatRequest, raw_request: Request) -> StreamingR
                     try:
                         from google.genai import types as _genai_types
                         from router.complexity import classify_complexity
-                        from router.llm_router import _thinking_config_for
+                        from router.llm_router import UNRESPONSIVE_GEMINI_MODELS, _thinking_config_for
 
                         dec = classify_complexity(
                             prompt=ctx["effective_prompt"],
@@ -1447,9 +1496,13 @@ async def post_chat_stream(req: ChatRequest, raw_request: Request) -> StreamingR
                             u_parts.append(_genai_types.Part.from_bytes(data=ctx["snapshot"].jpeg_bytes, mime_type="image/jpeg"))
                         contents.append(_genai_types.Content(role="user", parts=u_parts))
 
-                        model_name = (
+                        raw_model = (
                             cfg.gemini_deep_model if dec.tier == "deep" else (cfg.gemini_balanced_model if dec.tier == "balanced" else cfg.gemini_fast_model)
                         ) or "gemini-3.1-flash-lite"
+                        if raw_model in UNRESPONSIVE_GEMINI_MODELS or router._model_cooldowns.get(raw_model, 0.0) > time.monotonic():
+                            model_name = "gemini-3-flash-preview" if dec.tier == "deep" else "gemini-3.1-flash-lite"
+                        else:
+                            model_name = raw_model
                         cfg_kwargs: dict[str, Any] = {"system_instruction": sys_prompt, "temperature": 0.7}
                         tcfg = _thinking_config_for(model_name, dec.tier)
                         if tcfg is not None:
@@ -1462,16 +1515,37 @@ async def post_chat_stream(req: ChatRequest, raw_request: Request) -> StreamingR
                                 contents=contents,
                                 config=_genai_types.GenerateContentConfig(**cfg_kwargs),
                             ),
-                            timeout=6.0,
+                            timeout=2.8 if (req.speak_reply and dec.tier == "fast") else 5.5,
                         )
                         async for ch in gem_stream:
                             if stream_ctx.cancel_event.is_set() or await raw_request.is_disconnected():
+                                if early_tts_task is not None:
+                                    voice_mgr.tts.stop_speaking()
                                 yield f"data: {json.dumps({'type': 'cancelled', 'stream_id': stream_id, 'session_id': session_id, 'partial_text': ''.join(collected)}, ensure_ascii=False)}\n\n"
                                 return
                             piece = getattr(ch, "text", None) or ""
                             if piece:
                                 streamed_live_chunks = True
                                 collected.append(piece)
+                                if req.speak_reply and not early_stopped and not is_stop_command(req.prompt):
+                                    early_buf += piece
+                                    if "<" in early_buf:
+                                        pre_lt = early_buf.split("<", 1)[0]
+                                        if pre_lt.strip() and (
+                                            re.search(r"[.!?\u061f\n]\s*$", pre_lt)
+                                            or (early_tts_queue is not None and len(pre_lt.strip()) >= 10)
+                                        ):
+                                            _enqueue_early_tts(pre_lt)
+                                        early_buf = ""
+                                        early_stopped = True
+                                    else:
+                                        while len(early_buf.strip()) >= 22:
+                                            m_b = re.search(r"[.!?\u061f\n]", early_buf[18:])
+                                            if not m_b:
+                                                break
+                                            cut = 18 + m_b.end()
+                                            _enqueue_early_tts(early_buf[:cut])
+                                            early_buf = early_buf[cut:]
                                 yield f"data: {json.dumps({'type': 'delta', 'text': piece}, ensure_ascii=False)}\n\n"
                         if collected:
                             full_txt = enforce_soony_identity("".join(collected), prompt=req.prompt)
@@ -1538,10 +1612,30 @@ async def post_chat_stream(req: ChatRequest, raw_request: Request) -> StreamingR
 
             cleaned_pair = _clean_chat_reply_text(req, session_id, cfg, reply)
             display_text = cleaned_pair[0]
+            speak_clean_final = strip_leaked_ai_instructions(cleaned_pair[1] or "", strip_exec_tags=True).strip()
+
+            early_handled = False
+            if early_tts_queue is not None:
+                early_handled = True
+                matched_prefix, rest_tts = _remaining_after_early_tts(speak_clean_final, early_spoken_parts)
+                if (
+                    matched_prefix
+                    and rest_tts
+                    and req.speak_reply
+                    and not is_stop_command(req.prompt)
+                    and reply.model_used != "stopped"
+                ):
+                    for tail_sent in (split_tts_sentences(rest_tts) or [rest_tts]):
+                        if tail_sent.strip():
+                            early_tts_queue.put_nowait(tail_sent.strip())
+                early_tts_queue.put_nowait(None)
+                early_tts_closed = True
 
             if not streamed_live_chunks:
                 for delta_piece in _chunk_text_for_stream(display_text):
                     if stream_ctx.cancel_event.is_set() or await raw_request.is_disconnected():
+                        if early_tts_task is not None:
+                            voice_mgr.tts.stop_speaking()
                         yield f"data: {json.dumps({'type': 'cancelled', 'stream_id': stream_id, 'session_id': session_id}, ensure_ascii=False)}\n\n"
                         return
                     yield f"data: {json.dumps({'type': 'delta', 'text': delta_piece}, ensure_ascii=False)}\n\n"
@@ -1555,6 +1649,7 @@ async def post_chat_stream(req: ChatRequest, raw_request: Request) -> StreamingR
                 ctx["snapshot"],
                 ctx["privacy_note"],
                 cleaned_pair=cleaned_pair,
+                early_handled=early_handled,
             )
             yield f"data: {json.dumps({'type': 'done', 'stream_id': stream_id, **payload_out}, ensure_ascii=False)}\n\n"
         except asyncio.CancelledError:
@@ -1564,7 +1659,10 @@ async def post_chat_stream(req: ChatRequest, raw_request: Request) -> StreamingR
             yield f"data: {json.dumps({'type': 'error', 'error': str(exc)}, ensure_ascii=False)}\n\n"
         finally:
             _active_chat_streams.pop(stream_id, None)
-            if not req.speak_reply and not voice_mgr._is_agent_busy():
+            if early_tts_queue is not None and not early_tts_closed:
+                early_tts_queue.put_nowait(None)
+                early_tts_closed = True
+            if (not req.speak_reply or (early_tts_task is None and not voice_mgr.tts.is_speaking)) and not voice_mgr._is_agent_busy():
                 hub.set_phase("standby")
 
     return StreamingResponse(
@@ -1597,6 +1695,29 @@ async def cancel_chat_stream(payload: dict[str, Any] | None = None) -> dict[str,
         hub.log("system", "chat", f"تم إيقاف البث النشط للدردشة ({len(cancelled_ids)})")
     hub.set_phase("standby")
     return {"ok": True, "cancelled": len(cancelled_ids), "stream_ids": cancelled_ids}
+
+
+async def _speak_queue_and_reset(tts_q: "asyncio.Queue[str | None]") -> None:
+    async def _iter_sentences():
+        while True:
+            item = await tts_q.get()
+            if item is None:
+                break
+            yield item
+
+    try:
+        if hasattr(voice_mgr.tts, "speak_streaming_sentences"):
+            await voice_mgr.tts.speak_streaming_sentences(_iter_sentences(), settings_mgr.current)
+        else:
+            async for sent in _iter_sentences():
+                clean_tts = strip_leaked_ai_instructions(sent or "", strip_exec_tags=True)
+                if clean_tts.strip():
+                    await voice_mgr.tts.speak(clean_tts, settings_mgr.current)
+    finally:
+        if voice_mgr._is_agent_busy():
+            hub.set_phase("thinking", "جاري تنفيذ طلبك قدامك...")
+        elif not voice_mgr.tts.is_speaking:
+            hub.set_phase("standby")
 
 
 async def _speak_and_reset(text: str) -> None:
@@ -2989,6 +3110,13 @@ async def activate_license_endpoint(payload: dict[str, Any], raw_request: Reques
     if not hasattr(db, "activate_license_code"):
         return {"ok": False, "activated": False, "message": "نظام الأكواد غير مفعّل في قاعدة البيانات."}
     res = db.activate_license_code(code, client_ip=ip, current_version=SOONY_APP_VERSION)
+    if isinstance(res, dict):
+        if res.get("locked") or res.get("app_locked"):
+            res.setdefault("locked", True)
+            res.setdefault("app_locked", True)
+            res.setdefault("whatsapp", "@mo7amed3dl")
+        elif int(res.get("attempt") or 0) >= 2:
+            res.setdefault("whatsapp", "@mo7amed3dl")
     _export_license_codes_to_file()
     if mgr is not None and hasattr(mgr, "sync_pending"):
         try:

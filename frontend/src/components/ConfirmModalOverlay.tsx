@@ -51,6 +51,7 @@ export function ConfirmModalOverlay({ pending, onResolve }: Props) {
         )}
         <div className="flex items-center justify-end gap-2 pt-1 text-xs font-bold">
           <button
+            type="button"
             onClick={() => {
               onResolve(pending.id, false);
               window.soonyDesktop?.hideConfirm();
@@ -61,6 +62,7 @@ export function ConfirmModalOverlay({ pending, onResolve }: Props) {
             رفض (Esc)
           </button>
           <button
+            type="button"
             onClick={() => {
               onResolve(pending.id, true);
               window.soonyDesktop?.hideConfirm();

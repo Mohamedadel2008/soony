@@ -316,3 +316,102 @@ export function formatArabicTime(date?: Date | string | number): string {
     return d.toLocaleTimeString();
   }
 }
+
+export async function copyTextToClipboard(
+  text: string,
+  onToast?: (msg: string) => void,
+  successMsg = "تم النسخ إلى الحافظة ✓",
+  failMsg = "تعذر النسخ التلقائي — انسخ النص يدوياً"
+): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      if (successMsg) onToast?.(successMsg);
+      return true;
+    }
+    if (typeof document !== "undefined" && typeof document.execCommand === "function") {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      if (ok) {
+        if (successMsg) onToast?.(successMsg);
+        return true;
+      }
+    }
+  } catch {
+    // Fall through to fail toast
+  }
+  if (failMsg) onToast?.(failMsg);
+  return false;
+}
+
+export async function openExternalUrl(
+  rawUrl: string,
+  onToast?: (msg: string) => void
+): Promise<boolean> {
+  const clean = String(rawUrl || "").trim();
+  if (!/^https?:\/\//i.test(clean)) {
+    onToast?.("رابط غير صالح للفتح الخارجي");
+    return false;
+  }
+
+  try {
+    if (typeof window !== "undefined") {
+      const win = window as unknown as {
+        soonyDesktop?: { openExternal?: (u: string) => void };
+        soony?: { openExternal?: (u: string) => void };
+      };
+      const extFn = win.soonyDesktop?.openExternal || win.soony?.openExternal;
+      if (typeof extFn === "function") {
+        extFn(clean);
+        onToast?.("تم فتح الرابط في المتصفح ✓");
+        return true;
+      }
+    }
+  } catch {
+    // Continue to backend / browser fallbacks
+  }
+
+  try {
+    const res = await apiFetch("/skills/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ skill_id: "web.open_url", args: { url: clean } }),
+    });
+    if (res && res.ok) {
+      const d = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+      if (!d || d.ok !== false) {
+        onToast?.("تم فتح الرابط في المتصفح ✓");
+        return true;
+      }
+    }
+  } catch {
+    // Fallback to browser window.open or clipboard
+  }
+
+  try {
+    if (typeof window !== "undefined" && typeof window.open === "function") {
+      const opened = window.open(clean, "_blank", "noopener,noreferrer");
+      if (opened) {
+        onToast?.("تم فتح الرابط ✓");
+        return true;
+      }
+    }
+  } catch {
+    // Fallback to clipboard copy
+  }
+
+  const copied = await copyTextToClipboard(
+    clean,
+    onToast,
+    "تعذر فتح المتصفح — تم نسخ الرابط للحافظة ✓",
+    `تعذر فتح الرابط: ${clean}`
+  );
+  return copied;
+}

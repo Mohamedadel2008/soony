@@ -7,9 +7,11 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
   Upload,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -310,6 +312,7 @@ export function MemoryMapView({ settings, workspaceTick, onShowToast }: Props) {
         <button
           type="submit"
           disabled={addingMemory || !newContent.trim()}
+          title={!newContent.trim() ? "اكتب المعلومة أولاً لإضافتها للذاكرة" : "إضافة"}
           className="px-4 py-2 rounded-full btn-accent font-bold inline-flex items-center gap-1 disabled:opacity-50"
         >
           {addingMemory ? (
@@ -325,7 +328,10 @@ export function MemoryMapView({ settings, workspaceTick, onShowToast }: Props) {
       <div className="flex-1 flex gap-3 overflow-hidden">
         <div
           className={`relative flex-1 rounded-2xl border overflow-hidden cursor-grab active:cursor-grabbing ${card}`}
-          onMouseDown={(e) => setDragging({ x: e.clientX - pan.x, y: e.clientY - pan.y })}
+          onMouseDown={(e) => {
+            if ((e.target as HTMLElement).closest("button")) return;
+            setDragging({ x: e.clientX - pan.x, y: e.clientY - pan.y });
+          }}
           onMouseMove={(e) => {
             if (dragging) setPan({ x: e.clientX - dragging.x, y: e.clientY - dragging.y });
           }}
@@ -350,6 +356,18 @@ export function MemoryMapView({ settings, workspaceTick, onShowToast }: Props) {
               className="p-2 rounded-xl chip-neutral backdrop-blur-md transition-colors"
             >
               <ZoomOut className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+              }}
+              aria-label="إعادة ضبط عرض الخريطة"
+              title="إعادة ضبط العرض"
+              className="p-2 rounded-xl chip-neutral backdrop-blur-md transition-colors"
+            >
+              <RotateCcw className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
 
@@ -511,9 +529,22 @@ export function MemoryMapView({ settings, workspaceTick, onShowToast }: Props) {
         {selected && (
           <div className={`w-72 shrink-0 p-4 rounded-2xl border flex flex-col justify-between text-xs ${card}`}>
             <div className="space-y-3">
-              <div className="flex items-center gap-2 font-bold text-sm">
-                <BrainCircuit className="w-4 h-4 text-violet-400" aria-hidden="true" />
-                تفاصيل الذاكرة
+              <div className="flex items-center justify-between gap-2 font-bold text-sm">
+                <div className="flex items-center gap-2">
+                  <BrainCircuit className="w-4 h-4 text-violet-400" aria-hidden="true" />
+                  تفاصيل الذاكرة
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelected(null);
+                    setConfirmDeleteNodeId(null);
+                  }}
+                  aria-label="إغلاق تفاصيل الذاكرة"
+                  className="p-1 rounded-lg hover:bg-current/10 opacity-75 hover:opacity-100"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
               </div>
               <div className="p-3 rounded-xl bg-current/5 leading-relaxed">{selected.content}</div>
               <div>

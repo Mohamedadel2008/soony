@@ -574,3 +574,59 @@ def test_release_source_zip_preserves_nested_init_paths(tmp_path: Path) -> None:
         "soony-v1.4.8/backend/vision/__init__.py",
         "soony-v1.4.8/backend/workspace/__init__.py",
     }.issubset(set(init_paths))
+
+
+def test_chat_stream_early_tts_pipelining_and_exec_goal_guard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    main_mod, test_mgr, test_hub, test_db = _setup_isolated_main(monkeypatch, tmp_path)
+    test_mgr.update({"gemini_api_key": "AIzaDummyKey", "voice_reply_enabled": True})
+
+    spoken_batches: list[str] = []
+
+    async def fake_stream_sentences(sentence_iter, _settings):
+        async for s in sentence_iter:
+            spoken_batches.append(s)
+        return True
+
+    async def fake_speak(text: str, _settings):
+        spoken_batches.append(text)
+        return True
+
+    async def fake_gen_stream(**_kwargs):
+        async def _iter():
+            for chunk in (
+                "أهلاً يا محمد دي أول جملة كاملة. ",
+                "ودي الجملة التانية السريعة! ",
+                '<<EXEC_GOAL>>{"goal": "open notepad"}<</EXEC_GOAL>>',
+            ):
+                yield SimpleNamespace(text=chunk)
+
+        return _iter()
+
+    class _FakeClient:
+        aio = SimpleNamespace(models=SimpleNamespace(generate_content_stream=fake_gen_stream))
+
+    monkeypatch.setattr(main_mod.router, "_get_gemini_client", lambda _k: _FakeClient())
+    monkeypatch.setattr(main_mod.voice_mgr.tts, "speak_streaming_sentences", fake_stream_sentences)
+    monkeypatch.setattr(main_mod.voice_mgr.tts, "speak", fake_speak)
+
+    try:
+        with TestClient(main_mod.app) as client:
+            with client.stream(
+                "POST",
+                "/chat/stream",
+                json={"prompt": "ازيك يا سوني احكيلي جملتين سراع", "disable_screen": True, "speak_reply": True},
+            ) as resp:
+                assert resp.status_code == 200
+                list(resp.iter_lines())
+
+        joined = " ".join(spoken_batches)
+        assert "أول جملة كاملة" in joined
+        assert "التانية السريعة" in joined
+        assert "EXEC_GOAL" not in joined
+        assert len(spoken_batches) == 2
+    finally:
+        test_db.close()
+        test_hub.close()
+

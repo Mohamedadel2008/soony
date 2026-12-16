@@ -3,9 +3,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import platform
 import re
 import socket
 import sqlite3
+import sys
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -23,6 +25,38 @@ def _today_str() -> str:
 
 _LICENSE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _LICENSE_SALT = b"soony-v1.4.7-license-batch-master"
+LICENSE_STANDARD_CODES = 100
+LICENSE_ONLINE_CODES = 50
+LICENSE_TOTAL_CODES = LICENSE_STANDARD_CODES + LICENSE_ONLINE_CODES
+_LICENSE_LOCK_MSG = "تم قفل وإيقاف تطبيق سوني نهائياً على هذا الجهاز نظراً لمخالفة شروط الاستخدام ومحاولة تفعيل كود مربوط بجهاز آخر. للتواصل: @mo7amed3dl"
+_LICENSE_MSG_1 = "الكود ده مربوط بـ IP تاني حالياً ومينفعش يشتغل على أكتر من جهاز."
+_LICENSE_MSG_2 = "لو أنت مختبر مصرح بيه من باشمهندس محمد عادل تقدر تبعت ليه سكرين شوت للشاشة وهو يتصرف معاك، وده حسابه على الواتساب: @mo7amed3dl"
+
+
+def license_code_hash(code: str) -> str:
+    """Deterministic SHA-256 hash of a normalized license code for cloud verification."""
+    norm = re.sub(r"[^A-Z0-9]", "", (code or "").strip().upper())
+    return hashlib.sha256(f"soony-lic:{norm}".encode("utf-8")).hexdigest()
+
+
+def get_device_fingerprint() -> str:
+    """Stable machine fingerprint derived from OS hostname, MAC node, and Windows MachineGuid."""
+    parts = [platform.node() or "", str(uuid.getnode())]
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Cryptography",
+            ) as k:
+                guid, _ = winreg.QueryValueEx(k, "MachineGuid")
+                if guid:
+                    parts.append(str(guid))
+        except Exception:
+            pass
+    raw = "|".join(parts).encode("utf-8", errors="ignore")
+    return hashlib.sha256(raw).hexdigest()[:24]
 
 
 def get_local_primary_ip() -> str:
@@ -470,6 +504,8 @@ class SoonyDB:
                 CREATE TABLE IF NOT EXISTS license_codes (
                     code TEXT PRIMARY KEY,
                     batch_index INTEGER,
+                    tier TEXT DEFAULT 'standard',
+                    code_hash TEXT DEFAULT '',
                     status TEXT DEFAULT 'unused',
                     bound_ip TEXT DEFAULT '',
                     bound_device_id TEXT DEFAULT '',
@@ -558,6 +594,10 @@ class SoonyDB:
             self._ensure_columns(
                 "reminders",
                 {"repeat_rule": "TEXT DEFAULT ''"},
+            )
+            self._ensure_columns(
+                "license_codes",
+                {"tier": "TEXT DEFAULT 'standard'", "code_hash": "TEXT DEFAULT ''"},
             )
             self._init_fts5()
             self._conn.commit()
@@ -3258,7 +3298,7 @@ class SoonyDB:
 
         lic_rows = snapshot.get("license_codes") or []
         if lic_rows:
-            self.ensure_license_codes_seeded(50)
+            self.ensure_license_codes_seeded()
             now = _now_iso()
             with self._lock:
                 for lc in lic_rows:
@@ -3272,6 +3312,9 @@ class SoonyDB:
                     rem_dev = str(lc.get("bound_device_id") or "").strip()
                     if rem_status == "unused" and not rem_ip:
                         continue
+                    b_idx = int(lc.get("batch_index") or 0)
+                    rem_tier = str(lc.get("tier") or self.license_tier_for_index(b_idx)).strip() or "standard"
+                    c_hash = license_code_hash(code_s)
                     cur_row = self._conn.execute(
                         "SELECT status, bound_ip FROM license_codes WHERE code = ?",
                         (code_s,),
@@ -3280,13 +3323,15 @@ class SoonyDB:
                         self._conn.execute(
                             """
                             INSERT INTO license_codes (
-                                code, batch_index, status, bound_ip, bound_device_id,
+                                code, batch_index, tier, code_hash, status, bound_ip, bound_device_id,
                                 failed_attempts, last_failed_ip, activated_at, locked_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 code_s,
-                                int(lc.get("batch_index") or 0),
+                                b_idx,
+                                rem_tier,
+                                c_hash,
                                 rem_status,
                                 rem_ip,
                                 rem_dev,
@@ -3302,7 +3347,9 @@ class SoonyDB:
                         self._conn.execute(
                             """
                             UPDATE license_codes
-                            SET status = ?, bound_ip = ?, bound_device_id = ?,
+                            SET tier = COALESCE(NULLIF(tier, ''), ?),
+                                code_hash = COALESCE(NULLIF(code_hash, ''), ?),
+                                status = ?, bound_ip = ?, bound_device_id = ?,
                                 failed_attempts = MAX(failed_attempts, ?),
                                 last_failed_ip = COALESCE(NULLIF(?, ''), last_failed_ip),
                                 activated_at = COALESCE(NULLIF(?, ''), activated_at),
@@ -3311,6 +3358,8 @@ class SoonyDB:
                             WHERE code = ?
                             """,
                             (
+                                rem_tier,
+                                c_hash,
                                 rem_status,
                                 rem_ip,
                                 rem_dev,
@@ -3327,7 +3376,7 @@ class SoonyDB:
 
         return {"applied": applied}
 
-    # ---------------- App Meta, License Enforcement (50 Codes / 1-IP Lock) & Religious Seeding ----------------
+    # ---------------- App Meta, License Enforcement (150 Codes / 1-IP Lock) & Religious Seeding ----------------
     def _get_app_meta(self, key: str, default: str = "") -> str:
         with self._lock:
             row = self._conn.execute(
@@ -3348,18 +3397,39 @@ class SoonyDB:
     def get_local_primary_ip(self) -> str:
         return get_local_primary_ip()
 
-    def ensure_license_codes_seeded(self, count: int = 50) -> int:
-        target = max(1, min(500, int(count)))
+    def ensure_license_codes_seeded(self, count: int = LICENSE_TOTAL_CODES) -> int:
+        target = max(max(1, min(500, int(count))), LICENSE_TOTAL_CODES)
         with self._lock:
-            existing_codes = {
-                str(r["code"])
-                for r in self._conn.execute("SELECT code FROM license_codes").fetchall()
-            }
+            existing_rows = self._conn.execute(
+                "SELECT code, batch_index, tier, code_hash FROM license_codes"
+            ).fetchall()
+            existing_codes: set[str] = set()
+            existing_idx: set[int] = set()
+            missing_meta: list[tuple[str, str, str]] = []
+            for r in existing_rows:
+                c_val = str(r["code"])
+                b_val = r["batch_index"]
+                existing_codes.add(c_val)
+                if b_val is not None:
+                    existing_idx.add(int(b_val))
+                want_tier = self.license_tier_for_index(b_val)
+                want_hash = license_code_hash(c_val)
+                if str(r["tier"] or "") != want_tier or not str(r["code_hash"] or ""):
+                    missing_meta.append((want_tier, want_hash, c_val))
+            for want_tier, want_hash, c_val in missing_meta:
+                self._conn.execute(
+                    "UPDATE license_codes SET tier = ?, code_hash = ? WHERE code = ?",
+                    (want_tier, want_hash, c_val),
+                )
             if len(existing_codes) >= target:
+                if missing_meta:
+                    self._conn.commit()
                 return 0
             now = _now_iso()
             inserted = 0
             for idx in range(1, target + 1):
+                if idx in existing_idx:
+                    continue
                 nonce = 0
                 while True:
                     digest = hmac.new(_LICENSE_SALT, f"soony-batch-{idx}-{nonce}".encode("utf-8"), hashlib.sha256).digest()
@@ -3368,22 +3438,28 @@ class SoonyDB:
                         break
                     nonce += 1
                 existing_codes.add(cand)
+                tier = self.license_tier_for_index(idx)
+                c_hash = license_code_hash(cand)
                 cur = self._conn.execute(
                     """
                     INSERT OR IGNORE INTO license_codes (
-                        code, batch_index, status, bound_ip, bound_device_id,
+                        code, batch_index, tier, code_hash, status, bound_ip, bound_device_id,
                         failed_attempts, last_failed_ip, activated_at, locked_at, updated_at
-                    ) VALUES (?, ?, 'unused', '', '', 0, '', '', '', ?)
+                    ) VALUES (?, ?, ?, ?, 'unused', '', '', 0, '', '', '', ?)
                     """,
-                    (cand, idx, now),
+                    (cand, idx, tier, c_hash, now),
                 )
                 if cur.rowcount:
                     inserted += int(cur.rowcount)
             self._conn.commit()
             return inserted
 
+    @staticmethod
+    def license_tier_for_index(batch_index: int | None) -> str:
+        return "cloud_online" if int(batch_index or 0) > LICENSE_STANDARD_CODES else "standard"
+
     def list_license_codes(self, include_codes: bool = True) -> list[dict[str, Any]]:
-        self.ensure_license_codes_seeded(50)
+        self.ensure_license_codes_seeded()
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM license_codes ORDER BY COALESCE(batch_index, 999) ASC, code ASC"
@@ -3391,6 +3467,7 @@ class SoonyDB:
             out: list[dict[str, Any]] = []
             for r in rows:
                 d = dict(r)
+                d["tier"] = self.license_tier_for_index(d.get("batch_index"))
                 if not include_codes and len(str(d.get("code") or "")) >= 4:
                     c = str(d["code"])
                     d["code_masked"] = f"{c[:2]}****{c[-2:]}"
@@ -3404,31 +3481,52 @@ class SoonyDB:
     def get_license_status(
         self, current_version: str = "1.4.7", client_ip: str | None = None
     ) -> dict[str, Any]:
-        self.ensure_license_codes_seeded(50)
+        self.ensure_license_codes_seeded()
         cur_ip = (client_ip or "").strip() or self.get_local_primary_ip()
+        cur_fp = get_device_fingerprint()
         activated_code = self._get_app_meta("license_activated_code", "").strip()
         bound_ip = self._get_app_meta("license_bound_ip", "").strip()
+        stored_fp = self._get_app_meta("license_device_fingerprint", "").strip()
         activated_version = self._get_app_meta("license_activated_version", "").strip()
         app_locked = self.is_app_locked()
         try:
             mismatch_attempts = int(self._get_app_meta("license_mismatch_attempts", "0") or 0)
         except Exception:
             mismatch_attempts = 0
+        activated_tier = ""
         with self._lock:
             total_codes = int(self._conn.execute("SELECT COUNT(*) FROM license_codes").fetchone()[0])
+            if activated_code:
+                row = self._conn.execute(
+                    "SELECT batch_index, tier FROM license_codes WHERE code = ? LIMIT 1",
+                    (activated_code,),
+                ).fetchone()
+                if row:
+                    activated_tier = str(row["tier"] or self.license_tier_for_index(row["batch_index"]))
 
+        fp_matches = stored_fp == "" or stored_fp == cur_fp
         activated = (
             bool(activated_code)
             and (not app_locked)
-            and (activated_version == str(current_version))
             and (bound_ip == "" or bound_ip == cur_ip)
+            and fp_matches
         )
+        # Activation persists across restarts/upgrades: refresh stored version & backfill fingerprint silently.
+        if activated and activated_version != str(current_version):
+            self._set_app_meta("license_activated_version", str(current_version))
+            activated_version = str(current_version)
+        if activated and stored_fp == "":
+            self._set_app_meta("license_device_fingerprint", cur_fp)
         return {
             "total_codes": total_codes,
+            "standard_codes": LICENSE_STANDARD_CODES,
+            "online_codes": LICENSE_ONLINE_CODES,
             "activated": activated,
             "activated_code": activated_code,
+            "activated_tier": activated_tier,
             "bound_ip": bound_ip,
             "current_ip": cur_ip,
+            "device_fingerprint": cur_fp,
             "needs_activation": (not activated) or app_locked,
             "app_locked": app_locked,
             "mismatch_attempts": mismatch_attempts,
@@ -3442,6 +3540,7 @@ class SoonyDB:
             for k, v in (
                 ("license_activated_code", ""),
                 ("license_bound_ip", ""),
+                ("license_device_fingerprint", ""),
                 ("license_activated_version", ""),
                 ("license_app_locked", "false"),
                 ("license_mismatch_attempts", "0"),
@@ -3469,10 +3568,11 @@ class SoonyDB:
         client_ip: str | None = None,
         current_version: str = "1.4.7",
     ) -> dict[str, Any]:
-        self.ensure_license_codes_seeded(50)
+        self.ensure_license_codes_seeded()
         norm_code = re.sub(r"[^A-Z0-9]", "", (code or "").strip().upper())
         cur_ip = (client_ip or "").strip() or self.get_local_primary_ip()
         dev_id = self.get_device_id()
+        cur_fp = get_device_fingerprint()
         try:
             cur_attempts = int(self._get_app_meta("license_mismatch_attempts", "0") or 0)
         except Exception:
@@ -3487,7 +3587,7 @@ class SoonyDB:
                 "attempt": max(3, cur_attempts),
                 "whatsapp": "@mo7amed3dl",
                 "error_code": "app_locked_violation",
-                "message": "تم قفل تشغيل تطبيق سوني على هذه النسخة نظراً لمخالفة المعلومات والاستخدام وتكرار محاولة فك القيود على IP مختلف. للمراجعة تواصل مع @mo7amed3dl.",
+                "message": _LICENSE_LOCK_MSG,
             }
 
         if not re.fullmatch(r"[A-Z0-9]{8}", norm_code):
@@ -3501,7 +3601,6 @@ class SoonyDB:
                 "message": "صيغة الكود غير صحيحة — أدخل 8 حروف وأرقام إنجليزية فقط.",
             }
 
-        now = _now_iso()
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM license_codes WHERE code = ? LIMIT 1",
@@ -3515,28 +3614,92 @@ class SoonyDB:
                     "app_locked": False,
                     "attempt": cur_attempts,
                     "error_code": "unknown_code",
-                    "message": "كود التفعيل غير مسجل في قائمة الـ 50 كود المصرح بها.",
+                    "message": "كود التفعيل غير مسجل في قائمة الـ 150 كود المصرح بها.",
+                }
+            rec_pre = dict(row)
+            tier_pre = self.license_tier_for_index(rec_pre.get("batch_index"))
+
+        # Online binding lookup for cloud_online codes outside DB lock to avoid blocking SQLite.
+        remote_binding: dict[str, Any] | None = None
+        if tier_pre == "cloud_online":
+            try:
+                from storage.cloud_sync import remote_license_binding_lookup
+                remote_binding = remote_license_binding_lookup(norm_code)
+            except Exception:
+                remote_binding = None
+
+        now = _now_iso()
+        push_payload: dict[str, Any] | None = None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM license_codes WHERE code = ? LIMIT 1",
+                (norm_code,),
+            ).fetchone()
+            if not row:
+                return {
+                    "ok": False,
+                    "activated": False,
+                    "locked": False,
+                    "app_locked": False,
+                    "attempt": cur_attempts,
+                    "error_code": "unknown_code",
+                    "message": "كود التفعيل غير مسجل في قائمة الـ 150 كود المصرح بها.",
                 }
 
             rec = dict(row)
             st = str(rec.get("status") or "unused").lower()
             existing_ip = str(rec.get("bound_ip") or "").strip()
             existing_dev = str(rec.get("bound_device_id") or "").strip()
+            tier = self.license_tier_for_index(rec.get("batch_index"))
+            c_hash = str(rec.get("code_hash") or "") or license_code_hash(norm_code)
 
-            if st == "unused" or (existing_ip == cur_ip and existing_dev in {"", dev_id}):
+            if remote_binding and (
+                str(remote_binding.get("bound_ip") or "").strip()
+                or str(remote_binding.get("bound_device_id") or "").strip()
+            ):
+                rem_ip = str(remote_binding.get("bound_ip") or "").strip()
+                rem_dev = str(remote_binding.get("bound_device_id") or "").strip()
+                rem_act = str(remote_binding.get("activated_at") or now)
+                if st == "unused" or rem_ip != existing_ip or (rem_dev and rem_dev != existing_dev):
+                    st = "bound"
+                    existing_ip = rem_ip or existing_ip
+                    existing_dev = rem_dev or existing_dev
+                    self._conn.execute(
+                        "UPDATE license_codes SET status='bound', bound_ip=?, bound_device_id=?, activated_at=?, updated_at=? WHERE code=?",
+                        (existing_ip, existing_dev, rem_act, now, norm_code),
+                    )
+
+            stored_fp_row = self._conn.execute(
+                "SELECT meta_value FROM app_meta WHERE meta_key = 'license_device_fingerprint' LIMIT 1"
+            ).fetchone()
+            stored_code_row = self._conn.execute(
+                "SELECT meta_value FROM app_meta WHERE meta_key = 'license_activated_code' LIMIT 1"
+            ).fetchone()
+            stored_fp = str(stored_fp_row["meta_value"] or "").strip() if stored_fp_row else ""
+            stored_act_code = str(stored_code_row["meta_value"] or "").strip() if stored_code_row else ""
+            fp_ok = not (stored_fp and stored_fp != cur_fp and stored_act_code == norm_code)
+
+            if st == "unused" or (
+                st == "bound"
+                and existing_ip == cur_ip
+                and existing_dev in {"", dev_id}
+                and fp_ok
+            ):
+                activated_at_val = str(rec.get("activated_at") or "") or now
                 self._conn.execute(
                     """
                     UPDATE license_codes
-                    SET status = 'bound', bound_ip = ?, bound_device_id = ?,
+                    SET status = 'bound', tier = ?, code_hash = ?, bound_ip = ?, bound_device_id = ?,
                         activated_at = COALESCE(NULLIF(activated_at, ''), ?),
                         updated_at = ?
                     WHERE code = ?
                     """,
-                    (cur_ip, dev_id, now, now, norm_code),
+                    (tier, c_hash, cur_ip, dev_id, activated_at_val, now, norm_code),
                 )
                 for mk, mv in (
                     ("license_activated_code", norm_code),
                     ("license_bound_ip", cur_ip),
+                    ("license_device_fingerprint", cur_fp),
                     ("license_activated_version", str(current_version)),
                     ("license_app_locked", "false"),
                     ("license_mismatch_attempts", "0"),
@@ -3545,72 +3708,85 @@ class SoonyDB:
                         "INSERT OR REPLACE INTO app_meta (meta_key, meta_value, updated_at) VALUES (?, ?, ?)",
                         (mk, mv, now),
                     )
+                push_payload = {
+                    "code": norm_code,
+                    "code_hash": c_hash,
+                    "batch_index": int(rec.get("batch_index") or 0),
+                    "status": "bound",
+                    "tier": tier,
+                    "bound_ip": cur_ip,
+                    "bound_device_id": dev_id,
+                    "device_id": dev_id,
+                    "activated_at": activated_at_val,
+                    "updated_at": now,
+                }
+                self._enqueue_sync_locked("license_code", norm_code, push_payload)
+                self._conn.commit()
+            else:
+                # Bound to a DIFFERENT IP/device -> 3-strike safe app-only lock
+                attempt = cur_attempts + 1
+                lock_now = attempt >= 3
+                keep_row_status = st if st != "unused" else "bound"
+                self._conn.execute(
+                    """
+                    UPDATE license_codes
+                    SET status = ?, failed_attempts = failed_attempts + 1,
+                        last_failed_ip = ?,
+                        locked_at = CASE WHEN ? THEN ? ELSE locked_at END,
+                        updated_at = ?
+                    WHERE code = ?
+                    """,
+                    (keep_row_status, cur_ip, 1 if lock_now else 0, now, now, norm_code),
+                )
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO app_meta (meta_key, meta_value, updated_at) VALUES ('license_mismatch_attempts', ?, ?)",
+                    (str(attempt), now),
+                )
+                if lock_now:
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO app_meta (meta_key, meta_value, updated_at) VALUES ('license_app_locked', 'true', ?)",
+                        (now,),
+                    )
+                viol_id = str(uuid.uuid4())
                 self._enqueue_sync_locked(
-                    "license_code",
-                    norm_code,
+                    "license_violation",
+                    viol_id,
                     {
+                        "id": viol_id,
                         "code": norm_code,
-                        "batch_index": int(rec.get("batch_index") or 0),
-                        "status": "bound",
-                        "bound_ip": cur_ip,
-                        "bound_device_id": dev_id,
-                        "activated_at": rec.get("activated_at") or now,
-                        "updated_at": now,
+                        "code_hash": c_hash,
+                        "tier": tier,
+                        "expected_ip": existing_ip,
+                        "attempted_ip": cur_ip,
+                        "device_id": dev_id,
+                        "attempt_number": attempt,
+                        "status": "locked" if lock_now else "warning",
+                        "created_at": now,
                     },
                 )
                 self._conn.commit()
-                return {
-                    "ok": True,
-                    "activated": True,
-                    "locked": False,
-                    "app_locked": False,
-                    "attempt": 0,
-                    "code": norm_code,
-                    "bound_ip": cur_ip,
-                    "version": str(current_version),
-                    "message": "تم تفعيل النسخة بنجاح على هذا الجهاز!",
-                }
+                push_payload = None
 
-            # Bound to a DIFFERENT IP (or different device when already bound) -> 3-strike safe app lock
-            attempt = cur_attempts + 1
-            lock_now = attempt >= 3
-            new_row_status = "locked" if lock_now else st
-            self._conn.execute(
-                """
-                UPDATE license_codes
-                SET status = ?, failed_attempts = failed_attempts + 1,
-                    last_failed_ip = ?,
-                    locked_at = CASE WHEN ? THEN ? ELSE locked_at END,
-                    updated_at = ?
-                WHERE code = ?
-                """,
-                (new_row_status, cur_ip, 1 if lock_now else 0, now, now, norm_code),
-            )
-            self._conn.execute(
-                "INSERT OR REPLACE INTO app_meta (meta_key, meta_value, updated_at) VALUES ('license_mismatch_attempts', ?, ?)",
-                (str(attempt), now),
-            )
-            if lock_now:
-                self._conn.execute(
-                    "INSERT OR REPLACE INTO app_meta (meta_key, meta_value, updated_at) VALUES ('license_app_locked', 'true', ?)",
-                    (now,),
-                )
-            viol_id = str(uuid.uuid4())
-            self._enqueue_sync_locked(
-                "license_violation",
-                viol_id,
-                {
-                    "id": viol_id,
-                    "code": norm_code,
-                    "expected_ip": existing_ip,
-                    "attempted_ip": cur_ip,
-                    "device_id": dev_id,
-                    "attempt_number": attempt,
-                    "status": "locked" if lock_now else "warning",
-                    "created_at": now,
-                },
-            )
-            self._conn.commit()
+        if push_payload is not None:
+            if tier == "cloud_online":
+                try:
+                    from storage.cloud_sync import remote_license_binding_push
+                    remote_license_binding_push(push_payload)
+                except Exception:
+                    pass
+            return {
+                "ok": True,
+                "activated": True,
+                "locked": False,
+                "app_locked": False,
+                "attempt": 0,
+                "code": norm_code,
+                "code_hash": c_hash,
+                "tier": tier,
+                "bound_ip": cur_ip,
+                "version": str(current_version),
+                "message": "تم تفعيل النسخة بنجاح على هذا الجهاز!",
+            }
 
         if attempt == 1:
             return {
@@ -3620,7 +3796,7 @@ class SoonyDB:
                 "app_locked": False,
                 "attempt": 1,
                 "error_code": "ip_mismatch",
-                "message": "الكود ده مربوط بـ IP تاني حالياً ومينفعش يشتغل على جهاز مختلف.",
+                "message": _LICENSE_MSG_1,
             }
         if attempt == 2:
             return {
@@ -3631,7 +3807,7 @@ class SoonyDB:
                 "attempt": 2,
                 "whatsapp": "@mo7amed3dl",
                 "error_code": "contact_author",
-                "message": "لو أنت مختبر مصرّح بيه من باشمهندس محمد عادل، ابعتله اسكرين شوت للشاشة دي على واتساب @mo7amed3dl وهو هيتصرف معاك.",
+                "message": _LICENSE_MSG_2,
             }
         return {
             "ok": False,
@@ -3641,7 +3817,7 @@ class SoonyDB:
             "attempt": attempt,
             "whatsapp": "@mo7amed3dl",
             "error_code": "app_locked_violation",
-            "message": "تم قفل تشغيل تطبيق سوني على هذه النسخة نظراً لمخالفة المعلومات والاستخدام وتكرار محاولة فك القيود على IP مختلف. للمراجعة تواصل مع @mo7amed3dl.",
+            "message": _LICENSE_LOCK_MSG,
         }
 
     def seed_religious_memories_once(self) -> int:

@@ -149,8 +149,10 @@ export function OrbHeroCard({
   const handleToggleNoisy = async () => {
     if (noisyBusy) return;
     setNoisyBusy(true);
+    const nextVal = !settings?.noisy_room_mode;
     try {
-      await onUpdateSettings({ noisy_room_mode: !settings?.noisy_room_mode });
+      await onUpdateSettings({ noisy_room_mode: nextVal });
+      onShowToast?.(nextVal ? "تم تفعيل وضع الضوضاء ✓" : "تم إيقاف وضع الضوضاء");
     } catch (err) {
       onShowToast?.(getHomeErrorMessage(err, "تعذر تغيير وضع الضوضاء"));
     } finally {
@@ -299,8 +301,10 @@ export function OrbHeroCard({
           onClick={() => {
             if (window.soonyDesktop?.openCrop) {
               window.soonyDesktop.openCrop();
+            } else if (onQuickPrompt) {
+              onQuickPrompt("بصي في الشاشة دلوقتي وقوليلي ملخص سريع عن اللي قدامي");
             } else {
-              onQuickPrompt?.("بصي في الشاشة دلوقتي وقوليلي ملخص سريع عن اللي قدامي");
+              onShowToast?.("ميزة قص الشاشة متاحة في تطبيق سطح المكتب");
             }
           }}
           className="h-8 px-4 rounded-full text-xs font-bold inline-flex items-center gap-1.5 chip-neutral"
@@ -314,8 +318,10 @@ export function OrbHeroCard({
           onClick={() => {
             if (window.soonyDesktop?.openSilentAsk) {
               window.soonyDesktop.openSilentAsk();
+            } else if (onNavigateTab) {
+              onNavigateTab("chat");
             } else {
-              onNavigateTab?.("chat");
+              onShowToast?.("يمكنك طرح سؤالك من تبويب المحادثة");
             }
           }}
           className="h-8 px-4 rounded-full text-xs font-bold inline-flex items-center gap-1.5 chip-neutral"

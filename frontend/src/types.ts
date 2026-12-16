@@ -370,6 +370,8 @@ export interface DbStatsSummary {
 export interface LicenseStatus {
   ok?: boolean;
   total_codes?: number;
+  standard_codes?: number;
+  online_codes?: number;
   activated: boolean;
   activated_code?: string;
   bound_ip: string;

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -19,7 +19,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { apiJson } from "../../utils/api";
+import { apiJson, copyTextToClipboard, openExternalUrl } from "../../utils/api";
 import type {
   AgentClarification,
   AgentLastResult,
@@ -118,13 +118,21 @@ export function QuickActionCard({
   const [transformResult, setTransformResult] = useState("");
   const [transforming, setTransforming] = useState(false);
   const [activeTransformAction, setActiveTransformAction] = useState<string | null>(null);
+  const agentInputRef = useRef<HTMLInputElement>(null);
+  const webInputRef = useRef<HTMLInputElement>(null);
+  const transformInputRef = useRef<HTMLTextAreaElement>(null);
 
   const agentBusy = Boolean(agentPlan || agentStepText);
 
   const handleSubmitAgentGoal = async (e: React.FormEvent) => {
     e.preventDefault();
     const goal = agentGoal.trim();
-    if (!goal || submittingGoal) return;
+    if (submittingGoal) return;
+    if (!goal) {
+      agentInputRef.current?.focus();
+      onShowToast?.("اكتب المهمة المطلوب تنفيذها أولاً");
+      return;
+    }
     setSubmittingGoal(true);
     try {
       await onRunAgent(goal);
@@ -160,7 +168,12 @@ export function QuickActionCard({
   };
 
   const handleWebSearch = async (factCheck: boolean) => {
-    if (!webQuery.trim() || searchingWeb) return;
+    if (searchingWeb) return;
+    if (!webQuery.trim()) {
+      webInputRef.current?.focus();
+      onShowToast?.("اكتب سؤالك أو المعلومة للبحث والتحقق أولاً");
+      return;
+    }
     setSearchingWeb(true);
     try {
       const data = await apiJson<{ answer: string; sources: { title: string; url: string }[] }>(
@@ -186,6 +199,7 @@ export function QuickActionCard({
       const clip = await navigator.clipboard?.readText();
       if (clip) {
         setTransformText(clip);
+        onShowToast?.("تم لصق النص من الحافظة ✓");
         return;
       }
     } catch {
@@ -199,6 +213,7 @@ export function QuickActionCard({
       });
       if (d?.text) {
         setTransformText(String(d.text));
+        onShowToast?.("تم لصق النص من الحافظة ✓");
       } else {
         onShowToast?.("الحافظة فارغة حالياً");
       }
@@ -208,7 +223,12 @@ export function QuickActionCard({
   };
 
   const handleTransform = async (action: string) => {
-    if (!transformText.trim() || transforming) return;
+    if (transforming) return;
+    if (!transformText.trim()) {
+      transformInputRef.current?.focus();
+      onShowToast?.("أدخل أو الصق النص المطلوب تحويله أولاً");
+      return;
+    }
     setTransforming(true);
     setActiveTransformAction(action);
     setTransformResult("");
@@ -250,6 +270,7 @@ export function QuickActionCard({
 
           <form onSubmit={(e) => void handleSubmitAgentGoal(e)} className="flex items-center gap-2">
             <input
+              ref={agentInputRef}
               value={agentGoal}
               disabled={submittingGoal}
               onChange={(e) => setAgentGoal(e.target.value)}
@@ -259,7 +280,7 @@ export function QuickActionCard({
             />
             <button
               type="submit"
-              disabled={submittingGoal || !agentGoal.trim()}
+              disabled={submittingGoal}
               className="h-10 px-5 rounded-full btn-accent font-extrabold shrink-0 inline-flex items-center gap-1.5 disabled:opacity-50"
             >
               {submittingGoal ? (
@@ -443,6 +464,7 @@ export function QuickActionCard({
             <div className={`flex-1 h-10 px-3.5 rounded-full border flex items-center gap-2 ${inputCls}`}>
               <Search className="w-3.5 h-3.5 opacity-55 shrink-0" aria-hidden="true" />
               <input
+                ref={webInputRef}
                 value={webQuery}
                 disabled={searchingWeb}
                 onChange={(e) => setWebQuery(e.target.value)}
@@ -455,7 +477,7 @@ export function QuickActionCard({
             <button
               type="button"
               onClick={() => void handleWebSearch(false)}
-              disabled={searchingWeb || !webQuery.trim()}
+              disabled={searchingWeb}
               className="h-10 px-4 rounded-full btn-accent font-extrabold shrink-0 disabled:opacity-50"
             >
               {searchingWeb ? "..." : "بحث"}
@@ -463,7 +485,7 @@ export function QuickActionCard({
             <button
               type="button"
               onClick={() => void handleWebSearch(true)}
-              disabled={searchingWeb || !webQuery.trim()}
+              disabled={searchingWeb}
               className="h-10 px-3.5 rounded-full chip-neutral font-bold shrink-0 disabled:opacity-50 inline-flex items-center gap-1"
             >
               <ShieldCheck className="w-3.5 h-3.5 opacity-75" aria-hidden="true" />
@@ -489,6 +511,10 @@ export function QuickActionCard({
                       href={s.url}
                       target="_blank"
                       rel="noreferrer"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        void openExternalUrl(s.url, onShowToast);
+                      }}
                       className="px-2 py-0.5 rounded-full border pill-accent text-[10.5px] font-semibold hover:brightness-110"
                     >
                       [{i + 1}] {s.title}
@@ -524,6 +550,7 @@ export function QuickActionCard({
         </div>
 
         <textarea
+          ref={transformInputRef}
           rows={2}
           value={transformText}
           disabled={transforming}
@@ -539,7 +566,7 @@ export function QuickActionCard({
               key={id}
               type="button"
               onClick={() => void handleTransform(id)}
-              disabled={transforming || !transformText.trim()}
+              disabled={transforming}
               className={`px-4 py-1.5 rounded-full text-[11.5px] font-bold border inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 ${
                 activeTransformAction === id || id === "translate_ar" ? "btn-accent" : "chip-neutral"
               }`}
@@ -603,14 +630,14 @@ export function QuickActionCard({
             <div className="flex items-center justify-end gap-1.5 pt-1.5 border-t border-current/10">
               <button
                 type="button"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard?.writeText(transformResult);
-                    onShowToast?.("تم نسخ النص للحافظة ✓");
-                  } catch {
-                    onShowToast?.("تعذر النسخ التلقائي للحافظة");
-                  }
-                }}
+                onClick={() =>
+                  void copyTextToClipboard(
+                    transformResult,
+                    onShowToast,
+                    "تم نسخ النص للحافظة ✓",
+                    "تعذر النسخ التلقائي للحافظة"
+                  )
+                }
                 className="px-3 py-1 rounded-full chip-neutral text-[11px] font-bold inline-flex items-center gap-1"
               >
                 <Copy className="w-3 h-3" aria-hidden="true" />

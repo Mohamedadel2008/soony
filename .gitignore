@@ -26,6 +26,8 @@ data/.runtime.json
 data/*.bak
 data/*.tmp
 data/license_codes_50.txt
+data/license_codes_150.txt
+data/license_codes_*.txt
 data/settings.json
 data/soony.db
 data/soony.db-wal

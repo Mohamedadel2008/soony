@@ -41,6 +41,7 @@ export function ModeBriefingOverlay({
           </div>
         </div>
         <button
+          type="button"
           onClick={onDismiss}
           aria-label="إغلاق إحاطة الوضع"
           className="p-1 rounded-lg opacity-70 hover:opacity-100 hover:bg-current/10"
@@ -90,6 +91,7 @@ export function ModeBriefingOverlay({
 
       <div className="flex items-center justify-end gap-2 text-xs font-bold">
         <button
+          type="button"
           onClick={() => {
             onOpenWorkspace();
             onDismiss();
@@ -99,6 +101,7 @@ export function ModeBriefingOverlay({
           مساحة العمل
         </button>
         <button
+          type="button"
           onClick={() => {
             onAskPrompt(`إحنا دلوقتي في ${briefing.routine_name} — ساعديني نبدأ بأهم أولوية`);
             onDismiss();

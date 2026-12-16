@@ -902,6 +902,31 @@ _AGENT_TARGETS = (
     "docx",
     "pptx",
     "xlsx",
+    "تقرير",
+    "ريبورت",
+    "report",
+    "شيت",
+    "sheet",
+    "spreadsheet",
+    "فيديو",
+    "video",
+    "صوره",
+    "صورة",
+    "image",
+    "picture",
+    "artwork",
+    "اختبار",
+    "اختبارات",
+    "تست",
+    "test",
+    "tests",
+    "pytest",
+    "vitest",
+    "امر",
+    "أمر",
+    "command",
+    "instabox",
+    "انستابوكس",
 )
 
 _ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
@@ -933,6 +958,10 @@ _MULTILINGUAL_INTERROGATIVE_RE = re.compile(
     r"qué\s|que\s|quién\s|quien\s|cómo\s|como\s|por\s+qué|"
     r"was\s|wer\s|warum\s|wie\s|erklär|erklar|"
     r"neden\s|nasıl\s|nasil\s|kim\s|ne\s+yap|nedir\b)"
+)
+_ARABIC_INFO_QUESTION_RE = re.compile(
+    r"^(?:يا سوني\s+|سوني\s+)?(?:يعني\s+ايه|ما\s+هو|ما\s+هي|ايه\s+هو|ايه\s+هي|ايه\s+معنى|"
+    r"ليه|لماذا|امتى|متى|مين\s+هو|مين\s+هي|اشرح(?:لي)?|احكي(?:لي)?|كلمني\s+عن)\b"
 )
 _MULTILINGUAL_POLITE_PREFIX = (
     r"(?:(?:hey\s+soony|soony|يا سوني|سوني)[,\s]+)*"
@@ -1077,7 +1106,7 @@ def should_trigger_voice_agent(transcript: str) -> bool:
     ):
         return False
     clean_q = re.sub(r"^[¡¿\s]+", "", low)
-    if _MULTILINGUAL_INTERROGATIVE_RE.search(clean_q):
+    if _MULTILINGUAL_INTERROGATIVE_RE.search(clean_q) or _ARABIC_INFO_QUESTION_RE.search(clean_q):
         return False
     if "نفذ على الجهاز" in low or "نفذي على الجهاز" in low or "تحكم في الجهاز" in low or "تحكم في الكمبيوتر" in low:
         return True
@@ -1152,7 +1181,7 @@ def should_trigger_voice_agent(transcript: str) -> bool:
     if _TURKISH_SOV_CMD_RE.match(low):
         return True
     if re.search(
-        r"\b(?:اعمل|اعملي|اعمليلي|اعمللي|اكتب|اكتبي|اكتبلي|جهز|جهزي|جهزلي|حضر|حضري|حضرلي|صمم|صممي|صمملي|ارسم|ارسمي|عايز|عايزه|محتاج|محتاجه)\s+(?:لي\s+|لينا\s+|من\s+)?(?:بحث|ملف|مستند|عرض تقديمي|برزنتيشن|بوستر|اعلان|لوجو|شعار|فوتوشوب|وورد|باوربوينت|بوربوينت|اكسل|اكسيل|pdf|docx|pptx|xlsx)\b",
+        r"\b(?:اعمل|اعملي|اعمليلي|اعمللي|اكتب|اكتبي|اكتبلي|جهز|جهزي|جهزلي|حضر|حضري|حضرلي|صمم|صممي|صمملي|ارسم|ارسمي|انشئ|انشئي|عايز|عايزه|محتاج|محتاجه)\s+(?:لي\s+|لينا\s+|من\s+)?(?:بحث|ملف|مستند|تقرير|ريبورت|عرض تقديمي|برزنتيشن|شيت|جدول|بوستر|اعلان|لوجو|شعار|صوره|صورة|فيديو|فوتوشوب|وورد|باوربوينت|بوربوينت|اكسل|اكسيل|سكريبت|script|report|sheet|video|image|pdf|docx|pptx|xlsx)\b",
         low,
     ):
         return True
@@ -1160,7 +1189,7 @@ def should_trigger_voice_agent(transcript: str) -> bool:
         k in low for k in ("كود", "داله", "بايثون", "قاعده بيانات", "خوارزميه", "api", "sql", "react")
     ):
         return True
-    if any(k in low for k in ("عايزك تفتح", "عايزك تشغل", "عايزك تنظم", "عايزك ترتب", "عايزك تصمم بوستر", "عايزك تنزل", "عايزك تثبت", "عايزك تصلح", "عايزك تنظف", "محتاجك تفتح", "محتاجك ترتب", "محتاجك تنظم", "محتاجك تصلح", "حرك الماوس", "حركي الماوس", "حرك الموس", "حركي الموس", "دوس على", "دوسي على", "اضغط على", "اضغطي على", "كليك يمين", "كليك شمال", "سكرول", "امسحي ", "امسح ", "احذفي ", "احذف ", "انقلي ", "انقل ", "اعمل فولدر", "اعملي مجلد", "وطي الصوت", "علي الصوت", "ارفع الصوت", "خلي الصوت", "غير الخلفيه", "غيري الخلفيه", "move mouse", "click on", "scroll down", "scroll up")):
+    if any(k in low for k in ("عايزك تفتح", "عايزك تشغل", "عايزك تنظم", "عايزك ترتب", "عايزك تصمم بوستر", "عايزك تنزل", "عايزك تثبت", "عايزك تصلح", "عايزك تنظف", "محتاجك تفتح", "محتاجك ترتب", "محتاجك تنظم", "محتاجك تصلح", "اعمل تقرير", "اعملي تقرير", "شغل الاختبارات", "شغلي الاختبارات", "شغل التست", "run tests", "run pytest", "run command", "نفذ امر", "نفذي امر", "شغل امر", "شغلي امر", "حرك الماوس", "حركي الماوس", "حرك الموس", "حركي الموس", "دوس على", "دوسي على", "اضغط على", "اضغطي على", "كليك يمين", "كليك شمال", "سكرول", "امسحي ", "امسح ", "احذفي ", "احذف ", "انقلي ", "انقل ", "اعمل فولدر", "اعملي مجلد", "وطي الصوت", "علي الصوت", "ارفع الصوت", "خلي الصوت", "غير الخلفيه", "غيري الخلفيه", "move mouse", "click on", "scroll down", "scroll up")):
         return True
     if re.match(
         r"^(?:يا سوني\s+|سوني\s+)?(?:ممكن\s+|تقدري?\s+|لو سمحتي?\s+)?(?:اقفل|اقفلي|قفل|قفلي)\s+(?!نفسك|التطبيق|البرنامج)\S+",
@@ -1708,7 +1737,7 @@ class VoiceManager:
 
                 audio_clip = self._record_utterance(
                     start_timeout_sec=start_wait,
-                    silence_tail_sec=0.45,
+                    silence_tail_sec=0.24,
                     max_record_sec=24.0,
                 )
                 was_first = is_first_turn
@@ -1781,7 +1810,7 @@ class VoiceManager:
                 break
 
             try:
-                frame = self._frame_queue.get(timeout=0.1)
+                frame = self._frame_queue.get(timeout=0.05)
             except queue.Empty:
                 continue
 
@@ -2160,7 +2189,7 @@ class VoiceManager:
             direct = await self.dispatch_direct_intent(transcript, settings, session_id=session_id)
             if direct is not None:
                 reply_text, provider, model_used, speed_tier, latency_ms = direct
-            elif any(k in low_t for k in ("حقيقي", "هل ده صح", "ابحثي", "ابحث عن", "دوري في النت", "fact check")):
+            elif any(k in low_t for k in ("حقيقي", "هل ده صح", "ابحثي", "ابحث عن", "ابحث في النت", "دوري في النت", "دور في النت", "اتاكد", "تاكدي", "fact check", "verify ", "search online")):
                 ws_res = await web_search_and_fact_check(
                     transcript,
                     settings=settings,
@@ -2311,6 +2340,35 @@ class VoiceManager:
             return f"حاضر، سجلتلك تذكير: {rem['title']} وهفكرك بصوتي في ميعاده."
 
         norm = _normalize_ar(transcript)
+        m_task_add = re.match(
+            r"^(?:يا سوني\s+|سوني\s+)?(?:اضف|اضيف|ضيف|ضيفي|سجل|سجلي|اعمل|اعملي)\s+(?:لي\s+)?مهمه\s*(?:جديده\s*)?(?:بـ?\s*|ان\s+|هي\s+)?(.+)$",
+            norm,
+        ) or re.match(r"^(?:add|create)\s+(?:a\s+)?task\s+(.+)$", low)
+        if m_task_add and m_task_add.group(1).strip():
+            raw_title = re.sub(
+                r"^(?:يا سوني\s+|سوني\s+)?(?:أضف|اضف|أضيف|اضيف|ضيف|ضيفي|سجل|سجلي|اعمل|اعملي)\s+(?:لي\s+)?مهم[ةه]\s*(?:جديد[ةه]\s*)?(?:بـ?\s*|إن\s+|ان\s+|هي\s+)?|^(?:add|create)\s+(?:a\s+)?task\s+",
+                "",
+                transcript.strip(),
+                flags=re.I,
+            ).strip()
+            task = self.db.create_task(title=raw_title or m_task_add.group(1).strip(), source="voice")
+            self.hub.broadcast("workspace_updated", {"kind": "tasks"})
+            return f"تمام، أضفت مهمة: {task['title']}."
+
+        if any(k in norm for k in ("ايه المهام", "اعرض المهام", "اعرضي المهام", "المهام المفتوحه", "المهام اللي عليا", "list tasks", "open tasks", "my tasks")):
+            tasks = [t for t in self.db.list_tasks() if str(t.get("status") or "").lower() != "done"]
+            if not tasks:
+                return "مفيش مهام مفتوحة دلوقتي."
+            top = " · ".join(t["title"][:45] for t in tasks[:4])
+            return f"عندك {len(tasks)} مهام مفتوحة: {top}"
+
+        if any(k in norm for k in ("ايه التذكيرات", "اعرض التذكيرات", "اعرضي التذكيرات", "list reminders", "my reminders")):
+            rems = self.db.list_reminders()
+            if not rems:
+                return "مفيش تذكيرات مسجلة دلوقتي."
+            top = " · ".join(r["title"][:45] for r in rems[:4])
+            return f"عندك {len(rems)} تذكيرات: {top}"
+
         if any(k in norm for k in ("سجل الحافظه", "تاريخ الحافظه", "اخر حاجات نسختها", "clipboard history")):
             items = self.db.list_clipboard_history(limit=3)
             if not items:
@@ -2397,7 +2455,7 @@ class VoiceManager:
                         self.hub.set_phase("standby")
         finally:
             self._agent_task_active = False
-            self._post_task_wake_cooldown = time.monotonic() + 1.5
+            self._post_task_wake_cooldown = time.monotonic() + 0.45
             self._drain_frames()
             if not (self.agent and self.agent.is_running) and self.hub.phase in {"thinking", "researching"}:
                 self.hub.set_phase("standby")
@@ -2560,7 +2618,7 @@ class VoiceManager:
 
     async def _watch_barge_in(self) -> None:
         """Stops TTS immediately (~120ms) when human speech rises above AEC speaker leakage + Silero VAD."""
-        await asyncio.sleep(0.22)
+        await asyncio.sleep(0.10)
         self._drain_frames()
         consecutive_speech = 0
 

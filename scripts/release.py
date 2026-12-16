@@ -20,6 +20,8 @@ _VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 _SENSITIVE_UNSTAGE = (
     "data/settings.json",
     "data/license_codes_50.txt",
+    "data/license_codes_150.txt",
+    "data/license_codes_*.txt",
     "data/.api_token",
     "data/.runtime.json",
     "data/*.bak",
@@ -30,6 +32,7 @@ _SENSITIVE_UNSTAGE = (
 _SENSITIVE_EXACT_PREFIXES = (
     "data/settings.json",
     "data/license_codes_50.txt",
+    "data/license_codes_150.txt",
     "data/.api_token",
     "data/.runtime.json",
     ".swarm",
@@ -122,7 +125,7 @@ def list_tracked_files(repo_dir: Path) -> list[str]:
         if not raw_entry:
             continue
         rel = raw_entry.decode("utf-8", "surrogateescape").replace("\\", "/").lstrip("./")
-        if not rel or rel.startswith(_SENSITIVE_EXACT_PREFIXES) or (rel.startswith("data/") and rel.endswith((".bak", ".tmp"))):
+        if not rel or rel.startswith(_SENSITIVE_EXACT_PREFIXES) or rel.startswith("data/license_codes_") or (rel.startswith("data/") and rel.endswith((".bak", ".tmp"))):
             continue
         full = repo_dir / rel
         if full.is_file():

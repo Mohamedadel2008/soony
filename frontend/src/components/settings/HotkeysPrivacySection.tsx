@@ -34,6 +34,29 @@ export function HotkeysPrivacySection({
     });
   };
 
+  const addBlacklistItem = () => {
+    const v = blacklistInput.trim();
+    if (!v) return;
+    if (settings.privacy_blacklist.includes(v)) {
+      onShowToast?.("موجود بالفعل في قائمة الاستثناء");
+      return;
+    }
+    safePatch({ privacy_blacklist: [...settings.privacy_blacklist, v] });
+    setBlacklistInput("");
+  };
+
+  const addAllowedDir = () => {
+    const v = allowedDirInput.trim();
+    if (!v) return;
+    const cur = settings.allowed_directories || [];
+    if (cur.includes(v)) {
+      onShowToast?.("المسار مضاف بالفعل");
+      return;
+    }
+    safePatch({ allowed_directories: [...cur, v] });
+    setAllowedDirInput("");
+  };
+
   const handleConfirmAutonomous = async () => {
     if (savingAutonomous) return;
     setSavingAutonomous(true);
@@ -187,6 +210,12 @@ export function HotkeysPrivacySection({
               <input
                 value={blacklistInput}
                 onChange={(e) => setBlacklistInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addBlacklistItem();
+                  }
+                }}
                 aria-label="إضافة كلمة أو برنامج لقائمة الاستثناء"
                 placeholder="أضف كلمة أو برنامج..."
                 className={`flex-1 px-3.5 py-1.5 rounded-xl border outline-none ${inputCls}`}
@@ -194,13 +223,8 @@ export function HotkeysPrivacySection({
               <button
                 type="button"
                 disabled={!blacklistInput.trim()}
-                onClick={() => {
-                  const v = blacklistInput.trim();
-                  if (v && !settings.privacy_blacklist.includes(v)) {
-                    safePatch({ privacy_blacklist: [...settings.privacy_blacklist, v] });
-                    setBlacklistInput("");
-                  }
-                }}
+                onClick={addBlacklistItem}
+                title={!blacklistInput.trim() ? "اكتب اسم برنامج أو كلمة أولاً" : "إضافة"}
                 className="px-4 py-1.5 rounded-xl bg-emerald-600 text-white font-bold disabled:opacity-50"
               >
                 إضافة
@@ -238,6 +262,12 @@ export function HotkeysPrivacySection({
               <input
                 value={allowedDirInput}
                 onChange={(e) => setAllowedDirInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addAllowedDir();
+                  }
+                }}
                 aria-label="إضافة مسار مجلد مسموح"
                 placeholder="أضف مسار مجلد مسموح..."
                 className={`flex-1 px-3.5 py-1.5 rounded-xl border font-mono outline-none ${inputCls}`}
@@ -245,14 +275,8 @@ export function HotkeysPrivacySection({
               <button
                 type="button"
                 disabled={!allowedDirInput.trim()}
-                onClick={() => {
-                  const v = allowedDirInput.trim();
-                  const cur = settings.allowed_directories || [];
-                  if (v && !cur.includes(v)) {
-                    safePatch({ allowed_directories: [...cur, v] });
-                    setAllowedDirInput("");
-                  }
-                }}
+                onClick={addAllowedDir}
+                title={!allowedDirInput.trim() ? "أدخل مسار المجلد أولاً" : "إضافة مسار"}
                 className="px-4 py-1.5 rounded-xl btn-accent font-bold disabled:opacity-50"
               >
                 إضافة مسار

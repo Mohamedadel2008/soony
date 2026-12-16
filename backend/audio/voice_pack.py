@@ -70,6 +70,7 @@ def _build_pack_index(manifest: dict[str, Any], pack_dir: Path) -> dict[str, Any
             "path": wav_path,
             "gender": str(row.get("gender") or "female").strip().lower(),
             "voice": str(row.get("voice") or DEFAULT_FEMALE_PACK_VOICE).strip(),
+            "size_bytes": int(row.get("size_bytes") or wav_path.stat().st_size),
         }
         entries.append(item)
 

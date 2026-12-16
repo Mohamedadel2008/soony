@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, ExternalLink, Globe, KeyRound, Lock, RefreshCw } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Copy, ExternalLink, Globe, KeyRound, Lock, RefreshCw } from "lucide-react";
 import soonyOrbImg from "../../../assets/soony-icon.png";
-import { apiFetch, apiJson, formatArabicNumber } from "../../utils/api";
+import { apiFetch, apiJson, copyTextToClipboard, formatArabicNumber, openExternalUrl } from "../../utils/api";
 import { normalizeLicenseCode } from "../LicenseGateOverlay";
 import type { AppUpdateInfo, DbStatsSummary, LicenseActivateResult, LicenseStatus } from "../../types";
 import { getSettingsErrorMsg } from "./settingsHelpers";
@@ -36,18 +36,21 @@ export function LicenseSecuritySection({
   const [localLicense, setLocalLicense] = useState<LicenseStatus | null>(null);
   const [licenseCodeInput, setLicenseCodeInput] = useState("");
   const [activatingLicense, setActivatingLicense] = useState(false);
+  const [refreshingLicense, setRefreshingLicense] = useState(false);
   const [licenseFeedback, setLicenseFeedback] = useState<LicenseActivateResult | null>(null);
 
   const effectiveLicense = localLicense ?? licenseStatus ?? null;
 
-  const loadLicenseStatus = useCallback(async () => {
+  const loadLicenseStatus = useCallback(async (throwOnError = false): Promise<boolean> => {
     try {
       const d = await apiJson<LicenseStatus>("/license/status");
       if (d && typeof d === "object" && ("activated" in d || "current_ip" in d || "total_codes" in d)) {
         setLocalLicense(d);
       }
-    } catch {
-      // Optional in offline unit tests
+      return true;
+    } catch (err) {
+      if (throwOnError) throw err;
+      return false;
     }
   }, []);
 
@@ -104,18 +107,44 @@ export function LicenseSecuritySection({
     }
   };
 
+  const handleCopyWhatsapp = async () => {
+    const handle = licenseFeedback?.whatsapp || "@mo7amed3dl";
+    await copyTextToClipboard(
+      handle,
+      onShowToast,
+      `تم نسخ حساب واتساب ${handle}`,
+      `تعذر النسخ التلقائي — انسخ الحساب يدوياً: ${handle}`
+    );
+  };
+
+  const handleRefreshLicense = async () => {
+    if (refreshingLicense) return;
+    setRefreshingLicense(true);
+    try {
+      await loadLicenseStatus(true);
+      await Promise.resolve(onRefreshLicense?.());
+      onShowToast?.("تم تحديث حالة التفعيل ✓");
+    } catch (err) {
+      onShowToast?.(getSettingsErrorMsg(err, "تعذر تحديث حالة التفعيل حالياً"));
+    } finally {
+      setRefreshingLicense(false);
+    }
+  };
+
   const handleActivateLicense = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = normalizeLicenseCode(licenseCodeInput);
     if (activatingLicense) return;
-    if (cleaned.length !== 8) {
+    if (cleaned.length < 8) {
+      const msg = "أدخل كود تفعيل من 8 حروف وأرقام إنجليزية (A-Z0-9).";
       setLicenseFeedback({
         ok: false,
         activated: false,
         attempt: effectiveLicense?.mismatch_attempts || 0,
         error_code: "invalid_format",
-        message: "أدخل كود تفعيل من 8 حروف وأرقام إنجليزية (A-Z0-9).",
+        message: msg,
       });
+      onShowToast?.(msg);
       return;
     }
 
@@ -131,13 +160,20 @@ export function LicenseSecuritySection({
         | null;
       if (!res.ok) {
         const msg = rawData?.message || rawData?.detail || rawData?.error || `تعذر تفعيل الكود (رمز ${res.status}).`;
+        const nextAttempt = rawData?.attempt ?? effectiveLicense?.mismatch_attempts ?? 0;
+        const lockedNow = Boolean(rawData?.app_locked || rawData?.locked || res.status === 403 || nextAttempt >= 3);
         setLicenseFeedback({
+          ...(rawData || {}),
           ok: false,
           activated: false,
-          attempt: effectiveLicense?.mismatch_attempts || 0,
+          locked: lockedNow,
+          app_locked: lockedNow,
+          attempt: nextAttempt,
+          whatsapp: rawData?.whatsapp || (lockedNow || nextAttempt >= 2 ? "@mo7amed3dl" : undefined),
           message: msg,
         });
         onShowToast?.(msg);
+        await Promise.allSettled([loadLicenseStatus(), Promise.resolve(onRefreshLicense?.())]);
         return;
       }
 
@@ -236,6 +272,10 @@ export function LicenseSecuritySection({
                   href={updateInfo.release_url}
                   target="_blank"
                   rel="noreferrer"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void openExternalUrl(updateInfo.release_url, onShowToast);
+                  }}
                   className="px-3 py-1.5 rounded-full btn-accent font-bold inline-flex items-center gap-1.5"
                 >
                   <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
@@ -277,7 +317,7 @@ export function LicenseSecuritySection({
             ) : (
               <KeyRound className="w-4 h-4 text-accent" aria-hidden="true" />
             )}
-            <span>التفعيل والترخيص - 50 كود / IP واحد</span>
+            <span>التفعيل والترخيص - 150 كود / IP واحد</span>
           </div>
           <span
             className={`px-3 py-1 rounded-full text-[11px] font-bold border ${
@@ -318,9 +358,15 @@ export function LicenseSecuritySection({
           <div className="p-2.5 rounded-xl glass-subtle border border-white/10">
             <div className="opacity-65">محاولات المخالفة</div>
             <div className="font-mono font-bold mt-0.5" dir="ltr">
-              {effectiveLicense?.mismatch_attempts ?? 0} / 3 ({effectiveLicense?.total_codes ?? 50} كود)
+              {effectiveLicense?.mismatch_attempts ?? 0} / 3 ({effectiveLicense?.total_codes ?? 150} كود)
             </div>
           </div>
+        </div>
+
+        <div className="text-[11px] opacity-80 flex flex-wrap gap-x-4 gap-y-1" dir="rtl" data-testid="license-codes-telemetry">
+          <span>إجمالي الأكواد: {formatArabicNumber(effectiveLicense?.total_codes ?? 150)}</span>
+          <span>عادية: {formatArabicNumber(effectiveLicense?.standard_codes ?? 100)}</span>
+          <span>أونلاين: {formatArabicNumber(effectiveLicense?.online_codes ?? 50)}</span>
         </div>
 
         <form onSubmit={(e) => void handleActivateLicense(e)} className="flex flex-wrap items-center gap-2 text-xs">
@@ -328,7 +374,7 @@ export function LicenseSecuritySection({
             value={licenseCodeInput}
             disabled={activatingLicense}
             onChange={(e) => setLicenseCodeInput(normalizeLicenseCode(e.target.value))}
-            maxLength={8}
+            maxLength={24}
             dir="ltr"
             spellCheck={false}
             aria-label="كود التفعيل اليدوي"
@@ -337,19 +383,37 @@ export function LicenseSecuritySection({
           />
           <button
             type="submit"
-            disabled={activatingLicense || licenseCodeInput.length !== 8}
+            disabled={activatingLicense}
             className="px-5 py-2 rounded-xl btn-accent font-extrabold inline-flex items-center gap-1.5 disabled:opacity-50"
           >
             <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
-            {activatingLicense ? "جاري التفعيل..." : "تفعيل الكود"}
+            {activatingLicense ? "جاري التفعيل..." : "تفعيل النسخة"}
+          </button>
+          <button
+            type="button"
+            disabled={refreshingLicense}
+            onClick={() => void handleRefreshLicense()}
+            className="px-4 py-2 rounded-xl chip-neutral font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshingLicense ? "animate-spin" : ""}`} aria-hidden="true" />
+            تحديث حالة التفعيل
           </button>
         </form>
 
-        {licenseFeedback && (
+        {(effectiveLicense?.app_locked || licenseFeedback?.app_locked || licenseFeedback?.locked || (licenseFeedback?.attempt ?? 0) >= 3) && (
+          <div role="alert" className="p-3 rounded-xl border bg-rose-500/15 border-rose-500/35 text-rose-300 text-xs font-bold space-y-1">
+            <div>تم قفل التطبيق نهائياً بعد 3 محاولات مخالفة. تواصل مع @mo7amed3dl.</div>
+            {licenseFeedback?.message && <div className="font-normal opacity-95">{licenseFeedback.message}</div>}
+          </div>
+        )}
+
+        {licenseFeedback && !(licenseFeedback.app_locked || licenseFeedback.locked || (licenseFeedback.attempt ?? 0) >= 3) && (
           <div
             className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
               licenseFeedback.ok && licenseFeedback.activated
                 ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                : licenseFeedback.error_code === "contact_author" || (licenseFeedback.attempt ?? 0) >= 2
+                ? "bg-orange-500/15 border-orange-500/40 text-orange-200"
                 : "bg-amber-500/15 border-amber-500/35 text-amber-200"
             }`}
           >
@@ -359,6 +423,12 @@ export function LicenseSecuritySection({
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             )}
             <div className="space-y-0.5">
+              {!licenseFeedback.ok && (licenseFeedback.error_code === "ip_mismatch" || licenseFeedback.attempt === 1) && (
+                <div className="font-extrabold">تحذير المحاولة 1 / 3 — اختلاف عنوان IP</div>
+              )}
+              {!licenseFeedback.ok && (licenseFeedback.error_code === "contact_author" || (licenseFeedback.attempt ?? 0) === 2) && (
+                <div className="font-extrabold">تحذير المحاولة 2 / 3 — ابعت اسكرين شوت لـ @mo7amed3dl</div>
+              )}
               <div>{licenseFeedback.message}</div>
               {(licenseFeedback.whatsapp || (licenseFeedback.attempt ?? 0) >= 2) && (
                 <div className="opacity-85">
@@ -371,6 +441,23 @@ export function LicenseSecuritySection({
             </div>
           </div>
         )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/10 text-[11px]">
+          <span className="opacity-75">
+            الدعم وتفعيل الأكواد عبر واتساب:{" "}
+            <span className="font-mono font-bold text-accent" dir="ltr">
+              {licenseFeedback?.whatsapp || "@mo7amed3dl"}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleCopyWhatsapp()}
+            className="px-3 py-1 rounded-lg chip-neutral font-bold inline-flex items-center gap-1.5"
+          >
+            <Copy className="w-3 h-3" aria-hidden="true" />
+            نسخ حساب واتساب @mo7amed3dl
+          </button>
+        </div>
       </div>
 
       <p className="text-[11px] opacity-55 max-w-md pt-1">

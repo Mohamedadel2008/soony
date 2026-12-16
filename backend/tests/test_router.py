@@ -396,3 +396,46 @@ def test_build_system_prompt_switches_cairo_gender_cues() -> None:
     assert "شاب مصري قاهري" in male_prompt
     assert "أنا جاهزة" not in male_prompt and "متبرمجة" not in male_prompt
 
+
+@pytest.mark.asyncio
+async def test_v1415_fast_voice_hedge_under_1500ms_and_action_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import time
+
+    cfg = SoonySettings(
+        gemini_api_key="fake-key",
+        groq_api_key="fake-groq",
+        openrouter_api_key="",
+        ollama_enabled=False,
+    )
+    tcfg = _thinking_config_for("gemini-3.1-flash-lite", "fast")
+    assert tcfg is not None and tcfg.thinking_budget == 0
+
+    voice_sys = build_system_prompt(cfg, is_voice=True, has_screen=False, user_prompt="افتحي الوورد")
+    assert "1-2" in voice_sys or "جملة واحدة" in voice_sys or "جملتين" in voice_sys
+    assert "EXEC_GOAL" in voice_sys
+
+    hub = EventHub()
+    router = LLMRouter(hub)
+
+    async def slow_gemini(*_args, **_kwargs):
+        await asyncio.sleep(5.0)
+        return "Too late"
+
+    async def fast_groq(*_args, **_kwargs):
+        await asyncio.sleep(0.03)
+        return "تمام يا محمد."
+
+    monkeypatch.setattr(router, "_call_gemini", slow_gemini)
+    monkeypatch.setattr(router, "_call_openai_compat", fast_groq)
+
+    t0 = time.perf_counter()
+    reply = await router.generate("ازيك", settings=cfg, is_voice=True)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert reply.provider == "groq"
+    assert elapsed_ms < 1850.0
+    hub.close()
+
+

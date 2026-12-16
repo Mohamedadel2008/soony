@@ -904,47 +904,55 @@ def test_instabox_account_catalog_verification_and_skills(
 
 def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, monkeypatch) -> None:
     import main as main_mod
-    from agent.religious_knowledge import lookup_religious_knowledge
+    from agent.religious_knowledge import get_religious_seed_entries, lookup_religious_knowledge
     from agent.skills import SkillRegistry
     from storage.db import SoonyDB
 
-    # 1. 50-code license seeding, 1-IP binding & cross-instance sync
+    # 1. 150-code license seeding (100 standard + 50 cloud_online), 1-IP binding & cross-instance sync
     db_a = SoonyDB(tmp_path / "lic_a.db")
     db_b = SoonyDB(tmp_path / "lic_b.db")
     try:
         db_a.ensure_license_codes_seeded(50)
         codes_a = db_a.list_license_codes(include_codes=True)
-        assert len(codes_a) == 50
+        assert len(codes_a) == 150
         code_strs = [str(c.get("code") or "") for c in codes_a]
-        assert len(set(code_strs)) == 50
+        assert len(set(code_strs)) == 150
         assert all(re.fullmatch(r"[A-Z0-9]{8}", c) for c in code_strs)
+        assert sum(1 for c in codes_a if c.get("tier") == "standard") == 100
+        assert sum(1 for c in codes_a if c.get("tier") == "cloud_online") == 50
 
         code0 = code_strs[0]
-        res_ok = db_a.activate_license_code(code0, client_ip="192.168.1.10", current_version=main_mod.SOONY_APP_VERSION)
+        res_ok = db_a.activate_license_code(code0, client_ip="192.168.1.10", current_version="1.4.14")
         assert res_ok["ok"] is True and res_ok["activated"] is True and res_ok["bound_ip"] == "192.168.1.10"
 
-        # Same IP verification succeeds idempotently
+        # Same IP verification succeeds idempotently and survives version upgrade seamlessly
         res_same = db_a.activate_license_code(code0, client_ip="192.168.1.10", current_version=main_mod.SOONY_APP_VERSION)
         assert res_same["ok"] is True and res_same["activated"] is True
+        st_upgraded = db_a.get_license_status(current_version=main_mod.SOONY_APP_VERSION, client_ip="192.168.1.10")
+        assert st_upgraded["activated"] is True and st_upgraded["activated_version"] == main_mod.SOONY_APP_VERSION
+        assert st_upgraded["total_codes"] == 150 and st_upgraded["standard_codes"] == 100 and st_upgraded["online_codes"] == 50
 
         # Cross-instance sync transfers bound_ip enforcement to peer instance db_b
         snap = db_a.export_sync_snapshot()
         db_b.apply_remote_snapshot(snap)
 
-        # 2. Safe 3-strike IP mismatch escalation on db_b (Attempt 1 -> 2 -> 3 lock)
+        # 2. Safe 3-strike IP mismatch escalation on db_b (Attempt 1 -> 2 -> 3 app-only lock)
         att1 = db_b.activate_license_code(code0, client_ip="10.0.0.99", current_version=main_mod.SOONY_APP_VERSION)
         assert att1["ok"] is False and att1["error_code"] == "ip_mismatch" and att1["attempt"] == 1 and att1["locked"] is False
+        assert "IP تاني" in att1["message"]
 
         att2 = db_b.activate_license_code(code0, client_ip="10.0.0.99", current_version=main_mod.SOONY_APP_VERSION)
         assert att2["ok"] is False and att2["error_code"] == "contact_author" and att2["attempt"] == 2
-        assert att2.get("whatsapp") == "@mo7amed3dl" and att2["locked"] is False
+        assert att2.get("whatsapp") == "@mo7amed3dl" and "@mo7amed3dl" in att2["message"] and att2["locked"] is False
 
         att3 = db_b.activate_license_code(code0, client_ip="10.0.0.99", current_version=main_mod.SOONY_APP_VERSION)
         assert att3["ok"] is False and att3["error_code"] == "app_locked_violation" and att3["attempt"] >= 3
         assert att3["locked"] is True and att3["app_locked"] is True and att3.get("whatsapp") == "@mo7amed3dl"
+        assert "قفل وإيقاف تطبيق سوني" in att3["message"]
         assert db_b.is_app_locked() is True
 
-        # 3. Verified Islamic knowledge corpus across all 5 categories + non-religious precision
+        # 3. Verified expanded Islamic knowledge corpus (>=80 entries) + Egyptian colloquial queries
+        assert len(get_religious_seed_entries()) >= 80
         q_quran = lookup_religious_knowledge("ما تفسير وفضل آية الكرسي")
         assert q_quran["matched"] is True and "quran" in q_quran["categories"]
         q_azkar = lookup_religious_knowledge("اذكار الصباح كاملة")
@@ -955,15 +963,25 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
         assert q_fiqh["matched"] is True and "fiqh" in q_fiqh["categories"]
         q_seerah = lookup_religious_knowledge("غزوة بدر والسيرة النبوية")
         assert q_seerah["matched"] is True and "seerah" in q_seerah["categories"]
+        for eg_q in (
+            "إزاي أصلي استخارة",
+            "إيه اللي بيفسد الصيام",
+            "عايز دعاء للهم والضيق",
+            "كام نصاب زكاة الدهب",
+            "إيه نواقض الوضوء",
+            "فضل قراءة سورة الكهف يوم الجمعة",
+        ):
+            eg_res = lookup_religious_knowledge(eg_q)
+            assert eg_res["matched"] is True and eg_res["items"], f"Failed religious query: {eg_q}"
         q_non_rel = lookup_religious_knowledge("اكتب سكريبت بايثون لفرز الملفات")
         assert q_non_rel["matched"] is False
 
         # 4. Seeded religious memories use tier="archive" and never crowd non-religious /chat prompts
         seeded_cnt = db_a.seed_religious_memories_once()
-        assert seeded_cnt >= 20
+        assert seeded_cnt >= 80
         assert db_a.seed_religious_memories_once() == 0
         arch_mems = db_a.list_memories(tier="archive", limit=200)
-        assert len(arch_mems) >= 20 and all(m["tier"] == "archive" and m["category"] == "religion" for m in arch_mems)
+        assert len(arch_mems) >= 80 and all(m["tier"] == "archive" and m["category"] == "religion" for m in arch_mems)
 
         db_a.add_memory("يفضل المستخدم لغة Python دائماً", tier="core", category="explicit")
         captured_mem_kwargs: list[list[dict[str, Any]]] = []
@@ -980,11 +998,11 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
             return _StubReply()
 
         monkeypatch.setattr(main_mod, "db", db_a)
-        monkeypatch.setattr(main_mod, "_export_license_codes_to_file", lambda _codes=None: tmp_path / "license_codes_50.txt")
+        monkeypatch.setattr(main_mod, "_export_license_codes_to_file", lambda _codes=None: tmp_path / "license_codes_150.txt")
         monkeypatch.setattr(main_mod.settings_mgr.current, "auto_memory_extraction", False)
         monkeypatch.setattr(main_mod.router, "generate", _fake_generate)
 
-        # 5. Skills 169 & Round 5 FastAPI routes + mocked /app/check-updates
+        # 5. Skills 172 & Round 5 FastAPI routes + mocked /app/check-updates
         cfg_r5 = SoonySettings(outputs_dir=str(tmp_path / "outputs"), allowed_directories=[str(tmp_path)])
         reg = SkillRegistry()
         assert reg.count == 172
@@ -1034,10 +1052,11 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
             lic_st = client.get("/license/status", params={"client_ip": "192.168.1.10"})
             assert lic_st.status_code == 200
             lic_j = lic_st.json()
-            assert lic_j["total_codes"] == 50 and lic_j["activated"] is True
+            assert lic_j["total_codes"] == 150 and lic_j["standard_codes"] == 100 and lic_j["online_codes"] == 50
+            assert lic_j["activated"] is True
 
             lic_codes = client.get("/license/codes", params={"export": True})
-            assert lic_codes.status_code == 200 and lic_codes.json()["total"] == 50
+            assert lic_codes.status_code == 200 and lic_codes.json()["total"] == 150
 
             rel_s = client.get("/religion/search", params={"q": "آية الكرسي"})
             assert rel_s.status_code == 200 and rel_s.json()["matched"] is True
@@ -1057,6 +1076,7 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
             locked_chat = client.post("/chat", json={"prompt": "اهلا", "disable_screen": True})
             assert locked_chat.status_code == 403
             assert locked_chat.json()["detail"]["error"] == "app_locked"
+            assert locked_chat.json()["detail"]["locked"] is True
             assert locked_chat.json()["detail"]["whatsapp"] == "@mo7amed3dl"
 
             locked_agent = client.post("/agent/run", json={"goal": "افتح النوتباد", "confirm": True})
@@ -1065,4 +1085,55 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
     finally:
         db_a.close()
         db_b.close()
+
+
+def test_v1415_online_cloud_code_binding_and_gitignore_safety(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+    from config import get_repo_root
+    from storage import cloud_sync as cs_mod
+    from storage.db import SoonyDB
+
+    db = SoonyDB(tmp_path / "cloud_lic.db")
+    try:
+        codes = db.list_license_codes(include_codes=True)
+        online_codes = [c for c in codes if c.get("tier") == "cloud_online"]
+        assert len(online_codes) == 50
+        cloud_code = str(online_codes[0]["code"])
+
+        # Remote online binding already claimed by another IP blocks activation on attempt 1
+        monkeypatch.setattr(
+            cs_mod,
+            "remote_license_binding_lookup",
+            lambda code, settings=None: {"code": code, "bound_ip": "203.0.113.5", "bound_device_id": "other-dev", "status": "bound"},
+        )
+        pushed: list[dict[str, Any]] = []
+        monkeypatch.setattr(cs_mod, "remote_license_binding_push", lambda payload, settings=None: pushed.append(payload) or True)
+
+        blocked = db.activate_license_code(cloud_code, client_ip="192.168.1.50", current_version="1.4.15")
+        assert blocked["ok"] is False and blocked["attempt"] == 1 and blocked["error_code"] == "ip_mismatch"
+        assert pushed == []
+
+        # Free remote binding activates locally and pushes binding payload to online DB helper
+        free_code = str(online_codes[1]["code"])
+        monkeypatch.setattr(cs_mod, "remote_license_binding_lookup", lambda code, settings=None: {})
+        ok_res = db.activate_license_code(free_code, client_ip="192.168.1.50", current_version="1.4.15")
+        assert ok_res["ok"] is True and ok_res["tier"] == "cloud_online" and ok_res["bound_ip"] == "192.168.1.50"
+        assert len(pushed) == 1 and pushed[0]["code"] == free_code and pushed[0]["bound_ip"] == "192.168.1.50"
+    finally:
+        db.close()
+
+    # Plaintext license exports must NEVER be staged or tracked in git
+    repo_root = get_repo_root()
+    if (repo_root / ".git").exists():
+        tracked = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-files", "--cached", "data/license_codes_*.txt"],
+            capture_output=True,
+            text=True,
+        )
+        assert tracked.stdout.strip() == ""
+        codes_file = repo_root / "data" / "license_codes_150.txt"
+        if codes_file.is_file():
+            found = re.findall(r"\b[A-Z0-9]{8}\b", codes_file.read_text(encoding="utf-8"))
+            assert len(set(found)) == 150
+
 

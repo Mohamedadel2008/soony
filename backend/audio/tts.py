@@ -1167,7 +1167,7 @@ class TTSEngine:
         v_style = getattr(settings, "voice_style", "soft-lively")
         v_rate = getattr(settings, "tts_rate", "+6%")
         v_pitch = getattr(settings, "tts_pitch", "+2Hz")
-        raw = f"v9|{phrase}|{settings.tts_engine}|{getattr(settings, 'voice_gender', 'female')}|{v_style}|{v_rate}|{v_pitch}|{g_v}|{e_v}|{p_v}"
+        raw = f"v10|{phrase}|{settings.tts_engine}|{getattr(settings, 'voice_gender', 'female')}|{v_style}|{v_rate}|{v_pitch}|{g_v}|{e_v}|{p_v}"
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
     async def warm_wake_cue(self, settings: SoonySettings) -> None:
@@ -1176,7 +1176,10 @@ class TTSEngine:
         if settings.wake_cue_text.strip() and detect_speech_language(settings.wake_cue_text) == "ar":
             raw_ar.append(settings.wake_cue_text.strip())
         ar_cues = list(dict.fromkeys(raw_ar)) or list(DEFAULT_WAKE_CUES)
-        cues = ar_cues[:6] + [ENGLISH_WAKE_CUES[0]]
+        cues = ar_cues[:6] + list(ENGLISH_WAKE_CUES)
+        self._cue_cache.clear()
+        self._cue_pcm = None
+        self._cue_sr = 24000
 
         valid_keys = {self._cue_cache_key(p, settings) for p in cues}
         for stale in list(self.cache_dir.glob("cue_*.*")):
@@ -1236,6 +1239,28 @@ class TTSEngine:
                             continue
                     except Exception as exc:
                         _log.debug("Gemini pack wake cue load failed (%s): %s", phrase, exc)
+
+            # Live Gemini (custom phrases not in bundled pack): spend quota once, persist wav to disk
+            if (
+                settings.tts_engine in {"auto", "gemini"}
+                and str(getattr(settings, "gemini_api_key", "") or "").strip()
+            ):
+                try:
+                    g_bytes, g_mime = await self._synthesize_gemini_audio(
+                        _format_egyptian_tts_text(phrase, for_engine="gemini") if is_ar else phrase,
+                        settings,
+                    )
+                    if g_bytes:
+                        pcm, sr = self.decode_audio_bytes(g_bytes, g_mime)
+                        if _accept_cue_pcm(pcm, sr):
+                            clean = normalize_tts_loudness(trim_silence_and_fade(pcm, sr))
+                            self._write_wav(wav_path, clean, sr)
+                            self._cue_cache[phrase] = (clean, sr)
+                            if is_ar and self._cue_pcm is None:
+                                self._cue_pcm, self._cue_sr = clean, sr
+                            continue
+                except Exception as exc:
+                    _log.debug("Live Gemini wake cue failed for '%s': %s", phrase, exc)
 
             # Clean Cairo Egyptian (or native English) Edge -> Piper offline fallback
             if settings.tts_engine != "piper":
@@ -1609,6 +1634,201 @@ class TTSEngine:
                     self._active_task = None
                     self._active_loop = None
 
+    def _can_pipeline_gemini(self, text: str, settings: SoonySettings) -> bool:
+        if getattr(settings, "tts_engine", "auto") not in {"auto", "gemini"}:
+            return False
+        if not str(getattr(settings, "gemini_api_key", "") or "").strip():
+            return False
+        clean = clean_text_for_tts(text or "")
+        if len(clean) <= 110 or len(split_tts_sentences(clean)) < 2:
+            return False
+        return not self._should_use_pack_first(settings) or find_voice_pack_entry(
+            clean, gender=getattr(settings, "voice_gender", "female")
+        ) is None
+
+    async def _speak_sentence_stream(
+        self,
+        sentence_async_iter: Any,
+        settings: SoonySettings,
+        gen_token: int,
+    ) -> bool:
+        """Streams sentence 1 immediately while concurrently pre-synthesizing sentences 2+ via Gemini."""
+        q: asyncio.Queue[tuple[str, str, asyncio.Task[Any] | None] | None] = asyncio.Queue()
+        sem = asyncio.Semaphore(3)
+        synth_mocked = "_synthesize_gemini_audio" in self.__dict__
+        use_pack = self._should_use_pack_first(settings)
+        g_voice_target, _, _ = _resolve_tts_voice(settings)
+        gender = getattr(settings, "voice_gender", "female")
+
+        async def _synth(sentence: str) -> tuple[bytes, str]:
+            async with sem:
+                if self._is_aborted(gen_token):
+                    return b"", ""
+                spoken = _strip_ai_instructions_for_speech(sentence)
+                txt = (
+                    _format_egyptian_tts_text(spoken, for_engine="gemini")
+                    if detect_speech_language(spoken) == "ar"
+                    else spoken
+                )
+                return await self._synthesize_gemini_audio(txt, settings)
+
+        tasks_to_cancel: list[asyncio.Task[Any]] = []
+
+        async def _producer() -> None:
+            sent_idx = 0
+            try:
+                async for sentence in sentence_async_iter:
+                    s = str(sentence or "").strip()
+                    if not s or self._is_aborted(gen_token):
+                        continue
+                    if use_pack and find_voice_pack_entry(
+                        s, gender=gender, voice_name=g_voice_target, allow_gender_fallback=False
+                    ) is not None:
+                        await q.put(("pack", s, None))
+                    elif sent_idx == 0 and not synth_mocked:
+                        await q.put(("stream_first", s, None))
+                    else:
+                        t = asyncio.create_task(_synth(s))
+                        tasks_to_cancel.append(t)
+                        await q.put(("task", s, t))
+                    sent_idx += 1
+            finally:
+                await q.put(None)
+
+        prod = asyncio.create_task(_producer())
+        ok_all = True
+        any_played = False
+        try:
+            while True:
+                item = await q.get()
+                if item is None:
+                    break
+                if self._is_aborted(gen_token):
+                    ok_all = False
+                    break
+                kind, sentence, task = item
+                played = False
+                if kind == "pack":
+                    played = await self._play_bundled_voice_pack(
+                        sentence, settings, gen_token=gen_token, allow_gender_fallback=False
+                    )
+                elif kind == "stream_first":
+                    spoken = _strip_ai_instructions_for_speech(sentence)
+                    if spoken:
+                        now = time.monotonic()
+                        tts_order = _ordered_gemini_tts_models(spoken)
+                        if any(self._model_cooldowns.get(m, 0.0) <= now for m in tts_order):
+                            g_txt = (
+                                _format_egyptian_tts_text(spoken, for_engine="gemini")
+                                if detect_speech_language(spoken) == "ar"
+                                else spoken
+                            )
+                            try:
+                                played = await self._speak_streamed_gemini(g_txt, settings, gen_token=gen_token)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as exc:
+                                _log.debug("Streamed first sentence failed: %s", exc)
+                elif task is not None:
+                    try:
+                        data, mime = await task
+                        if data and not self._is_aborted(gen_token):
+                            pcm, sr = self.decode_audio_bytes(data, mime)
+                            if pcm.size:
+                                pcm = polish_vocal_pcm(pcm, sr, warmth=0.12)
+                                played = await asyncio.to_thread(self._play_pcm, pcm, sr, True, None, gen_token)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        _log.debug("Pipelined Gemini sentence failed: %s", exc)
+                if self._is_aborted(gen_token):
+                    ok_all = False
+                    break
+                if not played and sentence:
+                    played = await self._speak_single_segment(sentence, settings, gen_token=gen_token)
+                if played:
+                    any_played = True
+                ok_all = ok_all and bool(played)
+        finally:
+            if not prod.done():
+                prod.cancel()
+            for t in tasks_to_cancel:
+                if not t.done():
+                    t.cancel()
+        if not any_played:
+            self.last_used_engine = ""
+            self.last_used_model = ""
+        return ok_all and any_played and not self._is_aborted(gen_token)
+
+    async def speak_streaming_sentences(self, sentence_async_iter: Any, settings: SoonySettings) -> bool:
+        """Speaks sentence 1 while the LLM is still producing sentence 2+ (async iterator of str)."""
+        with self._state_lock:
+            prev_queues = list(self._active_queues)
+            prev_task = self._active_task
+            prev_loop = self._active_loop
+            self._speak_gen += 1
+            gen_token = self._speak_gen
+            self._stop_flag.clear()
+        for pq in prev_queues:
+            self._push_sentinel_nonblocking(pq)
+        if prev_task is not None and not prev_task.done():
+            try:
+                if prev_loop is not None and not prev_loop.is_closed():
+                    prev_loop.call_soon_threadsafe(prev_task.cancel)
+                else:
+                    prev_task.cancel()
+            except Exception as exc:
+                _log.debug("Could not cancel previous TTS task: %s", exc)
+        if prev_queues or prev_task is not None or self._speaking.is_set():
+            try:
+                sd.stop()
+            except Exception:
+                pass
+        self._volume = max(0.1, min(1.5, float(getattr(settings, "tts_volume", 100)) / 100.0))
+        self.last_used_engine = ""
+        self.last_used_model = ""
+        loop = asyncio.get_running_loop()
+
+        async def _cleaned() -> Any:
+            async for s in sentence_async_iter:
+                c = _clean_speech_text(extract_sfx_tags(str(s or ""))[0])
+                if c:
+                    yield c
+
+        use_gemini = (
+            getattr(settings, "tts_engine", "auto") in {"auto", "gemini"}
+            and bool(str(getattr(settings, "gemini_api_key", "") or "").strip())
+        )
+
+        async def _run() -> bool:
+            if use_gemini:
+                return await self._speak_sentence_stream(_cleaned(), settings, gen_token)
+            ok = True
+            async for c in _cleaned():
+                if self._is_aborted(gen_token):
+                    return False
+                ok = await self._speak_single_segment(c, settings, gen_token=gen_token) and ok
+            return ok
+
+        inner_task = asyncio.create_task(_run())
+        with self._state_lock:
+            if gen_token != self._speak_gen or self._stop_flag.is_set():
+                inner_task.cancel()
+                return False
+            self._active_task = inner_task
+            self._active_loop = loop
+        try:
+            return await inner_task
+        except asyncio.CancelledError:
+            if self._is_aborted(gen_token):
+                return False
+            raise
+        finally:
+            with self._state_lock:
+                if self._active_task is inner_task:
+                    self._active_task = None
+                    self._active_loop = None
+
     async def _speak_segments(
         self,
         structured_text: str,
@@ -1628,6 +1848,14 @@ class TTSEngine:
 
         segments = split_bilingual_segments(structured_text)
         if len(segments) <= 1:
+            if self._can_pipeline_gemini(structured_text, settings):
+                sents = split_tts_sentences(clean_text_for_tts(structured_text))
+
+                async def _many() -> Any:
+                    for s in sents:
+                        yield s
+
+                return await self._speak_sentence_stream(_many(), settings, gen_token)
             return await self._speak_single_segment(
                 clean_text_for_tts(structured_text), settings, gen_token=gen_token
             )
@@ -1635,7 +1863,16 @@ class TTSEngine:
         for idx, (_seg_lang, seg_body) in enumerate(segments):
             if self._is_aborted(gen_token):
                 return False
-            ok = await self._speak_single_segment(seg_body, settings, gen_token=gen_token)
+            if self._can_pipeline_gemini(seg_body, settings):
+                sents = split_tts_sentences(clean_text_for_tts(seg_body))
+
+                async def _seg_many(items: list[str] = sents) -> Any:
+                    for item in items:
+                        yield item
+
+                ok = await self._speak_sentence_stream(_seg_many(), settings, gen_token)
+            else:
+                ok = await self._speak_single_segment(seg_body, settings, gen_token=gen_token)
             if not ok or self._is_aborted(gen_token):
                 return False
             if idx + 1 < len(segments):
@@ -1774,7 +2011,7 @@ class TTSEngine:
             pcm_chunk = _apply_soft_peak_safety(leveled, threshold=0.88, ceiling=0.96).reshape(-1, 1)
             if not stream_started:
                 prebuf.append(pcm_chunk)
-                if sum(len(x) for x in prebuf) >= int(sr_box[0] * 0.06):
+                if sum(len(x) for x in prebuf) >= int(sr_box[0] * 0.012):
                     if self._is_aborted(gen_token):
                         prebuf.clear()
                         return False, next_pending, False, None
