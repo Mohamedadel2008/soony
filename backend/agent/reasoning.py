@@ -12,6 +12,127 @@ from agent.launcher import discover_installed_apps
 from config import SoonySettings
 
 _AR_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670]")
+_ARABIC_INDIC_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+_CONTINUATION_CUES: tuple[str, ...] = (
+    "كمل على",
+    "كملي على",
+    "كمل علي",
+    "كملي علي",
+    "كمل البحث",
+    "كملي البحث",
+    "كمل الملف",
+    "كملي الملف",
+    "كمل التقرير",
+    "كملي التقرير",
+    "استكمل",
+    "استكملي",
+    "استكمال",
+    "زود عليه",
+    "زودي عليه",
+    "زود على",
+    "زودي على",
+    "زود علي",
+    "زودي علي",
+    "زود صفحات",
+    "زودي صفحات",
+    "اضف فصول",
+    "اضيفي فصول",
+    "اضف فصل",
+    "اضيفي فصل",
+    "ضف على",
+    "ضفي على",
+    "ضف علي",
+    "ضفي علي",
+    "ضيف على",
+    "ضيفي على",
+    "ضيف عليه",
+    "ضيفي عليه",
+    "تابع البحث",
+    "تابعي البحث",
+    "تابع الملف",
+    "تابعي الملف",
+    "اخر بحث",
+    "اخر ملف",
+    "اخر تقرير",
+    "اخر مستند",
+    "البحث اللي فات",
+    "الملف اللي فات",
+    "التقرير اللي فات",
+    "المستند اللي فات",
+    "البحث السابق",
+    "الملف السابق",
+    "التقرير السابق",
+    "اللي عملناه",
+    "اللي عملتيه",
+    "اللي عملته",
+    "continue the",
+    "continue my",
+    "continue research",
+    "continue on",
+    "extend the",
+    "extend my",
+    "extend file",
+    "extend research",
+    "resume my research",
+    "resume research",
+    "resume the",
+    "append to",
+    "add chapters",
+    "add pages to",
+)
+
+
+def _extract_target_file_hint(
+    raw: str,
+    paths: list[str],
+    quoted: list[str],
+    is_continuation: bool,
+) -> str:
+    """Extracts an explicit path, filename, quoted title, or topic hint for continuing prior files/researches."""
+    if paths:
+        return paths[0]
+    m_fname = re.search(r"([^\s\"'،,;<>|*?]+\.(?:docx?|pdf|md|txt))\b", raw, flags=re.I)
+    if m_fname:
+        return m_fname.group(1).strip()
+    if quoted:
+        return quoted[0].strip()
+    if not is_continuation:
+        return ""
+
+    cleaned = raw.translate(_ARABIC_INDIC_TRANS)
+    cleaned = re.sub(r"\[(?:OUT_FORMAT|WEB_APPROVED|APP_APPROVED|DIRECT_EXEC)[^\]]*\]", " ", cleaned, flags=re.I)
+    cleaned = re.sub(
+        r"(?:ب?فونت\s*\d+|font(?:\s+size)?\s*\d+|"
+        r"(?:لحد|الى|إلى|حتى|يوصل|ليصل|to|up\s+to|by|\+)\s*\d{1,4}\s*[-]?\s*(?:صفحه|صفحة|صفحات|ورقه|ورقة|ورقات|pages?|sheets?)|"
+        r"\d{1,4}\s*[-]?\s*(?:صفحه|صفحة|صفحات|ورقه|ورقة|ورقات|more\s+pages?|extra\s+pages?|pages?|sheets?|فصل|فصول|chapters?|sections?))",
+        " ",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(
+        r"(?:^|\s)(?:يا سوني|سوني|من فضلك|لو سمحتي|لو سمحت|ممكن|تقدري|"
+        r"و?(?:كملي|كمل|استكملي|استكمل|استكمال|زودي|زود|اضيفي|اضف|أضيفي|أضف|ضفي|ضف|ضيفي|ضيف|تابعي|تابع|وسعي|وسع)|"
+        r"عليه|عليها|على|علي|لي|لينا|كمان|اضافية|إضافية|اضافي|جديدة|جديد|اخرى|أخرى|"
+        r"اخر|آخر|اللي فات|اللي عملناه|اللي عملتيه|اللي عملته|السابق|السابقة|الاخير|الأخير|"
+        r"البحث|بحث|الملف|ملف|التقرير|تقرير|المستند|مستند|الدراسة|دراسة|فصول|فصل|"
+        r"وورد|word|pdf|بي دي اف|docx|markdown|ثم|وبعدين|وبعدها|و|"
+        r"continue|extend|resume|append|add|plus|more|extra|additional|chapters?|sections?|pages?|"
+        r"the|my|last|previous|prior|research|report|document|file|to|on|about|for|by|with|into|and|in)(?=\s|$)",
+        " ",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(r"^(?:عن|حول|في|بخصوص|من|لـ|ل)\s+", "", cleaned.strip())
+    # Run once more to strip chained prefixes left after initial removal
+    cleaned = re.sub(
+        r"^(?:و?(?:كملي|كمل|زودي|زود|اضيفي|اضف|ضف|ضيف|تابعي|تابع)|عليه|على|عن|حول|في|بخصوص)\s+",
+        "",
+        cleaned.strip(),
+        flags=re.I,
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .,:-؟?،؛\"'«»")
+    return cleaned if len(cleaned) >= 2 else ""
 
 
 def _norm(text: str) -> str:
@@ -566,10 +687,11 @@ def decompose_detailed_goal(goal: str) -> dict[str, Any]:
     """
     Extracts structured specifications from complex multi-clause user commands:
     clauses, explicit file/folder paths, URLs, quoted text literals, target_pages,
-    output_format, coding flags, and explicit verification requirements.
+    output_format, coding flags, continuation metadata, and verification requirements.
     """
     raw = (goal or "").strip()
     norm = _norm(raw)
+    norm_num = norm.translate(_ARABIC_INDIC_TRANS)
     low = raw.lower()
 
     paths = extract_paths(raw)
@@ -582,25 +704,70 @@ def decompose_detailed_goal(goal: str) -> dict[str, Any]:
     ]
     clauses = _split_clauses_preserving_literals(raw)
 
-    # Detect page count requests up to 100 pages (e.g. "50 صفحة", "100 ورقة", "30 pages")
+    # Detect page count requests up to 300 pages (e.g. "60 صفحة", "120 ورقة", "200 pages", "300 pages")
     target_pages: int | None = None
     min_pages: int | None = None
     m_min_pages = re.search(
-        r"(?:على\s+الاقل|علي\s+الاقل|مش\s+اقل\s+من|لا\s+يقل\s+عن|at\s+least|min(?:imum)?)\s*(\d{1,3})\s*(?:صفحه|صفحة|صفحات|ورقه|ورقة|ورقات|pages?|sheets?)",
-        norm,
+        r"(?:على\s+الاقل|علي\s+الاقل|مش\s+اقل\s+من|لا\s+يقل\s+عن|at\s+least|min(?:imum)?)\s*(\d{1,4})\s*[-]?\s*(?:صفحه|صفحة|صفحات|ورقه|ورقة|ورقات|pages?|sheets?)",
+        norm_num,
         flags=re.I,
     )
     if m_min_pages:
-        min_pages = max(1, min(100, int(m_min_pages.group(1))))
+        min_pages = max(1, min(300, int(m_min_pages.group(1))))
         target_pages = min_pages
     m_pages = re.search(
-        r"\b(\d{1,3})\s*(?:صفحه|صفحة|صفحات|ورقه|ورقة|ورقات|pages?|sheets?)\b",
-        norm,
+        r"\b(\d{1,4})\s*[-]?\s*(?:صفحه|صفحة|صفحات|ورقه|ورقة|ورقات|pages?|sheets?)\b",
+        norm_num,
         flags=re.I,
     )
     if m_pages:
-        val_p = max(1, min(100, int(m_pages.group(1))))
+        val_p = max(1, min(300, int(m_pages.group(1))))
         target_pages = max(target_pages or 0, val_p)
+    elif target_pages is None:
+        m_pages_rev = re.search(
+            r"\b(?:صفحه|صفحة|صفحات|ورقه|ورقة|ورقات|pages?)\s*[:=]?\s*(\d{1,4})\b",
+            norm_num,
+            flags=re.I,
+        )
+        if m_pages_rev:
+            target_pages = max(1, min(300, int(m_pages_rev.group(1))))
+
+    # Detect continuation / extension page counts ("زود 20 صفحة", "كمل 40 صفحة كمان", "add 25 pages")
+    extend_pages: int | None = None
+    _ext_unit = r"(?:صفحه|صفحة|صفحات|ورقه|ورقة|ورقات|extra\s+pages?|more\s+pages?|pages?|sheets?)"
+    m_ext_direct = re.search(
+        rf"(?:زود(?:ي|لي)?|كمل(?:ي|لي)?|استكمل(?:ي)?|اضف|اضيفي|ضف|ضيف(?:ي|لي)?|وسع(?:ي)?|"
+        rf"add|extend(?:\s+by)?|append|continue(?:\s+(?:by|for|with))?|plus|\+)\s*"
+        rf"(?:عليه|عليها|على|علي|لي|لنا|بـ|ب)?\s*(\d{{1,4}})\s*[-]?\s*{_ext_unit}\b",
+        norm_num,
+        flags=re.I,
+    )
+    m_ext_more = re.search(
+        rf"\b(\d{{1,4}})\s*[-]?\s*{_ext_unit}\s*(?:كمان|اضافيه|اضافي|زياده|اخرى|اكتر|extra|more|additional)\b",
+        norm_num,
+        flags=re.I,
+    )
+    m_ext_after_target = re.search(
+        rf"(?:زود(?:ي|لي)?|اضف|اضيفي|ضف|ضيف(?:ي|لي)?|وسع(?:ي)?|كمل(?:ي|لي)?|استكمل(?:ي)?)\s+"
+        rf"(?:عليه|عليها|علي|على|البحث|الملف|التقرير|المستند|اللي|اخر|آخر)[^\n\d]{{0,55}}?(?:\bبـ?|\s)?(\d{{1,4}})\s*[-]?\s*{_ext_unit}\b",
+        norm_num,
+        flags=re.I,
+    )
+    m_ext_en_by = re.search(
+        rf"\b(?:add|extend|append|continue|resume)\b[^\n]{{0,70}}?(?:\b(?:by|with|for)|\+)\s*(\d{{1,4}})\s*[-]?\s*{_ext_unit}\b",
+        norm_num,
+        flags=re.I,
+    )
+    m_total_cap = re.search(
+        rf"(?:لحد|الى|لـ|حتى|يوصل|ليصل|to|up\s+to|reach)\s*(\d{{1,4}})\s*[-]?\s*{_ext_unit}\b",
+        norm_num,
+        flags=re.I,
+    )
+    ext_match = m_ext_direct or m_ext_more or m_ext_en_by or m_ext_after_target
+    if ext_match:
+        cand_ext = max(1, min(300, int(ext_match.group(1))))
+        if not (m_total_cap and int(m_total_cap.group(1)) == cand_ext and not m_ext_direct and not m_ext_more and not m_ext_en_by):
+            extend_pages = cand_ext
 
     # Detect font size, image inclusion & exact sources limit
     font_size: float | None = None
@@ -777,6 +944,29 @@ def decompose_detailed_goal(goal: str) -> dict[str, Any]:
         >= 2
     )
 
+    has_cont_verb = bool(
+        re.search(
+            r"(?:كمل(?:ي)?|استكمل(?:ي)?|استكمال|زود(?:ي|لي)?|اضف|اضيفي|ضف|ضيف(?:ي|لي)?|تابع(?:ي)?|وسع(?:ي)?|"
+            r"continue|extend|resume|append|add\s+(?:chapters?|sections?|pages?))",
+            norm_num,
+            flags=re.I,
+        )
+    )
+    is_continuation = bool(
+        (
+            any(cue in norm_num for cue in _CONTINUATION_CUES)
+            or extend_pages is not None
+            or re.search(
+                r"(?:زود(?:ي|لي)?|اضف|اضيفي|ضف|ضيف(?:ي|لي)?|كمل(?:ي)?|استكمل(?:ي)?|وسع(?:ي)?|add|extend|append|continue|resume)\s+"
+                r"(?:فصل|فصول|اقسام|صفحات|chapters?|sections?|pages?)",
+                norm_num,
+                flags=re.I,
+            )
+        )
+        and not (is_open_last_artifact and not has_cont_verb and extend_pages is None)
+    )
+    target_file_hint = _extract_target_file_hint(raw, paths, quoted, is_continuation)
+
     return {
         "raw": raw,
         "clauses": clauses,
@@ -799,6 +989,9 @@ def decompose_detailed_goal(goal: str) -> dict[str, Any]:
         "is_video_gen": is_video_gen,
         "is_image_gen": is_image_gen,
         "is_open_last_artifact": is_open_last_artifact,
+        "is_continuation": is_continuation,
+        "extend_pages": extend_pages,
+        "target_file_hint": target_file_hint,
     }
 
 
@@ -839,6 +1032,7 @@ async def analyze_goal_before_execution(
         or details.get("is_video_gen")
         or details.get("is_image_gen")
         or details.get("is_open_last_artifact")
+        or details.get("is_continuation")
     ):
         return {"needs_clarification": False, "resolved_goal": raw}
     if any(

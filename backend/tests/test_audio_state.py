@@ -1279,6 +1279,47 @@ def test_v1415_unified_gemini_voice_pack_streaming_and_fast_turn_dispatch(
     hub.close()
 
 
+@pytest.mark.asyncio
+async def test_v1416_voice_agent_continuation_and_long_research_triggers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = SoonySettings(gemini_api_key="", outputs_dir=str(tmp_path), allowed_directories=[str(tmp_path)])
+    for cmd in (
+        "كملي على البحث اللي فات",
+        "زودي 30 صفحة على ملف الذكاء الاصطناعي",
+        "اعملي بحث 70 صفحة عن الطاقة المتجددة في مصر",
+        "extend the previous research by 25 pages",
+    ):
+        assert should_trigger_voice_agent(cmd) is True, f"Expected voice agent trigger for: {cmd}"
+
+    hub = EventHub()
+    agent = ComputerUseAgent(hub=hub, router=LLMRouter(hub), safety=SafetyGate(hub))
+    vm_db = SoonyDB(tmp_path / "vm_v1416.db")
+    vm = VoiceManager(SettingsManager(data_dir=tmp_path), hub, vm_db, LLMRouter(hub), agent=agent)
+
+    executed_goals: list[str] = []
+
+    async def fake_execute_goal(goal: str, _cfg: SoonySettings) -> dict[str, object]:
+        executed_goals.append(goal)
+        return {"ok": True, "steps": [f"تم استكمال/تنفيذ: {goal}"], "output_path": str(tmp_path / "out.docx")}
+
+    monkeypatch.setattr(agent, "execute_goal", fake_execute_goal)
+
+    for cmd in (
+        "كملي على البحث اللي فات",
+        "زودي 30 صفحة على ملف الذكاء الاصطناعي",
+        "اعملي بحث 70 صفحة عن الطاقة المتجددة",
+    ):
+        res = await vm.dispatch_direct_intent(cmd, cfg)
+        assert res is not None
+        assert res[1] == "soony-agent", f"Expected soony-agent route (not blocking skill/chat) for: {cmd}"
+    await asyncio.sleep(0.05)
+    assert len(executed_goals) == 3
+
+    vm_db.close()
+    hub.close()
+
+
 
 
 

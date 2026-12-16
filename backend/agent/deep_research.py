@@ -1,4 +1,4 @@
-"""Autonomous Multi-Wave Deep Research & Long-Form Incremental Authoring Engine (1 to 100+ pages)."""
+"""Autonomous Multi-Wave Deep Research & Long-Form Incremental Authoring Engine (1 to 300+ pages)."""
 
 from __future__ import annotations
 
@@ -29,7 +29,15 @@ from agent.web_search import (
 from config import SoonySettings, get_data_dir, get_outputs_dir
 from logging_hub import EventHub
 from router.llm_router import LLMRouter
-from workspace.outputs_gen import _words_per_page_for_font, estimate_document_pages, export_research_bundle
+from workspace.outputs_gen import (
+    _words_per_page_for_font,
+    append_or_extend_document,
+    estimate_document_pages,
+    export_research_bundle,
+    read_document_full_text,
+)
+
+MAX_RESEARCH_PAGES = 300
 
 _SITE_HINT_MAP: tuple[tuple[tuple[str, ...], str], ...] = (
     (("ويكيبيديا", "wikipedia"), "wikipedia"),
@@ -48,6 +56,32 @@ _SITE_HINT_MAP: tuple[tuple[tuple[str, ...], str], ...] = (
 _ARABIC_INDIC_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 
 _AR_PAGE_WORDS: tuple[tuple[str, int], ...] = (
+    ("ثلاثمائة", 300),
+    ("ثلاثمئة", 300),
+    ("تلتمية", 300),
+    ("تلتميه", 300),
+    ("three hundred", 300),
+    ("مئتين وخمسين", 250),
+    ("مائتين وخمسين", 250),
+    ("ميتين وخمسين", 250),
+    ("two hundred fifty", 250),
+    ("two hundred and fifty", 250),
+    ("مئتين", 200),
+    ("مائتين", 200),
+    ("ميتين", 200),
+    ("two hundred", 200),
+    ("مئة وخمسين", 150),
+    ("مائة وخمسين", 150),
+    ("مية وخمسين", 150),
+    ("one hundred fifty", 150),
+    ("one hundred and fifty", 150),
+    ("hundred and fifty", 150),
+    ("مئة وعشرين", 120),
+    ("مائة وعشرين", 120),
+    ("مية وعشرين", 120),
+    ("one hundred twenty", 120),
+    ("one hundred and twenty", 120),
+    ("hundred and twenty", 120),
     ("مية", 100),
     ("مئة", 100),
     ("مائة", 100),
@@ -327,36 +361,36 @@ def _extract_include_images(goal: str) -> bool:
 
 
 def _extract_min_pages(goal: str) -> tuple[int, bool]:
-    """Extracts explicit page count or minimum-page constraint ('مش أقل من 5 ورقات')."""
+    """Extracts explicit page count or minimum-page constraint ('مش أقل من 5 ورقات', up to 300 pages)."""
     norm = (goal or "").translate(_ARABIC_INDIC_TRANS).lower()
     min_prefix = r"(?:مش\s*(?:أقل|اقل)\s*من|لا\s*يقل\s*عن|على\s*(?:الأقل|الاقل)|at\s+least|minimum(?:\s+of)?|not\s+less\s+than)"
-    m_min = re.search(rf"{min_prefix}\s*(\d{{1,3}})\s*[-]?\s*{_UNIT_WORDS}\b", norm, flags=re.I)
+    m_min = re.search(rf"{min_prefix}\s*(\d{{1,4}})\s*[-]?\s*{_UNIT_WORDS}\b", norm, flags=re.I)
     if m_min:
-        return max(1, min(100, int(m_min.group(1)))), True
+        return max(1, min(MAX_RESEARCH_PAGES, int(m_min.group(1)))), True
     for word, val in _AR_PAGE_WORDS:
         if re.search(rf"{min_prefix}\s*{re.escape(word)}\s+{_UNIT_WORDS}\b", norm):
-            return max(1, min(100, val)), True
+            return max(1, min(MAX_RESEARCH_PAGES, val)), True
 
     # Any explicit numeric or word-form page count also defines the minimum expected length
     for pat in (
-        rf"(\d{{1,3}})\s*[-]?\s*{_UNIT_WORDS}\b",
-        rf"{_UNIT_WORDS}\s*[:=]?\s*(\d{{1,3}})\b",
+        rf"(\d{{1,4}})\s*[-]?\s*{_UNIT_WORDS}\b",
+        rf"{_UNIT_WORDS}\s*[:=]?\s*(\d{{1,4}})\b",
     ):
         m = re.search(pat, norm, flags=re.I)
         if m and int(m.group(1)) >= 1:
-            return max(1, min(100, int(m.group(1)))), True
+            return max(1, min(MAX_RESEARCH_PAGES, int(m.group(1)))), True
     for word, val in _AR_PAGE_WORDS:
         if re.search(rf"\b{re.escape(word)}\s+{_UNIT_WORDS}\b", norm) or re.search(
             rf"\b{_UNIT_WORDS}\s+{re.escape(word)}\b", norm
         ):
-            return max(1, min(100, val)), True
+            return max(1, min(MAX_RESEARCH_PAGES, val)), True
     if "ورقتين" in norm or "صفحتين" in norm:
         return 2, True
     return 1, False
 
 
 def _extract_requested_pages(goal: str) -> int:
-    """Parses explicit or qualitative page/length requirements from any Arabic/English prompt (1..100)."""
+    """Parses explicit or qualitative page/length requirements from any Arabic/English prompt (1..300)."""
     explicit_pages, has_explicit = _extract_min_pages(goal)
     if has_explicit:
         return explicit_pages
@@ -388,7 +422,9 @@ def _clean_research_topic(goal: str) -> str:
     # Strip formatting/directive boilerplate without erasing domain words
     cleaned = re.sub(r"\[(?:OUT_FORMAT|WEB_APPROVED|APP_APPROVED|DIRECT_EXEC)[^\]]*\]", " ", cleaned, flags=re.I)
     cleaned = re.sub(
-        rf"(?:مش\s*(?:أقل|اقل)\s*من|لا\s*يقل\s*عن|على\s*(?:الأقل|الاقل)|بطول|حوالي|نحو|بعدد|متكون\s*من|يكون\s*متكون\s*من|من)?\s*(?:\d{{1,3}}|خمس|عشر|عشرين|ثلاثين|خمسين|مية|مئة)\s*[-]?\s*{_UNIT_WORDS}",
+        rf"(?:مش\s*(?:أقل|اقل)\s*من|لا\s*يقل\s*عن|على\s*(?:الأقل|الاقل)|بطول|حوالي|نحو|بعدد|متكون\s*من|يكون\s*متكون\s*من|من)?\s*"
+        rf"(?:\d{{1,4}}|خمس|عشر|عشرين|ثلاثين|خمسين|(?:مية|مئة|مائة)(?:\s+و?\s*(?:عشرين|خمسين))?|"
+        rf"(?:ميتين|مئتين|مائتين)(?:\s+و?\s*خمسين)?|تلتمية|ثلاثمائة|ثلاثمئة)\s*[-]?\s*{_UNIT_WORDS}",
         " ",
         cleaned,
         flags=re.I,
@@ -428,12 +464,12 @@ def parse_research_scope(
     min_pages: int | None = None,
     exact_sources_limit: int | None = None,
 ) -> ResearchScope:
-    """Parses requested page count (up to 100), min_pages, font_size, include_images, and source budget."""
+    """Parses requested page count (up to 300), min_pages, font_size, include_images, and source budget."""
     parsed_min_pages, has_explicit_pages = _extract_min_pages(goal)
-    eff_min_pages = max(1, min(100, int(min_pages))) if min_pages is not None else (
-        parsed_min_pages if has_explicit_pages else (max(1, min(100, int(target_pages))) if target_pages is not None else 1)
+    eff_min_pages = max(1, min(MAX_RESEARCH_PAGES, int(min_pages))) if min_pages is not None else (
+        parsed_min_pages if has_explicit_pages else (max(1, min(MAX_RESEARCH_PAGES, int(target_pages))) if target_pages is not None else 1)
     )
-    pages = max(1, min(100, int(target_pages))) if target_pages is not None else _extract_requested_pages(goal)
+    pages = max(1, min(MAX_RESEARCH_PAGES, int(target_pages))) if target_pages is not None else _extract_requested_pages(goal)
     pages = max(pages, eff_min_pages)
 
     eff_font_size = float(max(9, min(28, font_size))) if font_size is not None else _extract_requested_font_size(goal)
@@ -458,10 +494,14 @@ def parse_research_scope(
         min_sources = max(base_src, 16)
     elif pages <= 60:
         min_sources = max(base_src, 24)
-    else:
+    elif pages <= 120:
         min_sources = max(base_src, 32)
+    elif pages <= 200:
+        min_sources = max(base_src, 40)
+    else:
+        min_sources = max(base_src, 48)
 
-    target_words = pages * 320
+    target_words = pages * 350
     if strict_cap:
         min_evidence_words = 120 * min_sources
         min_full_pages = min(min_sources, 2)
@@ -482,10 +522,18 @@ def parse_research_scope(
         min_evidence_words = max(8000, pages * 220)
         min_full_pages = 14
         max_waves = 6
-    else:
-        min_evidence_words = max(15000, min(24000, pages * 220))
+    elif pages <= 120:
+        min_evidence_words = max(15000, min(28000, pages * 220))
         min_full_pages = 20
         max_waves = 8
+    elif pages <= 200:
+        min_evidence_words = max(24000, min(40000, pages * 200))
+        min_full_pages = 24
+        max_waves = 10
+    else:
+        min_evidence_words = max(32000, min(55000, pages * 180))
+        min_full_pages = 28
+        max_waves = 12
 
     return ResearchScope(
         raw_goal=goal,
@@ -717,7 +765,7 @@ async def _plan_followup_queries(
 
 
 def _outline_dimensions(target_pages: int) -> tuple[int, int]:
-    """Returns (num_chapters, subsections_per_chapter) calibrated to target_pages (1..100)."""
+    """Returns (num_chapters, subsections_per_chapter) calibrated to target_pages (1..300)."""
     if target_pages <= 3:
         return 3, 2
     if target_pages <= 8:
@@ -730,7 +778,11 @@ def _outline_dimensions(target_pages: int) -> tuple[int, int]:
         return 10, 4
     if target_pages <= 80:
         return 12, 4
-    return 14, 4
+    if target_pages <= 120:
+        return 16, 4
+    if target_pages <= 200:
+        return 20, 5
+    return 24, 5
 
 
 def _assign_sources_to_section(
@@ -780,16 +832,30 @@ async def _plan_hierarchical_outline(
     docs: list[ResearchSourceDoc],
     settings: SoonySettings,
     router: LLMRouter,
+    *,
+    start_chapter_num: int = 1,
+    existing_chapter_titles: list[str] | None = None,
+    num_chapters_override: int | None = None,
+    subs_per_ch_override: int | None = None,
 ) -> OutlinePlan:
     """Builds a structured academic outline (Title, Exec Summary, Chapters, Subsections, Tables, Case Studies)."""
-    num_chapters, subs_per_ch = _outline_dimensions(scope.target_pages)
+    dim_ch, dim_sub = _outline_dimensions(scope.target_pages)
+    num_chapters = max(1, int(num_chapters_override)) if num_chapters_override else dim_ch
+    subs_per_ch = max(1, int(subs_per_ch_override)) if subs_per_ch_override else dim_sub
     is_ar = scope.output_language == "ar"
+    existing_norm = {
+        re.sub(r"[^\w\u0600-\u06FF]+", " ", t.lower()).strip()
+        for t in (existing_chapter_titles or [])
+        if t and t.strip()
+    }
 
-    exec_words = min(850, max(180, scope.target_pages * 14))
-    conc_words = min(1000, max(200, scope.target_pages * 16))
-    body_budget = max(600, scope.target_words - exec_words - conc_words - 250)
+    exec_words = min(2400, max(180, scope.target_pages * 14))
+    conc_words = min(2800, max(200, scope.target_pages * 16))
+    wpp_eff = _words_per_page_for_font(scope.font_size)
+    target_budget = max(scope.target_words, scope.target_pages * (wpp_eff + 55))
+    body_budget = max(600, target_budget - exec_words - conc_words - 200)
     total_subs = num_chapters * subs_per_ch
-    per_sub_words = max(140, min(700, body_budget // max(1, total_subs)))
+    per_sub_words = max(140, min(1100, body_budget // max(1, total_subs)))
 
     ai_chapters: list[ChapterPlan] = []
     has_key = bool(
@@ -800,14 +866,21 @@ async def _plan_hierarchical_outline(
             or getattr(settings, "openrouter_api_key", "").strip()
         )
     )
-    doc_titles = "; ".join(f"[{i}] {d.title[:50]}" for i, d in enumerate(docs[:14], start=1))
+    doc_titles = "; ".join(f"[{i}] {d.title[:50]}" for i, d in enumerate(docs[:16], start=1))
 
     if has_key and scope.target_pages >= 4:
         lang_hint = "باللغة العربية الفصحى الأكاديمية" if is_ar else f"in {scope.output_language}"
+        cont_note = ""
+        if existing_chapter_titles:
+            prev_list = "؛ ".join(existing_chapter_titles[:16])
+            cont_note = (
+                f"\nملاحظة استكمال: هذه الفصول تكمل بحثاً قائماً يضم بالفعل الفصول التالية (ممنوع تكرار أي منها): {prev_list}\n"
+                f"ابدأ ترقيم الفصول الجديدة من الفصل {start_chapter_num}.\n"
+            )
         outline_prompt = (
             f"صمم مخططاً هرمياً أكاديمياً شاملاً ({lang_hint}) لبحث من {scope.target_pages} صفحة حول:\n"
             f"الموضوع: {scope.clean_topic}\n"
-            f"المصادر المتاحة: {doc_titles}\n"
+            f"المصادر المتاحة: {doc_titles}{cont_note}\n"
             f"المطلوب بالضبط {num_chapters} فصول متدرجة ومنطقية، ولكل فصل {subs_per_ch} مباحث فرعية متميزة (بدون تكرار).\n"
             "أعد JSON فقط بالصيغة:\n"
             '{"title": "...", "subtitle": "...", "chapters": [{"title": "...", "sections": [{"title": "...", "focus": "...", "table": true, "case_study": false}]}]}'
@@ -820,11 +893,15 @@ async def _plan_hierarchical_outline(
                     parsed = json.loads(m.group(0))
                     raw_chs = parsed.get("chapters") or []
                     if isinstance(raw_chs, list) and raw_chs:
-                        for c_idx, ch in enumerate(raw_chs[:num_chapters], start=1):
+                        for offset_i, ch in enumerate(raw_chs[:num_chapters]):
+                            c_idx = start_chapter_num + offset_i
                             if not isinstance(ch, dict):
                                 continue
                             ctitle = str(ch.get("title") or "").strip()
                             if not ctitle:
+                                continue
+                            ct_norm = re.sub(r"[^\w\u0600-\u06FF]+", " ", ctitle.lower()).strip()
+                            if ct_norm in existing_norm:
                                 continue
                             secs: list[SectionPlan] = []
                             for s_idx, sec in enumerate((ch.get("sections") or [])[:subs_per_ch], start=1):
@@ -844,59 +921,124 @@ async def _plan_hierarchical_outline(
                                         )
                                     )
                             if secs:
+                                existing_norm.add(ct_norm)
                                 ai_chapters.append(ChapterPlan(number=c_idx, title=ctitle, sections=secs))
         except Exception:
             pass
 
-    # Deterministic topic-agnostic academic chapter templates to build or top up chapters cleanly
+    # Deterministic 16-chapter x 5-subsection academic catalog (covers up to 24x5 = 120 subsections cleanly)
     ar_chapter_catalog = [
         ("الإطار المفاهيمي والأسس النظرية", [
             ("التأصيل المفاهيمي والتعريفات المحورية", "تحديد المصطلحات والمفاهيم الأساسية ونطاق الدراسة"),
             ("السياق التاريخي وتطور الظاهرة", "تتبع التحولات الرئيسية والمراحل التطورية عبر الزمن"),
             ("المرتكزات النظرية والنماذج المرجعية", "تحليل النظريات والأطر المفسرة للموضوع"),
             ("العلاقة مع التخصصات والمجالات المجاورة", "استعراض الروابط البينية والتأثيرات المتبادلة"),
+            ("المقاربات الفكرية والمدارس التحليلية", "مقارنة الاتجاهات المنهجية في تأطير الظاهرة"),
         ]),
         ("البنية الهيكلية وآليات العمل", [
             ("المكونات الأساسية والبنية التنظيمية", "تفكيك العناصر الفاعلة ووظائف كل مكون"),
             ("الآليات التشغيلية ومسارات التنفيذ", "شرح خطوات العمل والعمليات الرئيسية"),
             ("المنهجيات والأدوات القياسية المعتمدة", "مراجعة الأدوات والممارسات المعيارية في المجال"),
             ("معايير الكفاءة ومستويات النضج", "تحديد محددات الجودة والأداء المؤسسي والتقني"),
+            ("آليات التكامل والتنسيق بين الوحدات", "تحليل قنوات الربط التشغيلي وتدفق البيانات"),
         ]),
         ("المشهد الراهن والمؤشرات الكمية", [
             ("تحليل البيانات والإحصائيات الحديثة", "عرض الأرقام والمؤشرات الكمية المستخرجة من المصادر"),
             ("اتجاهات النمو والتحولات الهيكلية", "رصد معدلات التغير والتوزع الجغرافي والقطاعي"),
             ("مقارنة الأداء عبر البيئات والنماذج", "تقييم الفوارق الكمية والنوعية بين الأنماط المختلفة"),
             ("فجوات المعرفة والقياس في الواقع العملي", "تشخيص أوجه القصور في البيانات المتاحة"),
+            ("تحليل الحساسية والمرونة الإحصائية", "قياس استجابة المؤشرات للمتغيرات الحرجة"),
         ]),
         ("التطبيقات العملية ودراسات الحالة", [
             ("دراسة حالة تطبيقية أولى: نماذج رائدة", "تحليل تجربة عملية موثقة وعوامل نجاحها"),
             ("دراسة حالة تطبيقية ثانية: بيئات ناشئة", "فحص التكيّف العملي في سياقات مختلفة الموارد"),
             ("تقييم الأثر الاقتصادي والاجتماعي", "قياس العوائد المباشرة وغير المباشرة للتطبيق"),
             ("الدروس المستفادة وأفضل الممارسات", "استخلاص القواعد القابلة للتعميم والتكرار"),
+            ("قابلية التوسع ونقل التجربة", "دراسة شروط إعادة الإنتاج في قطاعات أخرى"),
         ]),
         ("التحديات والمخاطر والقيود البنيوية", [
             ("التحديات التقنية والتشغيلية", "تحليل العقبات الفنية التي تواجه التنفيذ واسع النطاق"),
             ("المخاطر التنظيمية والأمنية والأخلاقية", "رصد الإشكاليات القانونية والمجتمعية المصاحبة"),
             ("الكلفة المالية وقيود الموارد", "دراسة جدوى التكلفة والعوائق الاستثمارية"),
             ("استراتيجيات التخفيف وإدارة المخاطر", "عرض أطر المعالجة والحلول الهندسية والإدارية"),
+            ("اختبارات التحمل واستمرارية الأعمال", "تقييم جاهزية الأنظمة لمواجهة الأزمات المفاجئة"),
         ]),
         ("التحليل المقارن وتعدد المناهج", [
             ("مقارنة النماذج العالمية والإقليمية", "موازنة المدارس والخبرات الدولية في المجال"),
             ("تحليل نقاط القوة والضعف والفرص", "تقييم شمولي متوازن للخيارات المتاحة"),
             ("مصفوفة المواءمة حسب السياق", "اختيار البديل الأنسب وفق الأهداف والقدرات"),
             ("معايير المفاضلة والاستدامة", "مؤشرات الاستقرار طويل الأمد ومقومات الاستمرار"),
+            ("تحليل الفجوة المعيارية الدولية", "قياس المسافة بين الممارسة المحلية والمعايير الرائدة"),
         ]),
         ("الحوكمة والسياسات والمعايير التنظيمية", [
             ("الأطر التشريعية والسياسات العامة", "دور المؤسسات والهيئات في التنظيم والرقابة"),
             ("الامتثال والشفافية والمساءلة", "ضوابط الجودة والحوكمة الرشيدة"),
             ("بناء القدرات والكفاءات البشرية", "متطلبات التأهيل والتدريب والتوطين المعرفي"),
             ("الشراكات بين القطاعين العام والخاص", "آليات التكامل التمويلي والتشغيلي"),
+            ("آليات التدقيق والرقابة المستقلة", "تصميم مسارات التقييم الدوري وتصحيح الانحرافات"),
         ]),
-        ("الاستشراف المستقبلي وخارطة الطريق", [
+        ("الجدوى الاقتصادية ونماذج التمويل", [
+            ("هيكل التكاليف الرأسمالية والتشغيلية", "تفصيل بنود الإنفاق على دورة الحياة الكاملة"),
+            ("العائد على الاستثمار ومؤشرات الكفاءة المالية", "تقييم المردود المالي والاجتماعي طويل المدى"),
+            ("الآليات التمويلية والحوافز الاستثمارية", "استعراض قنوات التمويل المستدام والشراكات"),
+            ("اقتصاديات الحجم وتقليص الهدر", "تحسين توزيع الموارد ورفع الإنتاجية الحدية"),
+            ("المخاطر المالية واستراتيجيات التحوط", "إدارة تقلبات السوق والتمويل"),
+        ]),
+        ("البنية التحتية التقنية والتحول الرقمي", [
+            ("متطلبات المنصات والأنظمة الداعمة", "تقييم البنية الرقمية والشبكية اللازمة"),
+            ("حوكمة البيانات وقابلية التشغيل البيني", "توحيد المعايير وتبادل المعلومات بأمان"),
+            ("الأتمتة والذكاء الاصطناعي في التشغيل", "توظيف الأدوات الذكية لتسريع الأداء"),
+            ("الأمن السيبراني وحماية الخصوصية", "ضوابط تأمين الأصول والبيانات الحساسة"),
+            ("خارطة تحديث الأنظمة القائمة", "استراتيجيات الترحيل التدريجي وتقليل التعطل"),
+        ]),
+        ("ديناميكيات أصحاب المصلحة والتبني المجتمعي", [
+            ("خريطة الفاعلين وتوزيع الأدوار", "تحليل مصالح وتأثيرات الأطراف المعنية"),
+            ("سياسات التواصل وبناء الثقة", "تعزيز القبول المؤسسي والمجتمعي للتحولات"),
+            ("إدارة التغيير ومقاومة التحول", "معالجة التحديات الثقافية والسلوكية"),
+            ("الأثر على الفئات المتأثرة والعدالة", "ضمان الشمول وتكافؤ الفرص في المخرجات"),
+            ("نماذج المشاركة المجتمعية والتغذية الراجعة", "إشراك المستفيدين في تطوير الحلول"),
+        ]),
+        ("إدارة الجودة والقياس والتقييم المستمر", [
+            ("تصميم مؤشرات الأداء الرئيسية", "بناء لوحات قياس كمية ونوعية دقيقة"),
+            ("منهجيات التقييم القبلي والبعدي", "قياس الأثر الفعلي مقارنة بخطوط الأساس"),
+            ("إدارة الجودة الشاملة والتحسين المستمر", "تطبيق دورات المراجعة والتطوير الدوري"),
+            ("معايير التوثيق والمعرفة المؤسسية", "حفظ الخبرات وتراكم التعلم التنظيمي"),
+            ("نظم الإنذار المبكر وتصحيح المسار", "رصد الانحرافات مبكراً ومعالجتها"),
+        ]),
+        ("البعد الإقليمي والتطبيقات القطاعية", [
+            ("الخصوصية الجغرافية والتنظيمية الإقليمية", "مواءمة الحلول مع السياقات المحلية"),
+            ("التكامل مع سلاسل القيمة القطاعية", "تحليل الروابط الإنتاجية والخدمية"),
+            ("التباين بين المناطق الحضرية والنامية", "معالجة فجوات النفاذ والقدرات"),
+            ("الفرص التصديرية والتنافسية الدولية", "تعزيز القيمة المضافة والتموضع العالمي"),
+            ("دراسة قطاعية مقارنة", "استخلاص الفوارق عبر ثلاث قطاعات رئيسية"),
+        ]),
+        ("المعايير الدولية والتوافق القانوني", [
+            ("الاتفاقيات والمعايير القياسية العالمية", "رصد الأطر المرجعية الدولية المعتمدة"),
+            ("تحديات المواءمة التشريعية الوطنية", "سد الفجوات بين القوانين المحلية والمتطلبات الحديثة"),
+            ("حقوق الملكية الفكرية وتداول المعرفة", "تنظيم الابتكار وحماية المخرجات"),
+            ("آليات فض المنازعات والمسؤولية القانونية", "تحديد الالتزامات والتعويضات التعاقدية"),
+            ("الاعتماد الدولي وشهادات المطابقة", "متطلبات التأهيل والاعتراف المتبادل"),
+        ]),
+        ("الاستدامة البيئية والأثر طويل المدى", [
+            ("البصمة البيئية وكفاءة الموارد", "تقييم استهلاك الطاقة والموارد الطبيعية"),
+            ("نماذج الاقتصاد الدائري وإعادة الاستخدام", "دمج مبادئ الاستدامة في العمليات"),
+            ("التكيف مع التغيرات المناخية والبيئية", "بناء مرونة الأنظمة أمام الصدمات البيئية"),
+            ("معايير الحوكمة البيئية والاجتماعية", "تطبيق أطر الاستدامة المؤسسية"),
+            ("تقييم الأثر عبر الأجيال", "قياس المكاسب والأعباء الممتدة لعقود"),
+        ]),
+        ("الابتكار والبحث والتطوير المستقبلي", [
+            ("أولويات البحث العلمي والفجوات التقنية", "تحديد المسائل المفتوحة التي تتطلب استثماراً بحثياً"),
+            ("منظومات الابتكار والحاضنات البحثية", "دور الجامعات ومراكز الأبحاث والصناعة"),
+            ("نقل التكنولوجيا وتوطين المعرفة", "تحويل البراءات والنماذج الأولية إلى منتجات"),
+            ("نماذج التمويل الجريء للابتكار", "تحفيز المبادرات عالية الأثر"),
+            ("الاتجاهات البحثية الصاعدة خلال العقد القادم", "رصد التقنيات المزعزعة والتحولات الجذرية"),
+        ]),
+        ("الاستشراف المستقبلي وخارطة الطريق التنفيذية", [
             ("السيناريوهات المستقبلية حتى 2030 وما بعدها", "استقراء المسارات المحتملة والتطورات القادمة"),
             ("الابتكارات الناشئة وتأثيرها التحويلي", "رصد التقنيات والاتجاهات الصاعدة"),
             ("خارطة طريق تنفيذية مرحلية", "خطوات عملية قصيرة ومتوسطة وطويلة المدى"),
-            ("مؤشرات المتابعة والتقييم المستمر", "آليات قياس تحقق الأهداف الاستراتيجية"),
+            ("مصفوفة الأولويات وتخصيص الموارد", "ترتيب المبادرات حسب الأثر والجاهزية"),
+            ("مؤشرات المتابعة والتقييم الاستراتيجي", "آليات قياس تحقق الأهداف الاستراتيجية"),
         ]),
     ]
 
@@ -906,73 +1048,165 @@ async def _plan_hierarchical_outline(
             ("Historical Trajectory and Milestones", "Trace key evolutionary stages and paradigm shifts"),
             ("Theoretical Frameworks and Models", "Examine dominant explanatory frameworks in the field"),
             ("Interdisciplinary Linkages", "Analyze intersections with adjacent domains"),
+            ("Analytical Schools and Paradigms", "Contrast competing methodological viewpoints"),
         ]),
         ("Core Architecture, Mechanisms, and Methodologies", [
             ("Structural Components and Design", "Break down primary building blocks and functional roles"),
             ("Operational Workflows and Processes", "Detail execution pipelines and interaction mechanisms"),
             ("Standard Methodologies and Tooling", "Review established practices, standards, and workflows"),
             ("Maturity Models and Quality Criteria", "Evaluate reliability, robustness, and capability tiers"),
+            ("System Integration and Interface Contracts", "Examine cross-module coupling and data flows"),
         ]),
         ("Empirical Landscape and Quantitative Benchmarks", [
             ("Recent Statistics and Empirical Indicators", "Synthesize verified figures and metrics from sources"),
             ("Growth Dynamics and Structural Shifts", "Assess adoption trajectories and sectoral distribution"),
             ("Performance Benchmarks Across Contexts", "Compare quantitative outcomes across implementations"),
             ("Measurement Gaps and Data Limitations", "Identify methodological and reporting constraints"),
+            ("Sensitivity Analysis and Variance Drivers", "Quantify how parameters affect observed outcomes"),
         ]),
         ("Applied Use Cases and Empirical Case Studies", [
             ("Case Study I: Leading Implementation", "Analyze a documented large-scale deployment"),
             ("Case Study II: Emerging & Constrained Contexts", "Examine adaptation under resource constraints"),
             ("Socio-Economic and Operational Impact", "Measure tangible direct and indirect outcomes"),
             ("Synthesized Best Practices", "Distill repeatable lessons for practitioners"),
+            ("Replicability and Scaling Playbook", "Define prerequisites for cross-sector transfer"),
         ]),
         ("Challenges, Risks, and Structural Limitations", [
             ("Technical and Operational Bottlenecks", "Examine scalability, integration, and reliability hurdles"),
             ("Governance, Security, and Ethical Risks", "Assess compliance, privacy, and systemic vulnerabilities"),
             ("Resource Requirements and Cost Trade-offs", "Evaluate total cost and viability constraints"),
             ("Mitigation Frameworks and Engineering Controls", "Detail practical risk-reduction strategies"),
+            ("Stress Testing and Business Continuity", "Evaluate resilience under adverse operational shocks"),
         ]),
         ("Comparative Analysis Across Models", [
             ("Cross-Regional and Global Approaches", "Compare international strategies and ecosystems"),
             ("Strengths, Weaknesses, and Trade-off Matrix", "Balance capabilities against operational constraints"),
             ("Contextual Fit and Selection Criteria", "Define decision rules for choosing optimal models"),
             ("Long-Term Sustainability Factors", "Identify drivers of durability and resilience"),
+            ("International Gap Benchmarking", "Measure maturity gaps against global standards"),
         ]),
         ("Governance, Policy, and Institutional Readiness", [
             ("Regulatory Frameworks and Standards", "Review policy instruments and oversight structures"),
             ("Accountability, Transparency, and Compliance", "Establish auditability and quality assurance rules"),
             ("Human Capital and Capacity Building", "Address skill pipelines and institutional readiness"),
             ("Cross-Sector Collaboration Models", "Examine public-private and academic partnerships"),
+            ("Independent Auditing and Oversight Loops", "Design continuous review and corrective mechanisms"),
         ]),
-        ("Future Outlook and Strategic Roadmap", [
+        ("Economic Viability and Financing Models", [
+            ("Capital and Operational Cost Structure", "Detail full-lifecycle investment and running costs"),
+            ("Return on Investment and Value Realization", "Assess tangible financial and strategic yields"),
+            ("Sustainable Financing Instruments", "Review public, private, and blended capital channels"),
+            ("Economies of Scale and Waste Reduction", "Optimize resource allocation and marginal efficiency"),
+            ("Financial Risk Hedging Strategies", "Mitigate budget volatility and funding shocks"),
+        ]),
+        ("Technical Infrastructure and Digital Transformation", [
+            ("Core Platform and Infrastructure Requirements", "Assess compute, network, and operational readiness"),
+            ("Data Governance and Interoperability", "Standardize schemas and secure information exchange"),
+            ("Automation and AI-Enabled Workflows", "Leverage intelligent tooling for execution velocity"),
+            ("Cybersecurity and Privacy Safeguards", "Enforce resilience and sensitive-data protection"),
+            ("Legacy Modernization and Migration Paths", "Execute phased transitions without downtime"),
+        ]),
+        ("Stakeholder Dynamics and Organizational Adoption", [
+            ("Stakeholder Mapping and Incentives", "Analyze roles, alignment, and institutional friction"),
+            ("Communication and Trust Engineering", "Build stakeholder confidence and transparency"),
+            ("Change Management and Cultural Readiness", "Address behavioral inertia and adoption hurdles"),
+            ("Equity, Access, and Distributional Impact", "Ensure inclusive and fair value distribution"),
+            ("Participatory Feedback Mechanisms", "Integrate end-user insights into iterative design"),
+        ]),
+        ("Quality Management, Telemetry, and Continuous Evaluation", [
+            ("Designing Actionable KPI Frameworks", "Build balanced quantitative and qualitative scorecards"),
+            ("Baseline and Post-Implementation Impact Audits", "Measure net impact against controlled baselines"),
+            ("Total Quality and Iterative Improvement", "Institutionalize structured review cadences"),
+            ("Knowledge Capture and Documentation Standards", "Preserve institutional learning across teams"),
+            ("Early-Warning Telemetry and Anomaly Response", "Detect drift early and trigger remediation"),
+        ]),
+        ("Regional Dynamics and Sectoral Implementations", [
+            ("Geographic and Regulatory Localization", "Adapt global blueprints to local realities"),
+            ("Value-Chain Integration Patterns", "Examine upstream and downstream sector linkages"),
+            ("Urban vs. Emerging Region Disparities", "Bridge access, capability, and infrastructure divides"),
+            ("Competitiveness and Global Positioning", "Unlock export potential and comparative advantage"),
+            ("Cross-Sector Comparative Synthesis", "Contrast execution patterns across three core sectors"),
+        ]),
+        ("International Standards and Legal Compliance", [
+            ("Global Reference Standards and Treaties", "Survey authoritative ISO and international frameworks"),
+            ("National Legislative Alignment Challenges", "Close statutory gaps for emerging practices"),
+            ("Intellectual Property and Knowledge Governance", "Balance protection with open innovation"),
+            ("Liability Allocation and Dispute Resolution", "Clarify contractual duties and enforcement"),
+            ("Certification and Mutual Recognition", "Establish auditable compliance credentials"),
+        ]),
+        ("Environmental Sustainability and Long-Horizon Impact", [
+            ("Ecological Footprint and Resource Efficiency", "Assess energy, water, and material intensity"),
+            ("Circular Economy and Lifecycle Design", "Embed reuse and waste minimization principles"),
+            ("Climate Resilience and Adaptation", "Strengthen operational durability under environmental stress"),
+            ("ESG Integration and Reporting Standards", "Align operations with sustainability disclosures"),
+            ("Intergenerational Impact Assessment", "Evaluate multi-decade benefits and externalities"),
+        ]),
+        ("Research Frontiers, Innovation, and R&D Ecosystem", [
+            ("Open Scientific Questions and Technical Gaps", "Map unresolved frontiers requiring targeted R&D"),
+            ("University-Industry Innovation Hubs", "Examine translational research and incubators"),
+            ("Technology Transfer and Commercialization", "Bridge lab prototypes to production deployment"),
+            ("Venture and Catalytic R&D Financing", "Support high-risk, high-reward breakthroughs"),
+            ("Next-Decade Emerging Trajectories", "Track disruptive paradigms reshaping the domain"),
+        ]),
+        ("Future Outlook and Strategic Implementation Roadmap", [
             ("Trajectory Toward 2030 and Beyond", "Project structural shifts and emerging horizons"),
             ("Disruptive Innovations on the Horizon", "Analyze next-generation breakthroughs"),
             ("Phased Implementation Roadmap", "Outline short-, medium-, and long-term actions"),
-            ("Monitoring and Evaluation KPIs", "Define measurable accountability metrics"),
+            ("Prioritization Matrix and Resource Allocation", "Sequence initiatives by impact and readiness"),
+            ("Strategic Monitoring and Evaluation KPIs", "Define measurable accountability metrics"),
         ]),
     ]
 
     catalog = ar_chapter_catalog if is_ar else en_chapter_catalog
-    themes = _extract_source_themes(docs, limit=num_chapters)
+    themes = _extract_source_themes(docs, limit=max(num_chapters, 24))
+    ar_ext_qualifiers = [
+        "تحليل قطاعي معمّق",
+        "منظور مقارن دولي",
+        "تقييم المخاطر والحساسية",
+        "حوكمة التنفيذ والقياس",
+        "دراسة تطبيقية متقدمة",
+        "اقتصاديات التوسع والاستدامة",
+        "التحول الرقمي والتشغيلي",
+        "الاستشراف طويل المدى",
+    ]
+    en_ext_qualifiers = [
+        "Deep Sectoral Analysis",
+        "International Comparative Lens",
+        "Sensitivity and Risk Assessment",
+        "Execution Governance and Telemetry",
+        "Advanced Empirical Application",
+        "Scale Economics and Sustainability",
+        "Digital and Operational Transformation",
+        "Long-Horizon Strategic Outlook",
+    ]
 
     chapters: list[ChapterPlan] = list(ai_chapters)
     while len(chapters) < num_chapters:
-        c_idx = len(chapters) + 1
-        base_title, base_subs = catalog[(c_idx - 1) % len(catalog)]
-        if c_idx > len(catalog):
-            theme_hint = themes[(c_idx - 1) % len(themes)] if themes else f"{scope.clean_topic[:35]}"
+        c_idx = start_chapter_num + len(chapters)
+        cat_idx = (c_idx - 1) % len(catalog)
+        base_title, base_subs = catalog[cat_idx]
+        cycle = (c_idx - 1) // len(catalog)
+        theme_hint = themes[(c_idx - 1) % len(themes)] if themes else scope.clean_topic[:32]
+        if cycle > 0:
+            qual = (ar_ext_qualifiers if is_ar else en_ext_qualifiers)[(c_idx - 1) % len(ar_ext_qualifiers)]
             ch_title = (
-                f"دراسة متقدمة: {base_title} ({theme_hint[:32]})"
+                f"{qual}: {base_title} — {theme_hint[:28]}"
                 if is_ar
-                else f"Advanced Focus: {base_title} ({theme_hint[:32]})"
+                else f"{qual}: {base_title} — {theme_hint[:28]}"
             )
         else:
             ch_title = base_title
 
+        ct_norm = re.sub(r"[^\w\u0600-\u06FF]+", " ", ch_title.lower()).strip()
+        if ct_norm in existing_norm:
+            ch_title = f"{ch_title} ({'المرحلة' if is_ar else 'Part'} {c_idx})"
+        existing_norm.add(re.sub(r"[^\w\u0600-\u06FF]+", " ", ch_title.lower()).strip())
+
         secs: list[SectionPlan] = []
         for s_idx in range(1, subs_per_ch + 1):
             stitle, sfocus = base_subs[(s_idx - 1) % len(base_subs)]
-            if c_idx > len(catalog) and s_idx == 1 and themes:
-                stitle = f"{stitle} — {themes[(c_idx + s_idx) % len(themes)][:30]}"
+            if cycle > 0 and themes:
+                stitle = f"{stitle} — {themes[(c_idx + s_idx) % len(themes)][:28]} ({c_idx}.{s_idx})"
             secs.append(
                 SectionPlan(
                     code=f"{c_idx}.{s_idx}",
@@ -986,7 +1220,7 @@ async def _plan_hierarchical_outline(
         chapters.append(ChapterPlan(number=c_idx, title=ch_title, sections=secs))
 
     # Assign tailored source subsets to every subsection & balance target words
-    global_sec_i = 0
+    global_sec_i = start_chapter_num * 3
     for ch in chapters:
         for sec in ch.sections:
             sec.target_words = per_sub_words
@@ -1043,7 +1277,8 @@ def _is_near_duplicate(
         return True
     toks = _token_set(cand)
     if len(toks) >= 6:
-        for prev in seen_token_sets:
+        window = seen_token_sets[-550:] if len(seen_token_sets) > 550 else seen_token_sets
+        for prev in window:
             if not prev:
                 continue
             inter = len(toks & prev)
@@ -1094,6 +1329,42 @@ def _deduplicate_report_paragraphs(report_text: str) -> str:
     return "\n\n".join(out)
 
 
+_AR_KW_STOP = frozenset({
+    "في", "من", "على", "إلى", "عن", "مع", "بين", "حول", "هذا", "هذه", "التي", "الذي",
+    "تلك", "ذلك", "كما", "حيث", "خلال", "عبر", "وفق", "نحو", "أكثر", "تحليل", "دراسة",
+    "موضوع", "سياق", "المبحث", "الفصل", "بصورة", "المختلفة", "الأساسية", "العملية",
+})
+_EN_KW_STOP = frozenset({
+    "with", "from", "into", "across", "within", "about", "that", "this", "these", "those",
+    "their", "there", "which", "where", "while", "study", "analysis", "context", "chapter",
+    "subsection", "research", "approach", "framework", "system", "model",
+})
+
+
+def _extract_doc_keywords(
+    sec: SectionPlan,
+    assigned_docs: list[tuple[int, ResearchSourceDoc]],
+    *,
+    is_ar: bool,
+    limit: int = 8,
+) -> list[str]:
+    stop = _AR_KW_STOP if is_ar else _EN_KW_STOP
+    kws: list[str] = []
+    seen: set[str] = set()
+    pool_texts = [sec.title, sec.focus] + [f"{d.title} {d.excerpt[:600]}" for _, d in assigned_docs[:4]]
+    for txt in pool_texts:
+        for raw_tok in re.split(r"[^\w\u0600-\u06FF]+", txt or ""):
+            tok = raw_tok.strip()
+            low = tok.lower()
+            if len(tok) < 4 or low in stop or low in seen or tok.isdigit():
+                continue
+            seen.add(low)
+            kws.append(tok)
+            if len(kws) >= limit:
+                return kws
+    return kws
+
+
 def _compose_offline_section(
     sec: SectionPlan,
     scope: ResearchScope,
@@ -1111,28 +1382,66 @@ def _compose_offline_section(
     if not assigned_docs and docs:
         assigned_docs = [(1, docs[0])]
 
-    parts: list[str] = []
-    if is_ar:
-        parts.append(
-            f"يركز المبحث ({sec.code}) على تحليل **{sec.title}** في سياق «{scope.clean_topic}»، "
-            f"وتحديداً {sec.focus}. وتوضح قراءة المصادر المستخلصة من موجات البحث أن دراسة هذا الجانب "
-            "تتطلب فحص العوامل التفسيرية والأدلة الكمية والآثار التنفيذية بصورة مستقلة عن المحاور السابقة."
-        )
-    else:
-        parts.append(
-            f"Subsection {sec.code} examines **{sec.title}** within {scope.clean_topic}, "
-            f"focusing specifically on {sec.focus}. Evaluating the gathered evidence highlights distinct "
-            "structural drivers, empirical benchmarks, and operational implications specific to this angle."
-        )
+    try:
+        ch_str, sub_str = sec.code.split(".", 1)
+        ch_num, sub_num = int(ch_str), int(sub_str)
+    except Exception:
+        ch_num, sub_num = 1, 1
 
-    # Pull ONLY unseen sentences from assigned sources, falling back across all docs if exhausted
-    seed = sum(ord(ch) for ch in sec.code)
+    kws = _extract_doc_keywords(sec, assigned_docs, is_ar=is_ar, limit=8)
+    kw_a = kws[0] if len(kws) > 0 else sec.title
+    kw_b = kws[1] if len(kws) > 1 else sec.focus[:32]
+    kw_c = kws[2] if len(kws) > 2 else scope.clean_topic[:32]
+    kw_d = kws[3] if len(kws) > 3 else kw_a
+
+    parts: list[str] = []
+    intro_var = (ch_num + sub_num) % 3
+    if is_ar:
+        if intro_var == 0:
+            intro = (
+                f"يعالج المبحث ({sec.code}) محور **{sec.title}** ضمن نطاق «{scope.clean_topic}»، "
+                f"مركّزاً على {sec.focus}. وتوضح مراجعة الأدبيات والمصادر المتخصصة ترابط {kw_a} مع {kw_b} "
+                "بوصفهما محركين رئيسيين لتفسير التباينات البنيوية ونتائج الأداء في هذا المسار."
+            )
+        elif intro_var == 1:
+            intro = (
+                f"يستكشف هذا الجزء ({sec.code}: **{sec.title}**) الأبعاد التفسيرية والتطبيقية المتصلة بـ {sec.focus} "
+                f"في إطار «{scope.clean_topic}»، مستنداً إلى تقاطع معطيات {kw_a} ومؤشرات {kw_c} لاستخلاص خصائص مستقلة عن الفصول السابقة."
+            )
+        else:
+            intro = (
+                f"ينصبّ التحليل في المبحث ({sec.code}) على تفكيك إشكالية **{sec.title}** داخل بيئة «{scope.clean_topic}»، "
+                f"لا سيما ما يتعلق بـ {sec.focus} وارتباطه العملي بمتغيرات {kw_b} و{kw_d} وفق ما وثقته التقارير الميدانية."
+            )
+    else:
+        if intro_var == 0:
+            intro = (
+                f"Subsection {sec.code} examines **{sec.title}** within {scope.clean_topic}, "
+                f"focusing specifically on {sec.focus}. Evaluating the gathered evidence highlights how {kw_a} and {kw_b} "
+                "shape structural dynamics, empirical benchmarks, and operational execution in this domain."
+            )
+        elif intro_var == 1:
+            intro = (
+                f"This section ({sec.code}: **{sec.title}**) investigates the analytical foundations of {sec.focus} "
+                f"across {scope.clean_topic}, tracing interactions between {kw_a} and {kw_c} beyond topics covered in prior chapters."
+            )
+        else:
+            intro = (
+                f"Focusing on **{sec.title}** ({sec.code}), this analysis dissects {sec.focus} across {scope.clean_topic}, "
+                f"evaluating empirical linkages connecting {kw_b} and {kw_d} in documented deployments."
+            )
+    _register_seen_text(intro, seen_sigs, seen_toks)
+    parts.append(intro)
+
+    # Pull unseen sentences from assigned sources, falling back across all docs if exhausted
+    seed = ch_num * 37 + sub_num * 13
     candidate_pool = list(assigned_docs) + [
         (i, d) for i, d in enumerate(docs, start=1) if all(i != a_i for a_i, _ in assigned_docs)
     ]
+    max_quotes = 5 if sec.target_words >= 380 else 3
     quotes_added = 0
     for pos, (src_idx, doc) in enumerate(candidate_pool):
-        if quotes_added >= 3:
+        if quotes_added >= max_quotes:
             break
         sents = _split_evidence_sentences(doc.excerpt)
         if not sents:
@@ -1141,7 +1450,7 @@ def _compose_offline_section(
         n_s = len(sents)
         for offset in range(n_s):
             cand_s = sents[(seed + pos * 2 + offset) % n_s]
-            if not _is_near_duplicate(cand_s, seen_sigs, seen_toks):
+            if not _is_near_duplicate(cand_s, seen_sigs, seen_toks, threshold=0.70):
                 _register_seen_text(cand_s, seen_sigs, seen_toks)
                 picked.append(cand_s)
                 if len(picked) >= 2:
@@ -1152,26 +1461,26 @@ def _compose_offline_section(
         evidence_quote = " ".join(picked)
         if is_ar:
             parts.append(
-                f"تشير المعطيات الواردة في «{doc.title}» ({doc.domain}) [{src_idx}] إلى: {evidence_quote} "
-                f"وهو ما يبرز ارتباط {sec.title} بكفاءة المخرجات وجودة القرار في «{scope.clean_topic}»."
+                f"تشير المعطيات الموثقة في «{doc.title}» ({doc.domain}) [{src_idx}] إلى: {evidence_quote} "
+                f"وهو ما يعزز فهمنا لعلاقة {sec.title} بكفاءة {kw_a} داخل «{scope.clean_topic}»."
             )
         else:
             parts.append(
-                f"Findings reported in \"{doc.title}\" ({doc.domain}) [{src_idx}] state: {evidence_quote} "
-                f"This directly informs the assessment of {sec.title} across {scope.clean_topic}."
+                f"Evidence documented in \"{doc.title}\" ({doc.domain}) [{src_idx}] indicates: {evidence_quote} "
+                f"This directly substantiates the interplay between {sec.title} and {kw_a} across {scope.clean_topic}."
             )
 
     if sec.include_case_study and assigned_docs:
         c_idx, c_doc = assigned_docs[0]
         if is_ar:
             parts.append(
-                f"> **نموذج تطبيقي للمبحث {sec.code} [{c_idx}] ({c_doc.domain}):** تعكس معطيات «{c_doc.title}» "
-                f"أثر تطبيق معايير {sec.title} بصورة منهجية على رفع كفاءة الأداء وتقليل الهدر التشغيلي."
+                f"> **نموذج تطبيقي للمبحث {sec.code} [{c_idx}] ({c_doc.domain}):** توضح تجربة «{c_doc.title}» "
+                f"أثر ضبط متغيرات {sec.title} و{kw_a} على رفع موثوقية التنفيذ وتقليل الفاقد التشغيلي."
             )
         else:
             parts.append(
-                f"> **Applied Case Note ({sec.code}) [{c_idx}] ({c_doc.domain}):** \"{c_doc.title}\" illustrates "
-                f"how structured execution of {sec.title} improves measurable outcomes."
+                f"> **Applied Case Note ({sec.code}) [{c_idx}] ({c_doc.domain}):** \"{c_doc.title}\" demonstrates "
+                f"how disciplined execution of {sec.title} and {kw_a} strengthens measurable operational outcomes."
             )
 
     if sec.include_table and assigned_docs:
@@ -1193,124 +1502,246 @@ def _compose_offline_section(
                 rows.append(f"| {doc.domain} | {snip} | [{src_idx}] |")
         parts.append("\n".join(rows))
 
-    # Non-redundant analytical expansion to approach sec.target_words without repeating earlier sentences
-    cur_text = "\n\n".join(parts)
-    if len(cur_text.split()) < int(sec.target_words * 0.85):
+    # Non-redundant analytical expansion to reliably hit sec.target_words across 60-300p monographs
+    def _cur_words() -> int:
+        return len("\n\n".join(parts).split())
+
+    target_floor = int(sec.target_words * 0.94)
+    if _cur_words() < target_floor:
         extra_bullets: list[str] = []
         for src_idx, doc in candidate_pool:
             if len(extra_bullets) >= 4:
                 break
             for cand_s in _split_evidence_sentences(doc.excerpt):
-                if not _is_near_duplicate(cand_s, seen_sigs, seen_toks):
+                if not _is_near_duplicate(cand_s, seen_sigs, seen_toks, threshold=0.70):
                     _register_seen_text(cand_s, seen_sigs, seen_toks)
                     extra_bullets.append(
-                        f"- **نقطة تحليلية ({doc.domain}) [{src_idx}]:** {cand_s}"
+                        f"- **معطى بحثي ({doc.domain}) [{src_idx}]:** {cand_s}"
                         if is_ar
-                        else f"- **Analytical Observation ({doc.domain}) [{src_idx}]:** {cand_s}"
+                        else f"- **Empirical Finding ({doc.domain}) [{src_idx}]:** {cand_s}"
                     )
                     break
         if extra_bullets:
             parts.append("\n".join(extra_bullets))
 
         ref_tags = "، ".join(f"[{idx}]" for idx, _ in assigned_docs[:3]) or "[1]"
-        primary_dom = assigned_docs[0][1].domain if assigned_docs else "literature"
-        primary_title = (assigned_docs[0][1].title[:45] if assigned_docs else scope.clean_topic)
-        sec_dom = assigned_docs[1][1].domain if len(assigned_docs) > 1 else primary_dom
+        primary_idx, primary_doc = assigned_docs[0] if assigned_docs else (1, ResearchSourceDoc("Reference", "", "literature", ""))
+        sec_idx2, sec_doc2 = assigned_docs[1] if len(assigned_docs) > 1 else (primary_idx, primary_doc)
+        third_idx, third_doc = assigned_docs[2] if len(assigned_docs) > 2 else (primary_idx, primary_doc)
 
+        p_dom = primary_doc.domain or "literature"
+        p_title = (primary_doc.title or scope.clean_topic)[:42]
+        s_dom = sec_doc2.domain or p_dom
+        s_title = (sec_doc2.title or sec.title)[:42]
+        t_dom = third_doc.domain or p_dom
+
+        # 14 structurally distinct analytical lenses x lexical variations (rotated deterministically by chapter/sub)
         if is_ar:
-            analytical_lenses = [
+            raw_blocks = [
                 (
-                    f"من زاوية التحليل المؤسسي في المبحث ({sec.code}: {sec.title})، يتطلب تفعيل {sec.focus} "
-                    f"فحص التفاعلات البينية بين المدخلات التشغيلية ومؤشرات المخرجات كما ورد في مصادر {primary_dom} ({ref_tags}). "
-                    f"ويبرز هنا أن غياب التوصيف الدقيق لمهام {sec.title} يؤدي إلى تباين كفاءة التنفيذ بين الوحدات، "
-                    "بينما يرفع التوثيق المنهجي قابلية القياس والمقارنة عبر الفترات الزمنية المتعاقبة."
+                    f"على مستوى التأصيل المفاهيمي في المبحث ({sec.code})، يتطلب تحديد حدود **{sec.title}** التمييز "
+                    f"بين المدخلات الهيكلية المرتبطة بـ {kw_a} والمخرجات الوسيطة الخاصة بـ {sec.focus}. وتشير مقارنات "
+                    f"«{p_title}» ({p_dom}) [{primary_idx}] إلى أن الخلط بين المؤشرات الظرفية والعوامل التأسيسية "
+                    f"يضعف دقة التشخيص داخل منظومة «{scope.clean_topic}» ويؤثر سلباً على قابلية المقارنة عبر الفترات."
                 ),
                 (
-                    f"وعند إسقاط أبعاد «{sec.title}» على واقع التطبيق في مجال «{scope.clean_topic}»، "
-                    f"تظهر ثلاث أولويات متكاملة في هذا المحور ({sec.code}): "
-                    f"أولاً، بناء مصفوفة مؤشرات كمية تقيس جودة {sec.focus} بصورة دورية؛ "
-                    f"ثانياً، ضبط الفجوات الإجرائية بين النماذج النظرية والظروف التشغيلية الفعلية؛ "
-                    f"ثالثاً، إرساء آليات مراجعة مستمرة تتيح تعديل المسار استناداً إلى الأدلة الميدانية ({ref_tags})."
+                    f"تُظهر آليات التشغيل الداخلية لمحور {sec.title} ({sec.code}) وجود سلسلة اعتمادية مترابطة تبدأ بتهيئة "
+                    f"بيانات {kw_b}، وتمر عبر معالجة الاختناقات المرتبطة بـ {kw_c}، وتنتهي بمراجعة الجودة لدى {s_dom} [{sec_idx2}]. "
+                    f"وعند تعثر أي حلقة في هذا المسار، تنتقل آثار التأخير بصورة تراكمية إلى باقي وحدات «{scope.clean_topic}»."
                 ),
                 (
-                    f"كما تكشف المقارنة الهيكلية لمتطلبات {sec.title} ({sec.code}) أن الاستدامة لا تتحقق عبر "
-                    "إجراءات منفردة، بل عبر مواءمة الموارد البشرية والتقنية والتنظيمية ضمن دورة تحسين متصلة "
-                    f"تراعي خصوصية «{scope.clean_topic}» وتستوعب المتغيرات المتسارعة في بيئة العمل المعاصرة."
+                    f"من منظور التحليل الكمي والحساسية الإحصائية، تكشف قراءة المرجع {ref_tags} حول {sec.title} أن تحسن "
+                    f"كفاءة {kw_a} بنسب متدرجة يرتبط بتراجع ملحوظ في تباين المخرجات المرتبطة بـ {sec.focus}. ولذلك يعتمد "
+                    f"خبراء {p_dom} و{t_dom} على اختبارات المعايرة الدورية لضبط الانحرافات قبل تراكمها في البيئة الإنتاجية."
                 ),
                 (
-                    f"أما على مستوى تقييم المخاطر والامتثال ضمن المبحث {sec.code}، فتوضح القراءة المقاطعة بين {primary_dom} "
-                    f"و{sec_dom} حول «{primary_title}» أن إهمال الاختبارات المرحلية يضاعف احتمالات التعثر التشغيلي. "
-                    f"لذا يوصى بربط مراحل تنفيذ {sec.title} بنقاط تحقق واضحة تضمن شفافية المساءلة وتقليص الفاقد في الموارد."
+                    f"في البعد التنظيمي وتوزيع الصلاحيات داخل نطاق ({sec.code}: {sec.title})، يبرز دور الوضوح الإجرائي بين "
+                    f"الفرق الفنية والجهات الرقابية. فكما توضح وثائق «{s_title}» [{sec_idx2}]، فإن تحديد مسؤوليات {kw_d} "
+                    f"ومعايير القبول المرحلية يمنع ازدواجية الجهد ويعزز سرعة الاستجابة للمتغيرات في «{scope.clean_topic}»."
                 ),
                 (
-                    f"وفي سياق التحول الكمي والرقمي المرتبط بـ «{sec.title}» ({sec.code})، يسهم توحيد معايير جمع البيانات "
-                    f"وتحديث سجلات الأداء الخاصة بـ {sec.focus} في تمكين متخذي القرار من استشراف الاختناقات مبكراً، "
-                    f"وتحويل الملاحظات الجزئية المستقاة من المراجع {ref_tags} إلى سياسات تشغيلية قابلة للتعميم والقياس."
+                    f"وبمقارنة البدائل التطبيقية لـ {sec.title} ({sec.code}) عبر تجارب {p_dom} و{s_dom} {ref_tags}:\n"
+                    f"- **النموذج المركزي المنضبط:** يحقق اتساقاً أعلى في ضبط {kw_a} لكنه يتطلب تنسيقاً إدارياً مكثفاً.\n"
+                    f"- **النموذج اللامركزي المرن:** يسرّع التكيف المحلي مع {kw_b} في سياقات {scope.clean_topic} المتنوعة.\n"
+                    f"- **النموذج الهجين المتدرج:** يجمع بين المعايير الموحدة لـ {sec.focus} ومرونة التنفيذ الميداني."
                 ),
                 (
-                    f"ختاماً لتحليل المبحث {sec.code} حول «{sec.title}»، يتأكد أن التوازن بين المرونة التطبيقية والانضباط المنهجي "
-                    f"يمثل ركيزة أساسية لتعظيم الأثر التنموي والاقتصادي في «{scope.clean_topic}»، مع إتاحة مسار تدريجي "
-                    "لتطوير القدرات المؤسسية بما يتسق مع المعايير القياسية وأفضل الممارسات الموثقة."
+                    f"أما خريطة المخاطر والقيود البنيوية في المبحث ({sec.code})، فتضع تحديات {kw_c} وقصور البنية المساندة "
+                    f"في مقدمة العقبات أمام تعميم {sec.title}. وتؤكد أدبيات {t_dom} [{third_idx}] ضرورة تصميم خطوط دفاع "
+                    f"استباقية وخطط بديلة تضمن استمرارية {sec.focus} حتى عند تعرض الموارد أو سلاسل الإمداد لضغوط مفاجئة."
+                ),
+                (
+                    f"من ناحية الجدوى الاقتصادية وهندسة التكاليف الخاصة بـ {sec.title} ({sec.code})، تتوزع الأعباء المالية "
+                    f"بين استثمارات التأسيس الأولية في {kw_a} وتكاليف الصيانة والتحديث المستمر لمتطلبات {kw_b}. وتبرهن "
+                    f"تقديرات «{p_title}» {ref_tags} على أن الإنفاق المبكر على معايير الجودة يخفض كلفة التصحيح اللاحقة بوضوح."
+                ),
+                (
+                    f"وعلى صعيد الحوكمة والامتثال التنظيمي المرتبط بـ {sec.focus} في ({sec.code})، يشدد الباحثون في "
+                    f"{s_dom} [{sec_idx2}] على أهمية وجود سجلات تدقيق شفافة توثق قرارات {sec.title} وتُخضعها للمراجعة "
+                    f"المستقلة. ويسهم هذا الانضباط المؤسسي في رفع موثوقية «{scope.clean_topic}» أمام الشركاء والمستفيدين."
+                ),
+                (
+                    f"فيما يتعلق ببناء القدرات البشرية والجاهزية المؤسسية لـ {sec.title} ({sec.code})، لا تكفي الأدوات التقنية "
+                    f"وحدها ما لم تقترن ببرامج تأهيل متخصصة تغطي مهارات {kw_d} وتحليل بيانات {kw_a}. وقد أشارت دراسة "
+                    f"«{s_title}» إلى أن الفجوة المهارية تمثل العامل الأكثر تأثيراً في إبطاء تبني {sec.focus}."
+                ),
+                (
+                    f"وبالنظر إلى أنظمة القياس والتتبع الكمي في المبحث ({sec.code})، يقتضي تقييم {sec.title} بناء لوحة "
+                    f"مؤشرات متوازنة تقيس زمن الدورة وجودة {kw_b} ومعدل الامتثال في آنٍ واحد. وتمكّن هذه المؤشرات "
+                    f"القائمين على «{scope.clean_topic}» من تحويل الملاحظات الوصفية في {ref_tags} إلى قرارات تصحيحية دقيقة."
+                ),
+                (
+                    f"كما ترسم خارطة التنفيذ المرحلية لموضوع {sec.title} ({sec.code}) ثلاث موجات متتابعة:\n"
+                    f"1. **المدى القصير:** توحيد توصيف {kw_a} وإطلاق تجربة استطلاعية محكومة ضمن نطاق {p_dom} [{primary_idx}].\n"
+                    f"2. **المدى المتوسط:** تعميم أدوات {sec.focus} وربطها بقواعد بيانات {kw_c} مع قياس الأثر المرحلي.\n"
+                    f"3. **المدى الطويل:** ترسيخ التحسين الذاتي المستدام ومواءمته مع المعايير الدولية في «{scope.clean_topic}»."
+                ),
+                (
+                    f"وفي مقارنة التكيّف مع البيئات محدودة الموارد مقابل البيئات عالية الجاهزية ضمن ({sec.code}: {sec.title})، "
+                    f"يتبيّن من معطيات {t_dom} [{third_idx}] أن الأولوية في السياقات المقيدة تنصبّ على الحلول المعيارية منخفضة "
+                    f"التعقيد المرتبطة بـ {kw_b}، بينما تركز البيئات المتقدمة على الأتمتة والتكامل التنبؤي لمتطلبات {sec.focus}."
+                ),
+                (
+                    f"وتكشف الروابط البينية لـ {sec.title} ({sec.code}) مع المنظومات المجاورة داخل «{scope.clean_topic}» أن "
+                    f"أداء {kw_d} يتأثر مباشرة بجودة التوافق المعياري وتبادل البيانات المفتوحة بين {p_dom} و{s_dom}. ومن ثمّ "
+                    f"فإن اعتماد واجهات موحدة يقلص كلفة التكامل ويعظم العائد المشترك بين القطاعات المشاركة."
+                ),
+                (
+                    f"واستشرافاً لمسار التطور المستقبلي في ({sec.code}: {sec.title})، تتجه المؤشرات المستخلصة من «{p_title}» "
+                    f"و«{s_title}» {ref_tags} نحو دمج متزايد لتقنيات التحليل الذكي في ضبط {sec.focus}، مما يعيد صياغة معايير "
+                    f"الكفاءة والتنافسية داخل «{scope.clean_topic}» ويفتح آفاقاً أوسع للابتكار المنهجي المستدام."
                 ),
             ]
         else:
-            analytical_lenses = [
+            raw_blocks = [
                 (
-                    f"From an operational standpoint in Subsection {sec.code} ({sec.title}), advancing {sec.focus} "
-                    f"requires examining how structural inputs translate into measurable outputs across sources such as {primary_dom} ({ref_tags}). "
-                    f"Without explicit operationalization of {sec.title}, execution variance increases across teams, "
-                    "whereas standardized telemetry enables longitudinal benchmarking."
+                    f"At the conceptual boundary of Subsection {sec.code} (**{sec.title}**), rigorous analysis requires separating "
+                    f"structural drivers tied to {kw_a} from intermediate dynamics governing {sec.focus}. Observations in "
+                    f"\"{p_title}\" ({p_dom}) [{primary_idx}] show that conflating transient symptoms with foundational factors "
+                    f"distorts diagnostics across {scope.clean_topic} and undermines longitudinal comparability."
                 ),
                 (
-                    f"Applying the criteria of {sec.title} ({sec.code}) to {scope.clean_topic} highlights three linked priorities: "
-                    f"(1) establishing quantitative KPIs tailored to {sec.focus}, "
-                    "(2) narrowing procedural gaps between conceptual design and live operations, "
-                    f"and (3) institutionalizing empirical feedback loops grounded in verified evidence ({ref_tags})."
+                    f"Examining the operational workflow of {sec.title} ({sec.code}) reveals an interdependent chain linking "
+                    f"{kw_b} preparation, bottleneck resolution around {kw_c}, and quality verification documented by {s_dom} [{sec_idx2}]. "
+                    f"When any handoff stalls, latency cascades across downstream subsystems within {scope.clean_topic}."
                 ),
                 (
-                    f"Comparative assessment of {sec.title} ({sec.code}) further shows that durable performance gains depend on "
-                    f"synchronizing human capabilities, technical infrastructure, and governance controls tailored to {scope.clean_topic}."
+                    f"From a quantitative sensitivity perspective in {sec.code}, evidence across {ref_tags} indicates that "
+                    f"incremental gains in {kw_a} reliability correspond to marked reductions in variance for {sec.focus}. "
+                    f"Consequently, practitioners referenced in {p_dom} and {t_dom} rely on periodic calibration benchmarks to arrest drift early."
                 ),
                 (
-                    f"Regarding risk governance and auditability in {sec.code}, cross-referencing {primary_dom} and {sec_dom} "
-                    f"(notably \"{primary_title}\") demonstrates that skipping milestone verification amplifies operational fragility. "
-                    f"Embedding explicit stage gates around {sec.title} improves accountability and curtails resource waste."
+                    f"Regarding institutional roles and decision rights in {sec.code} ({sec.title}), clarity between engineering "
+                    f"teams and oversight bodies proves decisive. Material from \"{s_title}\" [{sec_idx2}] confirms that explicit "
+                    f"ownership over {kw_d} and stage-gate acceptance eliminates duplicated effort within {scope.clean_topic}."
                 ),
                 (
-                    f"From a data-integration perspective for {sec.title} ({sec.code}), harmonizing instrumentation schemas "
-                    f"for {sec.focus} allows practitioners to detect systemic bottlenecks early and convert discrete observations "
-                    f"from {ref_tags} into repeatable, measurable institutional standards."
+                    f"Comparing implementation archetypes for {sec.title} ({sec.code}) across {p_dom} and {s_dom} {ref_tags}:\n"
+                    f"- **Centralized Governance Model:** Maximizes consistency around {kw_a} at the expense of coordination overhead.\n"
+                    f"- **Federated Adaptive Model:** Accelerates localized responsiveness to {kw_b} in diverse contexts.\n"
+                    f"- **Tiered Hybrid Model:** Pairs baseline standards for {sec.focus} with flexible field execution."
                 ),
                 (
-                    f"Synthesizing the trajectory of Subsection {sec.code} ({sec.title}), balancing contextual adaptability with "
-                    f"methodological rigor remains vital for maximizing long-term value across {scope.clean_topic}, while supporting "
-                    "phased capability maturity aligned with empirical benchmarks."
+                    f"Turning to structural risk profiles in {sec.code}, constraints around {kw_c} and fragmented tooling remain "
+                    f"primary barriers to scaling {sec.title}. Reports from {t_dom} [{third_idx}] emphasize redundant safeguards and "
+                    f"contingency fallbacks so {sec.focus} stays resilient under sudden demand or supply shocks."
+                ),
+                (
+                    f"From a lifecycle cost-benefit viewpoint for {sec.title} ({sec.code}), expenditure splits between upfront "
+                    f"enablement of {kw_a} and recurring maintenance of {kw_b} controls. Data cited in \"{p_title}\" {ref_tags} "
+                    f"confirms that early investment in validation standards substantially curtails downstream remediation costs."
+                ),
+                (
+                    f"Addressing compliance and auditability for {sec.focus} ({sec.code}), analysts at {s_dom} [{sec_idx2}] stress "
+                    f"verifiable audit trails documenting key decisions in {sec.title}. Transparent oversight strengthens institutional "
+                    f"trust and cross-border credibility throughout {scope.clean_topic}."
+                ),
+                (
+                    f"With respect to workforce capability and organizational readiness in {sec.code}, technical infrastructure alone "
+                    f"underperforms without structured training in {kw_d} and {kw_a} analytics. Findings in \"{s_title}\" highlight "
+                    f"that talent readiness frequently governs adoption velocity for {sec.focus}."
+                ),
+                (
+                    f"For telemetry and continuous evaluation in Subsection {sec.code}, tracking {sec.title} demands a balanced "
+                    f"scorecard covering cycle time, {kw_b} accuracy, and compliance adherence. Standardized instrumentation converts "
+                    f"qualitative insights from {ref_tags} into actionable operational corrections across {scope.clean_topic}."
+                ),
+                (
+                    f"A phased execution roadmap for {sec.title} ({sec.code}) spans three horizons:\n"
+                    f"1. **Near-Term:** Standardize {kw_a} baselines and validate a scoped pilot referencing {p_dom} [{primary_idx}].\n"
+                    f"2. **Mid-Term:** Expand {sec.focus} tooling and integrate {kw_c} telemetry with milestone impact audits.\n"
+                    f"3. **Long-Term:** Institutionalize continuous optimization aligned with international benchmarks in {scope.clean_topic}."
+                ),
+                (
+                    f"Contrasting resource-constrained versus mature environments in {sec.code} ({sec.title}), evidence from "
+                    f"{t_dom} [{third_idx}] demonstrates that constrained settings prioritize modular, low-overhead {kw_b} workflows, "
+                    f"whereas mature ecosystems invest in automated predictive orchestration for {sec.focus}."
+                ),
+                (
+                    f"Evaluating ecosystem interoperability for {sec.title} ({sec.code}) across {scope.clean_topic} shows that "
+                    f"{kw_d} performance depends heavily on open interface standards linking {p_dom} and {s_dom}. Harmonized schemas "
+                    f"compress integration friction and amplify cross-sector value."
+                ),
+                (
+                    f"Looking ahead for Subsection {sec.code} ({sec.title}), trajectories synthesized from \"{p_title}\" and "
+                    f"\"{s_title}\" {ref_tags} point toward tighter automation and empirical feedback loops in {sec.focus}, "
+                    f"redefining durability and competitiveness across {scope.clean_topic}."
                 ),
             ]
 
-        for lens in analytical_lenses:
-            if len("\n\n".join(parts).split()) >= int(sec.target_words * 0.90):
-                break
-            if not _is_near_duplicate(lens, seen_sigs, seen_toks):
-                _register_seen_text(lens, seen_sigs, seen_toks)
-                parts.append(lens)
+        n_blocks = len(raw_blocks)
+        start_rot = (ch_num * 5 + sub_num * 3) % n_blocks
+        ordered_blocks = [raw_blocks[(start_rot + i) % n_blocks] for i in range(n_blocks)]
 
-        if not sec.include_table and len("\n\n".join(parts).split()) < int(sec.target_words * 0.85):
+        for blk in ordered_blocks:
+            if _cur_words() >= target_floor:
+                break
+            if not _is_near_duplicate(blk, seen_sigs, seen_toks, threshold=0.68):
+                _register_seen_text(blk, seen_sigs, seen_toks)
+                parts.append(blk)
+
+        # Add a structured analytical matrix table if still below target_floor (especially at 150-300p budgets)
+        if _cur_words() < int(sec.target_words * 0.90):
             if is_ar:
                 tbl_md = (
-                    f"| عنصر المتابعة ({sec.code}) | المعيار التنفيذي في {sec.title[:28]} | المرجع |\n"
-                    "| --- | --- | --- |\n"
-                    f"| وضوح الأهداف | ربط {sec.focus[:42]} بمؤشر كمي | {ref_tags} |\n"
-                    f"| جودة التنفيذ | مراجعة دورية عبر نطاق {primary_dom} | [{assigned_docs[0][0] if assigned_docs else 1}] |"
+                    f"| البعد التحليلي ({sec.code}) | المؤشر التطبيقي في {sec.title[:26]} | متطلب الحوكمة ({kw_a[:18]}) | المرجع |\n"
+                    "| --- | --- | --- | --- |\n"
+                    f"| الملاءمة المفاهيمية | ضبط نطاق {sec.focus[:36]} | توثيق مرجعي لدى {p_dom} | [{primary_idx}] |\n"
+                    f"| الكفاءة التشغيلية | تقليص تباين {kw_b[:26]} | مراجعة دورية عبر {s_dom} | [{sec_idx2}] |\n"
+                    f"| الاستدامة والمخاطر | اختبار جاهزية {kw_c[:26]} | خطط امتثال ومساءلة | {ref_tags} |"
                 )
             else:
                 tbl_md = (
-                    f"| Control Dimension ({sec.code}) | Execution Standard for {sec.title[:28]} | Source |\n"
-                    "| --- | --- | --- |\n"
-                    f"| Goal Alignment | Link {sec.focus[:42]} to KPI | {ref_tags} |\n"
-                    f"| Delivery Quality | Periodic audit via {primary_dom} | [{assigned_docs[0][0] if assigned_docs else 1}] |"
+                    f"| Analytical Dimension ({sec.code}) | Operational Indicator for {sec.title[:24]} | Control ({kw_a[:16]}) | Ref |\n"
+                    "| --- | --- | --- | --- |\n"
+                    f"| Conceptual Fit | Bound {sec.focus[:34]} | Reference audit via {p_dom} | [{primary_idx}] |\n"
+                    f"| Execution Quality | Stabilize {kw_b[:24]} variance | Periodic review via {s_dom} | [{sec_idx2}] |\n"
+                    f"| Resilience & Risk | Stress-test {kw_c[:24]} | Compliance & KPI gates | {ref_tags} |"
                 )
             parts.append(tbl_md)
+
+        # Final distinct synthesis bullets if per_sub_words is very high (e.g. 200-300 page monographs)
+        if _cur_words() < int(sec.target_words * 0.92):
+            synth_items = (
+                [
+                    f"- **خلاصة محورية ({sec.code}-أ):** ربط مخرجات {sec.title} بمسارات القياس الكمي لـ {kw_a} يضمن اتساق التقييم داخل «{scope.clean_topic}» ({ref_tags}).",
+                    f"- **توصية تنفيذية ({sec.code}-ب):** توحيد بروتوكولات تبادل بيانات {kw_b} و{kw_d} يحد من الفاقد التشغيلي بين {p_dom} و{s_dom}.",
+                    f"- **مؤشر متابعة ({sec.code}-ج):** مراجعة حساسية {sec.focus} بصورة ربع سنوية ترفع قدرة الاستجابة المبكرة للمخاطر البنيوية [{third_idx}].",
+                ]
+                if is_ar
+                else [
+                    f"- **Key Synthesis ({sec.code}-A):** Coupling {sec.title} deliverables with {kw_a} telemetry stabilizes evaluations across {scope.clean_topic} ({ref_tags}).",
+                    f"- **Operational Action ({sec.code}-B):** Standardizing {kw_b} and {kw_d} schemas reduces handoff friction between {p_dom} and {s_dom}.",
+                    f"- **Monitoring Gate ({sec.code}-C):** Quarterly sensitivity checks on {sec.focus} strengthen early detection of structural bottlenecks [{third_idx}].",
+                ]
+            )
+            kept_synth = [
+                it for it in synth_items if not _is_near_duplicate(it, seen_sigs, seen_toks, threshold=0.68)
+            ]
+            for it in kept_synth:
+                _register_seen_text(it, seen_sigs, seen_toks)
+            if kept_synth:
+                parts.append("\n".join(kept_synth))
 
     return "\n\n".join(parts)
 
@@ -1406,10 +1837,13 @@ async def _author_incremental_report(
     visuals: list[dict[str, str]] | None = None,
     used_evidence_sigs: set[str] | None = None,
     used_token_sets: list[set[str]] | None = None,
+    skip_exec_conclusion: bool = False,
+    initial_continuity_memory: list[str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """
     Authors the full hierarchical document incrementally (Executive Summary -> Chapters/Subsections ->
     Conclusion -> Bibliography) with running continuity memory, deduplication, and image embedding.
+    When skip_exec_conclusion=True (continuation mode), authors ONLY the new chapters cleanly.
     """
     is_ar = outline.language == "ar"
     ev_sigs = used_evidence_sigs if used_evidence_sigs is not None else set()
@@ -1457,56 +1891,71 @@ async def _author_incremental_report(
                 ai_active = False
             return False, ""
 
-    # 1) Executive Summary
-    top_evidence = "\n\n".join(
-        f"[{i}] {d.title} ({d.domain}): {d.excerpt[:700]}" for i, d in enumerate(docs[:8], start=1)
-    ) or grounding_notes[:1800]
+    exec_summary_text = ""
+    if not skip_exec_conclusion:
+        # 1) Executive Summary
+        top_evidence = "\n\n".join(
+            f"[{i}] {d.title} ({d.domain}): {d.excerpt[:700]}" for i, d in enumerate(docs[:8], start=1)
+        ) or grounding_notes[:1800]
 
-    if is_ar:
-        exec_prompt = (
-            f"اكتب **الملخص التنفيذي** لدراسة بحثية احترافية عن: {scope.clean_topic}\n"
-            f"الطول المستهدف للملخص: حوالي {outline.exec_summary_words} كلمة باللغة العربية الفصحى الأكاديمية الرصينة.\n"
-            f"خريطة الفصول:\n{outline_map}\n\n"
-            f"أبرز ما ورد في المصادر الموثقة:\n{top_evidence}\n\n"
-            "شروط صارمة: ابدأ بنص الملخص مباشرة بدون عبارات كليشيه وبدون تكرار، أشر للمصادر بأرقام [1]، [2]، ولا تكرر قائمة المراجع هنا."
-        )
-    else:
-        exec_prompt = (
-            f"Write the **Executive Summary** (~{outline.exec_summary_words} words) for a formal research paper on: {scope.clean_topic}\n"
-            f"Outline:\n{outline_map}\n\n"
-            f"Primary evidence:\n{top_evidence}\n\n"
-            "Rules: Formal academic tone, no meta-filler, no repetition, cite sources with [1], [2], do not append a bibliography section here."
-        )
+        if is_ar:
+            exec_prompt = (
+                f"اكتب **الملخص التنفيذي** لدراسة بحثية احترافية عن: {scope.clean_topic}\n"
+                f"الطول المستهدف للملخص: حوالي {outline.exec_summary_words} كلمة باللغة العربية الفصحى الأكاديمية الرصينة.\n"
+                f"خريطة الفصول:\n{outline_map}\n\n"
+                f"أبرز ما ورد في المصادر الموثقة:\n{top_evidence}\n\n"
+                "شروط صارمة: ابدأ بنص الملخص مباشرة بدون عبارات كليشيه وبدون تكرار، أشر للمصادر بأرقام [1]، [2]، ولا تكرر قائمة المراجع هنا."
+            )
+        else:
+            exec_prompt = (
+                f"Write the **Executive Summary** (~{outline.exec_summary_words} words) for a formal research paper on: {scope.clean_topic}\n"
+                f"Outline:\n{outline_map}\n\n"
+                f"Primary evidence:\n{top_evidence}\n\n"
+                "Rules: Formal academic tone, no meta-filler, no repetition, cite sources with [1], [2], do not append a bibliography section here."
+            )
 
-    exec_ok, exec_raw = await _call_llm(exec_prompt)
-    if exec_ok and exec_raw:
-        seen_llm_texts.add(exec_raw)
-        if scope.target_pages <= 5 and not scope.include_images and "## " in exec_raw and ("المصادر" in exec_raw or "References" in exec_raw):
-            static_mock_report = exec_raw
+        exec_ok, exec_raw = await _call_llm(exec_prompt)
+        if exec_ok and exec_raw:
+            seen_llm_texts.add(exec_raw)
+            if scope.target_pages <= 5 and not scope.include_images and "## " in exec_raw and ("المصادر" in exec_raw or "References" in exec_raw):
+                static_mock_report = exec_raw
 
-    if static_mock_report:
-        bib_missing = [
-            f"- [{i}] {d.title} ({d.domain}) — {d.url}"
-            for i, d in enumerate(docs, start=1)
-            if d.url not in static_mock_report
-        ]
-        if bib_missing:
-            static_mock_report = static_mock_report.rstrip() + "\n" + "\n".join(bib_missing)
-        return _deduplicate_report_paragraphs(static_mock_report), {"mode": "single_pass_mock", "sections_written": len(docs)}
+        if static_mock_report:
+            bib_missing = [
+                f"- [{i}] {d.title} ({d.domain}) — {d.url}"
+                for i, d in enumerate(docs, start=1)
+                if d.url not in static_mock_report
+            ]
+            if bib_missing:
+                static_mock_report = static_mock_report.rstrip() + "\n" + "\n".join(bib_missing)
+            return _deduplicate_report_paragraphs(static_mock_report), {"mode": "single_pass_mock", "sections_written": len(docs)}
 
-    if exec_ok and exec_raw:
-        exec_summary_text = re.sub(r"^#\s+.*\n+", "", exec_raw).strip()
-        exec_summary_text = re.sub(r"\n##\s+(?:المصادر|References)[\s\S]*$", "", exec_summary_text, flags=re.I).strip()
-    else:
-        exec_summary_text = (
-            f"تقدم هذه الدراسة معالجة بحثية متكاملة لموضوع «{scope.clean_topic}» استناداً إلى قراءة معمقة "
-            f"لـ {len(docs)} مصدراً موثقاً من نطاقات معرفية متنوعة. وتستعرض الفصول التالية الإطار المفاهيمي، "
-            "والآليات البنيوية، والمؤشرات الكمية، ودراسات الحالة التطبيقية، والتحديات القائمة، وصولاً إلى رؤية استشرافية وتوصيات عملية."
-            if is_ar
-            else f"This monograph provides an integrated analysis of {scope.clean_topic} grounded in {len(docs)} "
-            "verified multi-domain sources. The chapters below synthesize conceptual foundations, structural mechanisms, "
-            "quantitative benchmarks, empirical case studies, key challenges, and strategic recommendations."
-        )
+        if exec_ok and exec_raw:
+            exec_summary_text = re.sub(r"^#\s+.*\n+", "", exec_raw).strip()
+            exec_summary_text = re.sub(r"\n##\s+(?:المصادر|References)[\s\S]*$", "", exec_summary_text, flags=re.I).strip()
+        else:
+            exec_summary_text = (
+                f"تقدم هذه الدراسة معالجة بحثية متكاملة لموضوع «{scope.clean_topic}» استناداً إلى قراءة معمقة "
+                f"لـ {len(docs)} مصدراً موثقاً من نطاقات معرفية متنوعة. وتستعرض الفصول التالية الإطار المفاهيمي، "
+                "والآليات البنيوية، والمؤشرات الكمية، ودراسات الحالة التطبيقية، والتحديات القائمة، وصولاً إلى رؤية استشرافية وتوصيات عملية."
+                if is_ar
+                else f"This monograph provides an integrated analysis of {scope.clean_topic} grounded in {len(docs)} "
+                "verified multi-domain sources. The chapters below synthesize conceptual foundations, structural mechanisms, "
+                "quantitative benchmarks, empirical case studies, key challenges, and strategic recommendations."
+            )
+
+        if scope.target_pages >= 10 and len(exec_summary_text.split()) < int(outline.exec_summary_words * 0.70):
+            roadmap_lines: list[str] = [exec_summary_text]
+            for ch in outline.chapters:
+                if len(" ".join(roadmap_lines).split()) >= outline.exec_summary_words:
+                    break
+                sec_names = "، ".join(s.title for s in ch.sections[:3]) if is_ar else ", ".join(s.title for s in ch.sections[:3])
+                roadmap_lines.append(
+                    f"- **الفصل {ch.number} ({ch.title}):** يتناول محاور {sec_names} في سياق «{scope.clean_topic}»."
+                    if is_ar
+                    else f"- **Chapter {ch.number} ({ch.title}):** Examines {sec_names} within {scope.clean_topic}."
+                )
+            exec_summary_text = "\n\n".join(roadmap_lines)
 
     # Distribute visuals evenly across chapters
     visual_slots: dict[int, dict[str, str]] = {}
@@ -1518,8 +1967,10 @@ async def _author_incremental_report(
 
     # 2) Incremental Chapter-by-Chapter & Subsection-by-Subsection Authoring with Continuity Memory
     chapters_md: list[str] = []
-    continuity_memory: list[str] = [exec_summary_text[:450]]
-    llm_sem = asyncio.Semaphore(3)
+    continuity_memory: list[str] = list(initial_continuity_memory or [])
+    if exec_summary_text:
+        continuity_memory.append(exec_summary_text[:450])
+    llm_sem = asyncio.Semaphore(4)
     total_chapters = len(outline.chapters)
     sections_written = 0
 
@@ -1531,13 +1982,13 @@ async def _author_incremental_report(
                 "total": 4,
                 "action": "deep_research",
                 "description": (
-                    f"كتابة الفصل {ch.number}/{total_chapters}: {ch.title[:45]}"
+                    f"كتابة الفصل {ch.number} ({ch_pos + 1}/{total_chapters}): {ch.title[:45]}"
                     if is_ar
-                    else f"Authoring Chapter {ch.number}/{total_chapters}: {ch.title[:45]}"
+                    else f"Authoring Chapter {ch.number} ({ch_pos + 1}/{total_chapters}): {ch.title[:45]}"
                 ),
             },
         )
-        prior_context = "\n".join(continuity_memory[-3:])[-1100:]
+        prior_context = "\n".join(continuity_memory[-4:])[-1300:]
 
         async def _write_subsection(sec: SectionPlan) -> tuple[SectionPlan, str]:
             assigned_block = "\n\n".join(
@@ -1568,7 +2019,7 @@ async def _author_incremental_report(
                     f"أنت تكتب حالياً المبحث {sec.code}: «{sec.title}» ضمن الفصل {ch.number} («{ch.title}») "
                     f"في بحث أكاديمي شامل عن: {scope.clean_topic}\n"
                     f"هدف المبحث: {sec.focus}\n"
-                    f"الطول المستهدف: حوالي {sec.target_words} كلمة من التحليل الأكاديمي العميق باللغة العربية الفصحى.\n"
+                    f"الطول المستهدف: حوالي {sec.target_words} كلمة من التحليل الأكاديمي العميق باللغة العربية الفصحى (3 إلى 5 فقرات تحليلية مترابطة).\n"
                     f"ملخص ما سبق تغطيته (ممنوع تكراره — قدّم مادة جديدة وزاوية مختلفة):\n{prior_context}\n\n"
                     f"المصادر المخصصة لهذا المبحث (استشهد بها بأرقامها الدقيقة [1]، [2]...):\n{assigned_block}\n\n"
                     "القواعد الصارمة:\n"
@@ -1582,7 +2033,7 @@ async def _author_incremental_report(
                     f"You are authoring Subsection {sec.code}: \"{sec.title}\" in Chapter {ch.number} (\"{ch.title}\") "
                     f"of a formal study on: {scope.clean_topic}\n"
                     f"Section focus: {sec.focus}\n"
-                    f"Target length: ~{sec.target_words} words in rigorous academic {outline.language}.\n"
+                    f"Target length: ~{sec.target_words} words in rigorous academic {outline.language} (3-5 substantive analytical paragraphs).\n"
                     f"Continuity context (already covered — do NOT repeat):\n{prior_context}\n\n"
                     f"Assigned verified sources (cite accurately as [1], [2]...):\n{assigned_block}\n\n"
                     "Strict rules:\n"
@@ -1599,9 +2050,19 @@ async def _author_incremental_report(
                 seen_llm_texts.add(raw_sec)
                 clean_sec = re.sub(r"^#{1,3}\s+.*\n+", "", raw_sec).strip()
                 clean_sec = re.sub(r"\n##\s+(?:المصادر|References)[\s\S]*$", "", clean_sec, flags=re.I).strip()
-                if scope.target_pages >= 5 and len(clean_sec.split()) < int(sec.target_words * 0.55):
+                if scope.target_pages >= 5 and len(clean_sec.split()) < int(sec.target_words * 0.72):
+                    rem_target = max(160, sec.target_words - len(clean_sec.split()))
+                    supp_sec = SectionPlan(
+                        code=sec.code,
+                        title=sec.title,
+                        focus=sec.focus,
+                        target_words=rem_target,
+                        include_table=sec.include_table and ("|" not in clean_sec),
+                        include_case_study=sec.include_case_study and (">" not in clean_sec),
+                        assigned_sources=sec.assigned_sources,
+                    )
                     supp = _compose_offline_section(
-                        sec, scope, docs, is_ar=is_ar, used_evidence_sigs=ev_sigs, used_token_sets=ev_toks
+                        supp_sec, scope, docs, is_ar=is_ar, used_evidence_sigs=ev_sigs, used_token_sets=ev_toks
                     )
                     clean_sec = f"{clean_sec}\n\n{supp}".strip()
                 return sec, clean_sec
@@ -1613,7 +2074,7 @@ async def _author_incremental_report(
         sec_results = await asyncio.gather(*[_write_subsection(s) for s in ch.sections])
 
         ch_lines = []
-        if scope.target_pages >= 6:
+        if scope.target_pages >= 6 or skip_exec_conclusion:
             ch_lines.append("<!-- PAGE_BREAK -->")
         ch_header = (
             f"## الفصل {ch.number}: {ch.title}" if is_ar else f"## Chapter {ch.number}: {ch.title}"
@@ -1634,19 +2095,34 @@ async def _author_incremental_report(
         if ch_recap:
             continuity_memory.append(" | ".join(ch_recap))
 
+    toc_entries_only: list[str] = []
+    for ch in outline.chapters:
+        ch_lbl = f"الفصل {ch.number}: {ch.title}" if is_ar else f"Chapter {ch.number}: {ch.title}"
+        toc_entries_only.append(f"- **{ch_lbl}**")
+        for s in ch.sections:
+            toc_entries_only.append(f"  - {s.code} {s.title}")
+
+    if skip_exec_conclusion:
+        chapters_joined = "\n\n".join(chapters_md)
+        return chapters_joined, {
+            "mode": "incremental_continuation",
+            "sections_written": sections_written,
+            "toc_entries": toc_entries_only,
+        }
+
     # 3) Conclusion & Strategic Recommendations
     if is_ar:
         conc_prompt = (
             f"اكتب **الخاتمة والتوصيات الاستراتيجية** (~{outline.conclusion_words} كلمة) للبحث التالي:\n"
             f"الموضوع: {scope.clean_topic}\n"
-            f"ملخص ما انتهت إليه الفصول:\n" + "\n".join(continuity_memory[-4:]) + "\n"
+            f"ملخص ما انتهت إليه الفصول:\n" + "\n".join(continuity_memory[-5:]) + "\n"
             "قدّم خلاصة تركيبية بدون تكرار، و5 توصيات عملية مرقمة قابلة للتنفيذ."
         )
     else:
         conc_prompt = (
             f"Write the **Conclusion and Strategic Recommendations** (~{outline.conclusion_words} words) for:\n"
             f"Topic: {scope.clean_topic}\n"
-            f"Chapter synthesis:\n" + "\n".join(continuity_memory[-4:]) + "\n"
+            f"Chapter synthesis:\n" + "\n".join(continuity_memory[-5:]) + "\n"
             "Provide an integrative non-repetitive synthesis and 5 numbered actionable recommendations."
         )
     conc_ok, conc_raw = await _call_llm(conc_prompt)
@@ -1672,15 +2148,23 @@ async def _author_incremental_report(
             "5. Sustain comparative research to adapt to emerging long-term shifts."
         )
 
+    if scope.target_pages >= 10 and len(conclusion_text.split()) < int(outline.conclusion_words * 0.65):
+        conc_parts = [conclusion_text]
+        for ch in outline.chapters:
+            if len(" ".join(conc_parts).split()) >= outline.conclusion_words:
+                break
+            conc_parts.append(
+                f"- **استنتاج الفصل {ch.number} ({ch.title}):** يرسخ أهمية مواءمة الممارسات التطبيقية مع مؤشرات القياس لضمان استدامة النتائج في «{scope.clean_topic}»."
+                if is_ar
+                else f"- **Takeaway from Chapter {ch.number} ({ch.title}):** Reinforces aligning operational governance with empirical KPIs for durable impact in {scope.clean_topic}."
+            )
+        conclusion_text = "\n\n".join(conc_parts)
+
     # 4) Table of Contents + Verified Bibliography
     toc_lines: list[str] = []
     toc_lines.append("## فهرس المحتويات" if is_ar else "## Table of Contents")
     toc_lines.append("- " + ("الملخص التنفيذي" if is_ar else "Executive Summary"))
-    for ch in outline.chapters:
-        ch_lbl = f"الفصل {ch.number}: {ch.title}" if is_ar else f"Chapter {ch.number}: {ch.title}"
-        toc_lines.append(f"- **{ch_lbl}**")
-        for s in ch.sections:
-            toc_lines.append(f"  - {s.code} {s.title}")
+    toc_lines.extend(toc_entries_only)
     toc_lines.append("- " + ("الخاتمة والتوصيات" if is_ar else "Conclusion and Recommendations"))
     toc_lines.append("- " + ("المصادر والمراجع" if is_ar else "References and Bibliography"))
 
@@ -1724,6 +2208,493 @@ def _is_default_unmocked_router(router: LLMRouter, settings: SoonySettings) -> b
     return "generate" not in getattr(router, "__dict__", {})
 
 
+_CONTINUABLE_EXTS: tuple[str, ...] = (".docx", ".pdf", ".md", ".txt")
+_CONT_EXT_PRIORITY: dict[str, int] = {".docx": 4, ".md": 3, ".pdf": 2, ".txt": 1}
+_CONT_HINT_STOP = frozenset({
+    "كمل", "كملي", "استكمل", "استكملي", "زود", "زودي", "اضف", "أضف", "ضف", "اضيفي", "أضيفي",
+    "تابع", "تابعي", "اخر", "آخر", "بحث", "ملف", "تقرير", "دراسة", "مستند", "وورد", "بي", "دي", "اف", "إف",
+    "صفحة", "صفحات", "ورقة", "ورقات", "كمان", "عليه", "عليها", "على", "اللي", "فات", "فاتت", "عملناه", "عملتيه",
+    "من", "عن", "في", "الى", "إلى", "فصول", "فصل", "جزء", "جديد", "جديدة", "بصيغة", "حجم", "فونت",
+    "continue", "extend", "resume", "append", "last", "latest", "recent", "previous", "prior",
+    "research", "report", "paper", "file", "document", "doc", "docx", "pdf", "md", "txt", "word",
+    "pages", "page", "more", "add", "with", "about", "from", "onto", "the", "and", "for",
+})
+_EMBEDDED_FILE_PATH_RE = re.compile(
+    r"(?:[A-Za-z]:\\[^\n\r\"'<>|]+?\.(?:docx|pdf|md|txt)|/(?:[^\n\r\"'<>|]+?)\.(?:docx|pdf|md|txt))",
+    re.I,
+)
+
+
+def _checkpoint_path_for(path_or_dir: Path, stem: str | None = None) -> Path:
+    if stem:
+        return path_or_dir / f"{stem}.research.json"
+    return path_or_dir.with_suffix(".research.json")
+
+
+def _load_research_checkpoint(cp_path: Path) -> dict[str, Any]:
+    if not cp_path.exists() or not cp_path.is_file():
+        return {}
+    try:
+        data = json.loads(cp_path.read_text(encoding="utf-8", errors="replace"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_research_checkpoint(
+    cp_path: Path,
+    *,
+    stem: str,
+    title: str,
+    subtitle: str,
+    topic: str,
+    raw_goal: str,
+    language: str,
+    font_size: float,
+    include_images: bool,
+    target_pages: int,
+    estimated_pages: int,
+    word_count: int,
+    chapters: list[dict[str, Any]],
+    sources: list[ResearchSourceDoc],
+    files: dict[str, str],
+) -> Path:
+    payload = {
+        "version": 1,
+        "stem": stem,
+        "title": title,
+        "subtitle": subtitle,
+        "topic": topic,
+        "raw_goal": raw_goal,
+        "language": language,
+        "font_size": float(font_size),
+        "include_images": bool(include_images),
+        "target_pages": int(target_pages),
+        "estimated_pages": int(estimated_pages),
+        "word_count": int(word_count),
+        "chapters": chapters,
+        "sources": [
+            {
+                "title": d.title,
+                "url": d.url,
+                "domain": d.domain,
+                "excerpt": d.excerpt[:2200],
+                "word_count": d.word_count,
+                "wave": d.wave,
+                "query_origin": d.query_origin,
+                "is_full_page": d.is_full_page,
+            }
+            for d in sources
+        ],
+        "files": files,
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    cp_path.parent.mkdir(parents=True, exist_ok=True)
+    cp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return cp_path
+
+
+def find_latest_continuable_document(
+    hint: str = "",
+    *,
+    outputs_dir: Path | None = None,
+    db: Any = None,
+) -> Path | None:
+    """
+    Finds either an explicit path or the best matching / most recent generated .docx, .pdf, .md, or .txt
+    across outputs_dir and db.list_media_artifacts().
+    """
+    raw_hint = (hint or "").strip()
+    cleaned_hint = raw_hint.strip(" \t\r\n\"'")
+    scan_dir = outputs_dir or get_outputs_dir()
+
+    # 1. Explicit file path directly passed or embedded in hint
+    if cleaned_hint:
+        try:
+            direct_p = Path(cleaned_hint)
+            if direct_p.is_file() and direct_p.suffix.lower() in _CONTINUABLE_EXTS:
+                return direct_p
+            if direct_p.suffix.lower() in _CONTINUABLE_EXTS and not direct_p.is_absolute():
+                rel_p = scan_dir / direct_p
+                if rel_p.is_file():
+                    return rel_p
+        except Exception:
+            pass
+
+        for m_path in _EMBEDDED_FILE_PATH_RE.finditer(raw_hint):
+            cand_p = Path(m_path.group(0).strip())
+            if cand_p.is_file():
+                return cand_p
+
+        # If caller explicitly passed a directory-qualified path that does not exist, don't guess a random file
+        if (("\\" in cleaned_hint or "/" in cleaned_hint) and Path(cleaned_hint).suffix.lower() in _CONTINUABLE_EXTS):
+            return None
+
+    # 2. Collect candidates from db.list_media_artifacts() + outputs_dir
+    candidates: dict[str, dict[str, Any]] = {}
+
+    def _register_candidate(p: Path, *, title: str = "", prompt: str = "", bonus: int = 0) -> None:
+        try:
+            if not p.exists() or not p.is_file():
+                return
+            ext = p.suffix.lower()
+            if ext not in _CONTINUABLE_EXTS or p.name.startswith("~$"):
+                return
+            key = str(p.resolve()).lower()
+            mtime = p.stat().st_mtime
+            cp_data = _load_research_checkpoint(_checkpoint_path_for(p))
+            meta_txt = " ".join(
+                str(x or "")
+                for x in (
+                    p.stem,
+                    p.name,
+                    title,
+                    prompt,
+                    cp_data.get("topic", ""),
+                    cp_data.get("title", ""),
+                )
+            ).lower()
+            prev = candidates.get(key)
+            if prev is None or bonus > prev["bonus"]:
+                candidates[key] = {
+                    "path": p,
+                    "ext": ext,
+                    "mtime": mtime,
+                    "meta_text": meta_txt,
+                    "bonus": bonus,
+                }
+        except Exception:
+            pass
+
+    if db is not None and hasattr(db, "list_media_artifacts"):
+        try:
+            artifacts = db.list_media_artifacts(limit=80) or []
+            for idx, art in enumerate(artifacts):
+                if not isinstance(art, dict):
+                    continue
+                ap_str = str(art.get("path") or "").strip()
+                if not ap_str:
+                    continue
+                ap = Path(ap_str)
+                if ap.suffix.lower() in _CONTINUABLE_EXTS:
+                    _register_candidate(
+                        ap,
+                        title=str(art.get("title") or ""),
+                        prompt=str(art.get("prompt") or ""),
+                        bonus=1,
+                    )
+        except Exception:
+            pass
+
+    if scan_dir.exists() and scan_dir.is_dir():
+        try:
+            for item in scan_dir.iterdir():
+                if item.is_file() and item.suffix.lower() in _CONTINUABLE_EXTS and not item.name.startswith("~$"):
+                    _register_candidate(item)
+        except Exception:
+            pass
+
+    if not candidates:
+        return None
+
+    # 3. Detect requested format preference from hint
+    low_hint = raw_hint.translate(_ARABIC_INDIC_TRANS).lower()
+    pref_ext = ""
+    if any(k in low_hint for k in (".pdf", "pdf", "بي دي اف", "بي دي إف")):
+        pref_ext = ".pdf"
+    elif any(k in low_hint for k in (".docx", "docx", "word", "وورد")):
+        pref_ext = ".docx"
+    elif any(k in low_hint for k in (".md", "markdown")):
+        pref_ext = ".md"
+    elif any(k in low_hint for k in (".txt", "txt")):
+        pref_ext = ".txt"
+
+    # Check exact filename match in candidates
+    if cleaned_hint and Path(cleaned_hint).suffix.lower() in _CONTINUABLE_EXTS:
+        target_name = Path(cleaned_hint).name.lower()
+        exact = [c for c in candidates.values() if c["path"].name.lower() == target_name]
+        if exact:
+            exact.sort(key=lambda c: c["mtime"], reverse=True)
+            return exact[0]["path"]
+
+    # 4. Token-match scoring against stem / title / prompt / checkpoint topic
+    tokens = [
+        tok
+        for tok in re.split(r"[^\w\u0600-\u06FF]+", low_hint)
+        if len(tok) >= 2 and tok not in _CONT_HINT_STOP and not tok.isdigit()
+    ]
+
+    def _fmt_score(ext: str) -> int:
+        if pref_ext and ext == pref_ext:
+            return 10
+        return _CONT_EXT_PRIORITY.get(ext, 0)
+
+    cand_list = list(candidates.values())
+    if tokens:
+        scored: list[tuple[tuple[int, int, float, float], Path]] = []
+        for c in cand_list:
+            hay = c["meta_text"]
+            tok_hits = sum(1 for t in tokens if t in hay)
+            if tok_hits > 0:
+                scored.append(
+                    (
+                        (tok_hits, _fmt_score(c["ext"]), round(c["mtime"], -1), c["mtime"]),
+                        c["path"],
+                    )
+                )
+        if scored:
+            scored.sort(key=lambda item: item[0], reverse=True)
+            return scored[0][1]
+
+    # Fallback: most recent continuable document (preferring requested or primary format within same export batch)
+    cand_list.sort(
+        key=lambda c: (round(c["mtime"], -1), _fmt_score(c["ext"]), c["bonus"], c["mtime"]),
+        reverse=True,
+    )
+    return cand_list[0]["path"]
+
+
+def _extract_continuation_focus(goal: str) -> str:
+    cleaned = (goal or "").translate(_ARABIC_INDIC_TRANS)
+    cleaned = re.sub(
+        r"(?:كملي|كمل|استكملي|استكمل|زودي|زود|اضيفي|اضف|أضف|ضف|تابعي|تابع)\s+(?:على|علي|في)?",
+        " ",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(
+        r"(?:آخر|اخر)\s+(?:بحث|ملف|تقرير|دراسة|مستند)|(?:اللي\s+(?:فات|عملناه|عملتيه))|"
+        r"(?:continue|extend|resume|append(?:\s+to)?)\s+(?:the|my|last|latest|previous)?\s*(?:research|report|paper|file|document)?",
+        " ",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(
+        rf"(?:بمقدار|بنحو|بحوالي|إضافة|اضافة|بإضافة|باضافة|كمان|by)?\s*(?:\d{{1,4}})\s*[-]?\s*{_UNIT_WORDS}(?:\s+كمان|\s+إضافية|\s+اضافية)?",
+        " ",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .,:-؟?\"'")
+    toks = [t for t in re.split(r"\s+", cleaned) if t.lower() not in _CONT_HINT_STOP and len(t) >= 2]
+    return " ".join(toks).strip()
+
+
+def _parse_existing_sources_from_md(md_text: str) -> list[ResearchSourceDoc]:
+    sources: list[ResearchSourceDoc] = []
+    seen_u: set[str] = set()
+    in_bib = False
+    for raw in (md_text or "").splitlines():
+        s = raw.strip()
+        if re.match(r"^#{1,3}\s+(?:المصادر(?:\s+والمراجع)?|المراجع|References(?:\s+and\s+Bibliography)?|Bibliography)\b", s, re.I):
+            in_bib = True
+            continue
+        if in_bib and s.startswith("#"):
+            break
+        if in_bib and s:
+            m = re.match(
+                r"^[-*]?\s*\[\d+\]\s*(.+?)(?:\s*\(([^)]+)\))?\s*(?:[—\-–]+\s*(https?://\S+))?\s*$",
+                s,
+            )
+            if m:
+                title = (m.group(1) or "").strip()
+                meta_part = (m.group(2) or "").strip()
+                url = (m.group(3) or "").strip()
+                domain = meta_part.split(",")[0].strip() if meta_part else ""
+                if not domain and url:
+                    domain = urllib.parse.urlparse(url).netloc.lower().lstrip("www.")
+                key = url or title.lower()
+                if key and key not in seen_u:
+                    seen_u.add(key)
+                    sources.append(
+                        ResearchSourceDoc(
+                            title=title or domain or "Reference",
+                            url=url or f"https://ref.local/{len(sources) + 1}",
+                            domain=domain or "reference",
+                            excerpt=title,
+                            word_count=max(1, len(title.split())),
+                            wave=1,
+                            is_full_page=False,
+                        )
+                    )
+    return sources
+
+
+def _load_continuation_context(continue_path: Path) -> dict[str, Any]:
+    stem = continue_path.stem
+    cp_path = _checkpoint_path_for(continue_path)
+    cp_data = _load_research_checkpoint(cp_path)
+
+    sibling_md = continue_path.with_suffix(".md")
+    has_sibling_md = sibling_md.is_file()
+    read_target = sibling_md if (has_sibling_md and continue_path.suffix.lower() in {".docx", ".pdf"}) else continue_path
+    doc_info = read_document_full_text(read_target, max_chars=0)
+
+    existing_md = str(doc_info.get("markdown") or doc_info.get("text") or "").strip()
+    existing_title = str(cp_data.get("title") or doc_info.get("title") or stem).strip()
+    existing_topic = str(cp_data.get("topic") or _clean_research_topic(existing_title) or stem).strip()
+    existing_lang = str(
+        cp_data.get("language") or _detect_research_language(f"{existing_title}\n{existing_md[:3000]}")
+    )
+
+    chapters_map: dict[int, dict[str, Any]] = {}
+    for ch in cp_data.get("chapters") or []:
+        if isinstance(ch, dict) and ch.get("number"):
+            num = int(ch["number"])
+            chapters_map[num] = {
+                "number": num,
+                "title": str(ch.get("title") or "").strip(),
+                "sections": list(ch.get("sections") or []),
+            }
+
+    for ln in existing_md.splitlines():
+        ls = ln.strip().translate(_ARABIC_INDIC_TRANS)
+        m_ch = re.match(r"^#{1,3}\s*(?:الفصل|الباب|Chapter|Part)\s*(\d{1,4})\s*[:：\-]?\s*(.*)$", ls, re.I)
+        if m_ch:
+            num = int(m_ch.group(1))
+            ctitle = m_ch.group(2).strip()
+            if num not in chapters_map:
+                chapters_map[num] = {"number": num, "title": ctitle or f"Chapter {num}", "sections": []}
+
+    existing_chapters = [chapters_map[k] for k in sorted(chapters_map)]
+    all_ch_nums = list(chapters_map.keys()) + list(doc_info.get("chapter_numbers") or [])
+    last_chapter_num = max(all_ch_nums) if all_ch_nums else 0
+
+    existing_sources: list[ResearchSourceDoc] = []
+    seen_src_keys: set[str] = set()
+    for raw_s in cp_data.get("sources") or []:
+        if isinstance(raw_s, dict):
+            url = str(raw_s.get("url") or "").strip()
+            title = str(raw_s.get("title") or "").strip()
+            key = url or title.lower()
+            if key and key not in seen_src_keys:
+                seen_src_keys.add(key)
+                existing_sources.append(
+                    ResearchSourceDoc(
+                        title=title or "Reference",
+                        url=url or f"https://ref.local/{len(existing_sources) + 1}",
+                        domain=str(raw_s.get("domain") or "reference"),
+                        excerpt=str(raw_s.get("excerpt") or title),
+                        word_count=int(raw_s.get("word_count") or len((title or "").split())),
+                        wave=int(raw_s.get("wave") or 1),
+                        query_origin=str(raw_s.get("query_origin") or ""),
+                        is_full_page=bool(raw_s.get("is_full_page", False)),
+                    )
+                )
+    for md_src in _parse_existing_sources_from_md(existing_md):
+        key = md_src.url or md_src.title.lower()
+        if key not in seen_src_keys:
+            seen_src_keys.add(key)
+            existing_sources.append(md_src)
+
+    used_sigs: set[str] = set()
+    used_toks: list[set[str]] = []
+    for blk in existing_md.split("\n\n"):
+        s = blk.strip()
+        if not s or s.startswith(("#", "|", "![", "<!--", "---")):
+            continue
+        _register_seen_text(s, used_sigs, used_toks)
+        for sent in _split_evidence_sentences(s):
+            _register_seen_text(sent, used_sigs, used_toks)
+
+    continuity_memory = [f"Title: {existing_title}"]
+    for ch in existing_chapters[-8:]:
+        continuity_memory.append(f"Ch {ch['number']}: {ch['title']}")
+
+    existing_pages = max(
+        int(doc_info.get("estimated_pages") or 0),
+        int(doc_info.get("actual_pages") or 0),
+        int(cp_data.get("estimated_pages") or 0),
+        1,
+    )
+
+    return {
+        "stem": stem,
+        "continue_path": continue_path,
+        "has_sibling_md": has_sibling_md,
+        "cp_data": cp_data,
+        "existing_md": existing_md,
+        "existing_title": existing_title,
+        "existing_topic": existing_topic,
+        "existing_lang": existing_lang,
+        "existing_font_size": cp_data.get("font_size"),
+        "existing_chapters": existing_chapters,
+        "last_chapter_num": last_chapter_num,
+        "existing_sources": existing_sources,
+        "existing_pages": existing_pages,
+        "used_sigs": used_sigs,
+        "used_toks": used_toks,
+        "continuity_memory": continuity_memory,
+    }
+
+
+def _merge_continuation_markdown(
+    existing_md: str,
+    new_chapters_md: str,
+    new_toc_entries: list[str],
+    new_sources_start_idx: int,
+    new_sources: list[ResearchSourceDoc],
+    *,
+    is_ar: bool,
+) -> str:
+    """Merges new chapters before Conclusion/Bibliography, updates TOC, and appends new bibliography entries."""
+    merged = (existing_md or "").rstrip()
+
+    # 1. Update TOC before Conclusion / Bibliography entry
+    if new_toc_entries:
+        toc_block = "\n".join(new_toc_entries)
+        inserted_toc = False
+        for toc_anchor in (
+            "- الخاتمة والتوصيات",
+            "- Conclusion and Recommendations",
+            "- المصادر والمراجع",
+            "- References and Bibliography",
+        ):
+            if toc_anchor in merged:
+                merged = merged.replace(toc_anchor, f"{toc_block}\n{toc_anchor}", 1)
+                inserted_toc = True
+                break
+        if not inserted_toc:
+            m_toc = re.search(r"(?im)^##\s+(?:فهرس المحتويات|Table of Contents)\s*\n(?:- .*\n|  - .*\n)+", merged)
+            if m_toc:
+                merged = merged[: m_toc.end()].rstrip() + "\n" + toc_block + "\n\n" + merged[m_toc.end() :].lstrip()
+
+    # 2. Insert newly authored chapters before Conclusion (or Bibliography if no Conclusion)
+    conc_pat = re.compile(
+        r"(?im)^(?:<!--\s*PAGE_BREAK\s*-->\s*\n+)?#{1,3}\s*"
+        r"(?:الخاتمة(?:\s+والتوصيات)?|المصادر(?:\s+والمراجع)?|المراجع|"
+        r"Conclusion(?:\s+and\s+Recommendations)?|References(?:\s+and\s+Bibliography)?|Bibliography)\b"
+    )
+    m_ins = conc_pat.search(merged)
+    new_body_clean = (new_chapters_md or "").strip()
+    if new_body_clean:
+        if m_ins:
+            before = merged[: m_ins.start()].rstrip()
+            after = merged[m_ins.start() :].lstrip("\n")
+            merged = f"{before}\n\n{new_body_clean}\n\n{after}"
+        else:
+            merged = f"{merged}\n\n{new_body_clean}" if merged else new_body_clean
+
+    # 3. Append newly discovered sources to Bibliography without duplicating URLs
+    if new_sources:
+        new_bib_lines = [
+            f"- [{new_sources_start_idx + i}] {d.title} ({d.domain}, wave {d.wave}) — {d.url}"
+            for i, d in enumerate(new_sources, start=1)
+            if d.url not in merged
+        ]
+        if new_bib_lines:
+            bib_pat = re.compile(
+                r"(?im)^#{1,3}\s+(?:المصادر(?:\s+والمراجع)?|المراجع|References(?:\s+and\s+Bibliography)?|Bibliography)\b"
+            )
+            if bib_pat.search(merged):
+                merged = merged.rstrip() + "\n" + "\n".join(new_bib_lines)
+            else:
+                bib_hdr = "## المصادر والمراجع" if is_ar else "## References and Bibliography"
+                merged = merged.rstrip() + f"\n\n{bib_hdr}\n\n" + "\n".join(new_bib_lines)
+
+    return _deduplicate_report_paragraphs(merged.strip())
+
+
 async def run_deep_research(
     goal: str,
     *,
@@ -1741,10 +2712,13 @@ async def run_deep_research(
     include_images: bool | None = None,
     min_pages: int | None = None,
     exact_sources_limit: int | None = None,
+    continue_from: str | Path | None = None,
+    extend_pages: int | None = None,
 ) -> dict[str, Any]:
     """
-    Executes an adaptive multi-wave Deep Research journey + incremental section-by-section authoring (1..100 pages):
-    1. Parses scope, min_pages, font_size, include_images, and exact_sources_limit from any prompt.
+    Executes an adaptive multi-wave Deep Research journey + incremental section-by-section authoring (1..300 pages),
+    with persistent checkpointing and seamless continuation/extension from prior .docx/.pdf/.md/.txt files:
+    1. Parses scope, min_pages, font_size, include_images, and exact_sources_limit from any prompt (or resumes prior work).
     2. Wave 1..N adaptive search loop across Chrome, DuckDuckGo, Bing, Wikipedia, and Gemini Search Grounding,
        reading full articles (HTML + PDF) and generating follow-up sub-queries until sufficiency is met.
     3. Plans a hierarchical outline, optionally generates topic-relevant visuals, and authors chapters incrementally
@@ -1752,38 +2726,130 @@ async def run_deep_research(
     4. Exports styled RTL/LTR .docx, .pdf, and .md inside outputs_dir honoring font_size & embedded visuals,
        verifies actual page count against min_pages, and non-redundantly expands depth if under target.
     """
-    scope = parse_research_scope(
-        goal,
-        target_pages=target_pages,
-        target_sources=target_sources,
-        font_size=font_size,
-        include_images=include_images,
-        min_pages=min_pages,
-        exact_sources_limit=exact_sources_limit,
-    )
-    need_n = scope.min_sources
-    site_hints = scope.site_hints
     out_dir = outputs_dir or (
         Path(settings.outputs_dir) if getattr(settings, "outputs_dir", "") else get_outputs_dir()
     )
 
-    hub.set_phase("researching", f"بدء البحث العميق ({scope.target_pages} صفحة / {need_n} مصادر)...")
+    # Check for continuation/resume target first
+    cont_ctx: dict[str, Any] | None = None
+    continue_path: Path | None = None
+    if continue_from is not None and str(continue_from).strip():
+        raw_cf = str(continue_from).strip()
+        cand_cf = Path(raw_cf)
+        if cand_cf.is_file():
+            continue_path = cand_cf
+        else:
+            continue_path = find_latest_continuable_document(raw_cf, outputs_dir=out_dir)
+        if continue_path is None:
+            return {
+                "ok": False,
+                "is_continuation": True,
+                "continued_from": "",
+                "error": f"لم يتم العثور على ملف أو بحث سابق لاستكماله: {continue_from}",
+            }
+        cont_ctx = _load_continuation_context(continue_path)
+        out_dir = continue_path.parent
+
+    if cont_ctx is not None:
+        existing_pages = int(cont_ctx["existing_pages"])
+        parsed_p, has_explicit_p = _extract_min_pages(goal)
+        if extend_pages is not None:
+            add_pages = max(1, min(MAX_RESEARCH_PAGES, int(extend_pages)))
+        elif target_pages is not None:
+            tp_int = max(1, min(MAX_RESEARCH_PAGES, int(target_pages)))
+            add_pages = max(3, tp_int - existing_pages) if tp_int > existing_pages else tp_int
+        elif has_explicit_p:
+            is_additive = bool(
+                re.search(
+                    r"(?:زود|زودي|اضف|أضف|ضف|كمان|إضاف|اضاف|add|more|extend\s+by|\+)",
+                    goal or "",
+                    flags=re.I,
+                )
+            )
+            add_pages = parsed_p if (is_additive or parsed_p <= existing_pages) else max(3, parsed_p - existing_pages)
+        else:
+            add_pages = 10
+
+        extra_focus = _extract_continuation_focus(goal)
+        cont_topic = cont_ctx["existing_topic"]
+        if extra_focus and extra_focus.lower() not in cont_topic.lower():
+            cont_topic = f"{cont_topic} — {extra_focus}"
+
+        eff_font_size = font_size if font_size is not None else cont_ctx.get("existing_font_size")
+        scope = parse_research_scope(
+            goal,
+            target_pages=add_pages,
+            target_sources=target_sources,
+            font_size=eff_font_size,
+            include_images=include_images,
+            min_pages=add_pages,
+            exact_sources_limit=exact_sources_limit,
+        )
+        scope.clean_topic = cont_topic
+        if not any(
+            k in (goal or "").lower()
+            for k in ("بالانجليزي", "بالإنجليزية", "in english", "بالعربي", "بالعربية", "in arabic", "in french", "in german")
+        ):
+            scope.output_language = cont_ctx["existing_lang"]
+        search_scope = ResearchScope(
+            raw_goal=scope.raw_goal,
+            clean_topic=scope.clean_topic,
+            target_pages=scope.target_pages,
+            target_words=scope.target_words,
+            min_sources=max(3, min(14, add_pages // 2 + 2)) if exact_sources_limit is None else scope.min_sources,
+            min_evidence_words=max(500, add_pages * 160),
+            min_full_pages=min(4, max(2, add_pages // 4)),
+            max_waves=min(4, max(2, scope.max_waves)),
+            strict_sources_cap=scope.strict_sources_cap,
+            output_language=scope.output_language,
+            site_hints=scope.site_hints,
+            min_pages=add_pages,
+            font_size=scope.font_size,
+            include_images=scope.include_images,
+            exact_sources_limit=scope.exact_sources_limit,
+        )
+    else:
+        scope = parse_research_scope(
+            goal,
+            target_pages=target_pages,
+            target_sources=target_sources,
+            font_size=font_size,
+            include_images=include_images,
+            min_pages=min_pages,
+            exact_sources_limit=exact_sources_limit,
+        )
+        search_scope = scope
+
+    need_n = search_scope.min_sources
+    site_hints = scope.site_hints
+
+    phase_msg = (
+        f"استكمال البحث ({cont_ctx['existing_title'][:35]} +{scope.target_pages} صفحة)..."
+        if cont_ctx is not None
+        else f"بدء البحث العميق ({scope.target_pages} صفحة / {need_n} مصادر)..."
+    )
+    hub.set_phase("researching", phase_msg)
     hub.broadcast(
         "agent_step",
         {
             "step": 1,
             "total": 4,
             "action": "deep_research",
-            "description": f"تحليل نطاق البحث ({scope.target_pages} صفحة، فونت {int(scope.font_size)}) وتخطيط المحاور الأولية",
+            "description": (
+                f"تحليل البحث السابق ({cont_ctx['existing_pages']} صفحة، حتى الفصل {cont_ctx['last_chapter_num']}) وتخطيط {scope.target_pages} صفحات إضافية"
+                if cont_ctx is not None
+                else f"تحليل نطاق البحث ({scope.target_pages} صفحة، فونت {int(scope.font_size)}) وتخطيط المحاور الأولية"
+            ),
         },
     )
 
     try:
-        initial_queries = await _plan_research_queries(goal, settings, router, scope=scope)
-        docs: list[ResearchSourceDoc] = []
+        initial_queries = await _plan_research_queries(scope.clean_topic, settings, router, scope=scope)
+        docs: list[ResearchSourceDoc] = list(cont_ctx["existing_sources"]) if cont_ctx is not None else []
+        existing_sources_count = len(docs)
         used_domains: set[str] = set()
         domain_counts: dict[str, int] = {}
-        seen_urls: set[str] = set()
+        seen_urls: set[str] = {d.url for d in docs if d.url}
         candidates: list[dict[str, str]] = []
         cand_urls: set[str] = set()
         fetched_urls: set[str] = set()
@@ -1812,7 +2878,7 @@ async def run_deep_research(
                 return False
             per_dom_cap = 3 if (allow_repeat_domain and scope.target_pages >= 20) else (2 if allow_repeat_domain else 1)
             if domain_counts.get(domain, 0) >= per_dom_cap:
-                if not allow_repeat_domain and len(docs) < need_n:
+                if not allow_repeat_domain and (len(docs) - existing_sources_count) < need_n:
                     return False
                 if allow_repeat_domain:
                     return False
@@ -1887,7 +2953,7 @@ async def run_deep_research(
             async with fetch_sem:
                 return await _fetch_page_content(client, url)
 
-        sufficiency = evaluate_research_sufficiency(docs, scope)
+        sufficiency = evaluate_research_sufficiency(docs[existing_sources_count:], search_scope)
         stagnant_waves = 0
         wave = 0
         wave_queries = list(initial_queries)
@@ -1897,14 +2963,14 @@ async def run_deep_research(
             follow_redirects=True,
             headers=_DEFAULT_HEADERS,
         ) as http_client:
-            while wave < scope.max_waves and not sufficiency.sufficient:
+            while wave < search_scope.max_waves and not sufficiency.sufficient:
                 wave += 1
                 docs_before = len(docs)
                 words_before = sum(d.word_count for d in docs)
 
                 if wave > 1:
                     wave_queries = await _plan_followup_queries(
-                        scope, sufficiency, tried_queries, docs, settings, router, wave
+                        search_scope, sufficiency, tried_queries, docs, settings, router, wave
                     )
                     if not wave_queries:
                         break
@@ -1914,7 +2980,7 @@ async def run_deep_research(
 
                 hub.set_phase(
                     "researching",
-                    f"موجة بحث {wave}/{scope.max_waves}: جمع وقراءة مصادر ({len(docs)}/{need_n})...",
+                    f"موجة بحث {wave}/{search_scope.max_waves}: جمع وقراءة مصادر ({len(docs) - existing_sources_count}/{need_n})...",
                 )
                 hub.broadcast(
                     "agent_step",
@@ -1923,7 +2989,7 @@ async def run_deep_research(
                         "total": 4,
                         "action": "deep_research",
                         "description": (
-                            f"موجة بحث {wave}/{scope.max_waves}: توسيع الاستعلامات وقراءة مقالات كاملة"
+                            f"موجة بحث {wave}/{search_scope.max_waves}: توسيع الاستعلامات وقراءة مقالات كاملة"
                             if wave > 1
                             else f"توسيع البحث وقراءة محتوى كامل من {need_n} مواقع متنوعة"
                         ),
@@ -1987,7 +3053,6 @@ async def run_deep_research(
                     for gs in g_sources:
                         _add_candidate(gs.get("title", ""), gs.get("url", ""), "", wave_queries[0])
 
-                # Prioritize target site hints & unseen domains before fetching
                 def _cand_priority(c: dict[str, str]) -> tuple[int, int]:
                     u_low = c["url"].lower()
                     dom = urllib.parse.urlparse(u_low).netloc.lstrip("www.")
@@ -2008,10 +3073,9 @@ async def run_deep_research(
                     return_exceptions=True,
                 )
 
-                # First pass: strictly prefer distinct unseen domains
                 allow_repeat = wave >= 2 and len(used_domains) >= min(need_n, 6) and not scope.strict_sources_cap
                 for cand, pg in zip(fetch_batch, pages):
-                    if scope.strict_sources_cap and len(docs) >= need_n:
+                    if scope.strict_sources_cap and (len(docs) - existing_sources_count) >= need_n:
                         break
                     if isinstance(pg, Exception) or not isinstance(pg, tuple):
                         continue
@@ -2028,8 +3092,7 @@ async def run_deep_research(
                         allow_repeat_domain=allow_repeat,
                     )
 
-                # Secondary-link following on wave >= 2 if still short and candidates ran thin
-                if not scope.strict_sources_cap and wave >= 2 and len(docs) < need_n:
+                if not scope.strict_sources_cap and wave >= 2 and (len(docs) - existing_sources_count) < need_n:
                     seed_urls = [d.url for d in docs[-4:] if d.is_full_page]
                     for s_url in seed_urls[:2]:
                         try:
@@ -2041,7 +3104,7 @@ async def run_deep_research(
                         except Exception:
                             continue
 
-                sufficiency = evaluate_research_sufficiency(docs, scope)
+                sufficiency = evaluate_research_sufficiency(docs[existing_sources_count:], search_scope)
                 new_docs = len(docs) - docs_before
                 new_words = sum(d.word_count for d in docs) - words_before
                 wave_logs.append(
@@ -2069,9 +3132,9 @@ async def run_deep_research(
                     stagnant_waves = 0
 
             # Final snippet top-up only if strict cap or full pages fell short after all waves
-            if len(docs) < need_n:
+            if (len(docs) - existing_sources_count) < need_n:
                 for cand in candidates:
-                    if len(docs) >= need_n:
+                    if (len(docs) - existing_sources_count) >= need_n:
                         break
                     if cand.get("snippet"):
                         _add_doc(
@@ -2100,28 +3163,78 @@ async def run_deep_research(
                 "step": 3,
                 "total": 4,
                 "action": "deep_research",
-                "description": f"تخطيط الهيكل الأكاديمي وكتابة الفصول تدريجياً من {len(docs)} مصدراً",
+                "description": (
+                    f"استكمال الفصول بدءاً من الفصل {cont_ctx['last_chapter_num'] + 1} دون تكرار"
+                    if cont_ctx is not None
+                    else f"تخطيط الهيكل الأكاديمي وكتابة الفصول تدريجياً من {len(docs)} مصدراً"
+                ),
             },
         )
 
         grounding_notes = "\n\n".join(grounding_notes_parts).strip()
-        outline = await _plan_hierarchical_outline(scope, docs, settings, router)
-        visuals = await _generate_research_visuals(scope, outline, settings, router, hub, out_dir)
-        used_evidence_sigs: set[str] = set()
-        used_token_sets: list[set[str]] = []
+        if cont_ctx is not None:
+            start_ch_num = int(cont_ctx["last_chapter_num"]) + 1
+            prev_ch_titles = [c["title"] for c in cont_ctx["existing_chapters"] if c.get("title")]
+            outline = await _plan_hierarchical_outline(
+                scope,
+                docs,
+                settings,
+                router,
+                start_chapter_num=start_ch_num,
+                existing_chapter_titles=prev_ch_titles,
+            )
+            outline.title = cont_ctx["existing_title"]
+            visuals = await _generate_research_visuals(scope, outline, settings, router, hub, out_dir)
+            used_evidence_sigs: set[str] = cont_ctx["used_sigs"]
+            used_token_sets: list[set[str]] = cont_ctx["used_toks"]
 
-        report_text, author_meta = await _author_incremental_report(
-            scope,
-            outline,
-            docs,
-            grounding_notes,
-            settings,
-            router,
-            hub,
-            visuals=visuals,
-            used_evidence_sigs=used_evidence_sigs,
-            used_token_sets=used_token_sets,
-        )
+            new_chapters_md, author_meta = await _author_incremental_report(
+                scope,
+                outline,
+                docs,
+                grounding_notes,
+                settings,
+                router,
+                hub,
+                visuals=visuals,
+                used_evidence_sigs=used_evidence_sigs,
+                used_token_sets=used_token_sets,
+                skip_exec_conclusion=True,
+                initial_continuity_memory=cont_ctx["continuity_memory"],
+            )
+            report_text = _merge_continuation_markdown(
+                cont_ctx["existing_md"],
+                new_chapters_md,
+                list(author_meta.get("toc_entries") or []),
+                existing_sources_count,
+                docs[existing_sources_count:],
+                is_ar=(outline.language == "ar"),
+            )
+            standalone_binary_cont = (
+                continue_path is not None
+                and not cont_ctx["has_sibling_md"]
+                and continue_path.suffix.lower() in {".docx", ".pdf"}
+            )
+        else:
+            outline = await _plan_hierarchical_outline(scope, docs, settings, router)
+            visuals = await _generate_research_visuals(scope, outline, settings, router, hub, out_dir)
+            used_evidence_sigs = set()
+            used_token_sets = []
+            standalone_binary_cont = False
+
+            report_text, author_meta = await _author_incremental_report(
+                scope,
+                outline,
+                docs,
+                grounding_notes,
+                settings,
+                router,
+                hub,
+                visuals=visuals,
+                used_evidence_sigs=used_evidence_sigs,
+                used_token_sets=used_token_sets,
+            )
+            new_chapters_md = ""
 
         # Step 4: Export styled .docx, .pdf, and .md bundle (honoring font_size) + enforce min_pages
         hub.broadcast(
@@ -2134,28 +3247,63 @@ async def run_deep_research(
             },
         )
 
+        fixed_stem = cont_ctx["stem"] if cont_ctx is not None else None
+
         def _do_export(md_body: str, stem_ov: str | None = None) -> dict[str, Any]:
             if not (export_files and output_formats):
                 return {}
-            return export_research_bundle(
+            eff_stem = stem_ov or fixed_stem
+            eff_formats = list(output_formats)
+            if cont_ctx is not None and continue_path is not None:
+                c_ext = continue_path.suffix.lower().lstrip(".")
+                if c_ext in {"docx", "pdf", "md"} and c_ext not in {f.lower().lstrip(".") for f in eff_formats}:
+                    eff_formats.append(c_ext)
+            res_b = export_research_bundle(
                 outline.title,
                 md_body,
                 out_dir,
-                formats=tuple(output_formats),
+                formats=tuple(eff_formats),
                 metadata={
                     "subtitle": outline.subtitle,
                     "sources_count": len(docs),
-                    "target_pages": scope.target_pages,
-                    "include_cover": scope.target_pages >= 4,
+                    "target_pages": min(
+                        MAX_RESEARCH_PAGES,
+                        (cont_ctx["existing_pages"] + scope.target_pages) if cont_ctx is not None else scope.target_pages,
+                    ),
+                    "include_cover": (scope.target_pages >= 4) or (cont_ctx is not None),
                 },
                 prefer_office_pdf=True,
                 font_size=scope.font_size,
-                stem_override=stem_ov,
+                stem_override=eff_stem,
             )
+            if cont_ctx is not None and continue_path is not None and continue_path.suffix.lower() == ".txt":
+                continue_path.write_text(md_body, encoding="utf-8")
+                res_b.setdefault("files", {})["txt"] = str(continue_path)
+            return res_b
 
         export_info: dict[str, Any] = {}
         try:
-            export_info = await asyncio.to_thread(_do_export, report_text, None)
+            if standalone_binary_cont and continue_path is not None and export_files:
+                app_res = await asyncio.to_thread(
+                    append_or_extend_document,
+                    continue_path,
+                    "",
+                    new_chapters_md,
+                    insert_before_conclusion=True,
+                    font_size=scope.font_size,
+                )
+                c_ext = continue_path.suffix.lower().lstrip(".")
+                export_info = {
+                    "ok": bool(app_res.get("ok")),
+                    "stem": cont_ctx["stem"],
+                    "files": {c_ext: str(continue_path)},
+                    f"{c_ext}_path": str(continue_path),
+                    "estimated_pages": app_res.get("estimated_pages", 0),
+                    "pdf_pages": app_res.get("pdf_pages", 0) if c_ext == "pdf" else 0,
+                    "docx_estimated_pages": app_res.get("estimated_pages", 0) if c_ext == "docx" else 0,
+                }
+            else:
+                export_info = await asyncio.to_thread(_do_export, report_text, fixed_stem)
         except Exception as exc:
             hub.log("warn", "research", f"تعذر تصدير بعض صيغ الملفات: {exc}")
 
@@ -2172,32 +3320,63 @@ async def run_deep_research(
             ("تحليل المخاطر التشغيلية وآليات الحوكمة", "تشخيص الفجوات المؤسسية واقتراح ضوابط الرقابة"),
             ("الأثر الاقتصادي والتنظيمي متوسط وطويل المدى", "قياس العوائد الاستراتيجية ومتطلبات الاستدامة"),
             ("سيناريوهات التطبيق المتقدم وخطة التنفيذ", "تحويل النتائج البحثية إلى مراحل تنفيذية قابلة للقياس"),
+            ("تقييم الجاهزية التقنية والتكامل البيني", "فحص معايير تبادل البيانات والأتمتة التشغيلية"),
+            ("اقتصاديات التوسع وهندسة التكلفة والعائد", "تحليل الجدوى الرأسمالية والتشغيلية عبر المراحل"),
+            ("حوكمة الجودة ومؤشرات الإنذار المبكر", "تصميم لوحات قياس دقيقة واختبارات اعتماد دورية"),
+            ("ديناميكيات أصحاب المصلحة وإدارة التغيير", "مواءمة الأدوار المؤسسية وتقليل مقاومة التحول"),
+            ("الأطر التشريعية والامتثال للمعايير العالمية", "معالجة الفجوات القانونية ومتطلبات التوافق الدولي"),
+            ("الاستدامة البيئية والأثر الممتد عبر الأجيال", "تقييم كفاءة الموارد والمرونة طويلة الأمد"),
+            ("بناء القدرات البحثية وتوطين المعرفة", "تعزيز منظومات الابتكار ونقل التكنولوجيا"),
+            ("التحليل القطاعي المقارن في البيئات الناشئة", "دراسة التكيف العملي في سياقات مختلفة الموارد"),
+            ("اختبارات التحمل وإدارة الأزمات التشغيلية", "رفع مرونة النظم في مواجهة الصدمات المفاجئة"),
+            ("الخلاصة الاستراتيجية المتقدمة وخارطة 2035", "صياغة أولويات التحول بعيد المدى ومؤشرات الحسم"),
         ]
         extra_angles_en = [
             ("Comparative Benchmark and Cross-Sector Analysis", "Detailed cross-sector performance comparison"),
             ("Operational Risk Register and Governance Controls", "Diagnosing bottlenecks and accountability mechanisms"),
             ("Medium- and Long-Term Economic & Policy Impact", "Quantifying strategic returns and sustainability drivers"),
             ("Advanced Implementation Scenarios and KPI Matrix", "Translating empirical insights into phased execution"),
+            ("Technical Readiness and System Interoperability", "Auditing data exchange standards and automation pipelines"),
+            ("Scale Economics and Lifecycle Cost-Benefit", "Evaluating capital intensity and marginal efficiency gains"),
+            ("Quality Assurance and Early-Warning Telemetry", "Designing calibrated scorecards and acceptance gates"),
+            ("Stakeholder Alignment and Change Management", "Resolving institutional friction and adoption barriers"),
+            ("Statutory Compliance and Global Reference Standards", "Closing regulatory gaps and mutual certification paths"),
+            ("Ecological Footprint and Multi-Decade Resilience", "Assessing resource efficiency and climate adaptability"),
+            ("Research Frontiers and Technology Transfer", "Strengthening translational R&D and capability pipelines"),
+            ("Sectoral Differentiation in Constrained Contexts", "Examining modular adaptation under resource limits"),
+            ("Stress Testing and Operational Continuity", "Hardening systems against acute supply and demand shocks"),
+            ("Extended Strategic Horizon Toward 2035", "Synthesizing long-range priorities and governance KPIs"),
         ]
 
         # Non-redundant page expansion loop when output falls below requested min_pages
-        max_expand_rounds = 5 if scope.min_pages >= 20 else 3
-        while scope.min_pages > 1 and observed_pages < scope.min_pages and expansion_rounds < max_expand_rounds and author_meta.get("mode") != "single_pass_mock":
+        target_min_pages = (
+            min(MAX_RESEARCH_PAGES, cont_ctx["existing_pages"] + scope.min_pages)
+            if cont_ctx is not None
+            else scope.min_pages
+        )
+        base_ch_count = (
+            (cont_ctx["last_chapter_num"] + len(outline.chapters))
+            if cont_ctx is not None
+            else len(outline.chapters)
+        )
+        max_expand_rounds = min(14, max(3, (scope.min_pages // 10) + 3))
+        pending_binary_ext: list[str] = []
+        while target_min_pages > 1 and observed_pages < target_min_pages and expansion_rounds < max_expand_rounds and author_meta.get("mode") != "single_pass_mock":
             expansion_rounds += 1
-            deficit = max(1, scope.min_pages - observed_pages)
+            deficit = max(1, target_min_pages - observed_pages)
             wpp_cur = _words_per_page_for_font(scope.font_size)
             hub.log(
                 "ai",
                 "research",
-                f"عدد الصفحات الحالي ({observed_pages}) أقل من الحد المطلوب ({scope.min_pages}) — توسيع غير مكرر (جولة {expansion_rounds})",
+                f"عدد الصفحات الحالي ({observed_pages}) أقل من الحد المطلوب ({target_min_pages}) — توسيع غير مكرر (جولة {expansion_rounds})",
             )
 
             # Pull an extra adaptive wave of sources first if permitted and candidates remain
             if not scope.strict_sources_cap:
                 try:
                     extra_queries = await _plan_followup_queries(
-                        scope,
-                        evaluate_research_sufficiency(docs, scope),
+                        search_scope,
+                        evaluate_research_sufficiency(docs[existing_sources_count:], search_scope),
                         tried_queries,
                         docs,
                         settings,
@@ -2225,10 +3404,10 @@ async def run_deep_research(
                     pass
 
             # Add distinct analytical extension chapter before Conclusion
-            new_ch_num = len(outline.chapters) + expansion_rounds
+            new_ch_num = base_ch_count + expansion_rounds
             angle_pair = (extra_angles_ar if is_ar else extra_angles_en)[(expansion_rounds - 1) % len(extra_angles_ar)]
             new_ch_title = f"{angle_pair[0]}"
-            subs_needed = max(2, min(4, deficit + 1))
+            subs_needed = max(2, min(5, deficit + 1))
             ext_blocks: list[str] = [
                 f"{'<!-- PAGE_BREAK -->\n\n' if scope.target_pages >= 5 else ''}## {'الفصل' if is_ar else 'Chapter'} {new_ch_num}: {new_ch_title}"
             ]
@@ -2246,7 +3425,7 @@ async def run_deep_research(
                     code=code,
                     title=sub_t,
                     focus=angle_pair[1],
-                    target_words=max(300, int((deficit * wpp_cur * 1.15) / max(2, subs_needed))),
+                    target_words=max(320, min(950, int((deficit * wpp_cur * 1.15) / max(2, subs_needed)))),
                     include_table=(s_i == subs_needed),
                     include_case_study=(s_i == 1),
                     assigned_sources=_assign_sources_to_section(sub_t, angle_pair[1], docs, new_ch_num * 4 + s_i),
@@ -2263,27 +3442,115 @@ async def run_deep_research(
                 toc_additions.append(f"  - {code} {sub_t}")
 
             ext_section_md = "\n\n".join(ext_blocks)
-            conc_marker_ar = "## الخاتمة والتوصيات"
-            conc_marker_en = "## Conclusion and Recommendations"
-            marker = conc_marker_ar if conc_marker_ar in report_text else (conc_marker_en if conc_marker_en in report_text else "")
-            if marker:
-                report_text = report_text.replace(marker, f"{ext_section_md}\n\n{marker}", 1)
-            else:
-                report_text = f"{report_text}\n\n{ext_section_md}"
+            report_text = _merge_continuation_markdown(
+                report_text,
+                ext_section_md,
+                toc_additions,
+                len(docs),
+                [],
+                is_ar=is_ar,
+            )
+            if standalone_binary_cont:
+                pending_binary_ext.append(ext_section_md)
 
-            # Update TOC cleanly
-            toc_end_marker = f"- {'الخاتمة والتوصيات' if is_ar else 'Conclusion and Recommendations'}"
-            if toc_end_marker in report_text:
-                report_text = report_text.replace(toc_end_marker, "\n".join(toc_additions) + "\n" + toc_end_marker, 1)
+            est_now = estimate_document_pages(report_text, font_size=scope.font_size)["estimated_pages"]
+            should_export_now = (est_now >= target_min_pages) or (expansion_rounds >= max_expand_rounds)
+            if not should_export_now:
+                observed_pages = est_now
+                continue
 
-            report_text = _deduplicate_report_paragraphs(report_text)
             try:
-                export_info = await asyncio.to_thread(_do_export, report_text, export_info.get("stem"))
+                if standalone_binary_cont and continue_path is not None and export_files:
+                    combined_ext = "\n\n".join(pending_binary_ext)
+                    pending_binary_ext.clear()
+                    app_ext = await asyncio.to_thread(
+                        append_or_extend_document,
+                        continue_path,
+                        "",
+                        combined_ext,
+                        insert_before_conclusion=True,
+                        font_size=scope.font_size,
+                    )
+                    c_ext = continue_path.suffix.lower().lstrip(".")
+                    export_info["estimated_pages"] = app_ext.get("estimated_pages", export_info.get("estimated_pages", 0))
+                    if c_ext == "pdf":
+                        export_info["pdf_pages"] = app_ext.get("pdf_pages", 0)
+                    elif c_ext == "docx":
+                        export_info["docx_estimated_pages"] = app_ext.get("estimated_pages", 0)
+                else:
+                    export_info = await asyncio.to_thread(_do_export, report_text, export_info.get("stem") or fixed_stem)
             except Exception:
                 pass
             observed_pages = _measured_pages(export_info, report_text)
 
+        if standalone_binary_cont and pending_binary_ext and continue_path is not None and export_files:
+            try:
+                app_ext = await asyncio.to_thread(
+                    append_or_extend_document,
+                    continue_path,
+                    "",
+                    "\n\n".join(pending_binary_ext),
+                    insert_before_conclusion=True,
+                    font_size=scope.font_size,
+                )
+                c_ext = continue_path.suffix.lower().lstrip(".")
+                export_info["estimated_pages"] = app_ext.get("estimated_pages", export_info.get("estimated_pages", 0))
+                if c_ext == "pdf":
+                    export_info["pdf_pages"] = app_ext.get("pdf_pages", 0)
+                elif c_ext == "docx":
+                    export_info["docx_estimated_pages"] = app_ext.get("estimated_pages", 0)
+            except Exception:
+                pass
+
+        # Save companion .md + .research.json checkpoint alongside outputs for future resumes across restarts
         stats = estimate_document_pages(report_text, font_size=scope.font_size)
+        final_pages = export_info.get("estimated_pages") or stats["estimated_pages"]
+        stem_final = export_info.get("stem") or fixed_stem
+        checkpoint_path_str = ""
+        if export_files and stem_final:
+            try:
+                if standalone_binary_cont:
+                    sib_md = out_dir / f"{stem_final}.md"
+                    sib_md.write_text(report_text, encoding="utf-8")
+                    export_info.setdefault("files", {})["md"] = str(sib_md)
+                    export_info["md_path"] = str(sib_md)
+
+                cp_chapters: list[dict[str, Any]] = []
+                if cont_ctx is not None:
+                    cp_chapters.extend(cont_ctx["existing_chapters"])
+                for ch in outline.chapters:
+                    cp_chapters.append(
+                        {
+                            "number": ch.number,
+                            "title": ch.title,
+                            "sections": [{"code": s.code, "title": s.title, "focus": s.focus} for s in ch.sections],
+                        }
+                    )
+                for r_i in range(1, expansion_rounds + 1):
+                    ap_pair = (extra_angles_ar if is_ar else extra_angles_en)[(r_i - 1) % len(extra_angles_ar)]
+                    cp_chapters.append({"number": base_ch_count + r_i, "title": ap_pair[0], "sections": []})
+
+                cp_saved = _save_research_checkpoint(
+                    _checkpoint_path_for(out_dir, stem_final),
+                    stem=stem_final,
+                    title=outline.title,
+                    subtitle=outline.subtitle,
+                    topic=scope.clean_topic,
+                    raw_goal=goal,
+                    language=outline.language,
+                    font_size=scope.font_size,
+                    include_images=scope.include_images,
+                    target_pages=target_min_pages if cont_ctx is not None else scope.target_pages,
+                    estimated_pages=final_pages,
+                    word_count=stats["word_count"],
+                    chapters=cp_chapters,
+                    sources=docs,
+                    files=dict(export_info.get("files") or {}),
+                )
+                checkpoint_path_str = str(cp_saved)
+            except Exception:
+                pass
+
         sources_list = [
             {
                 "title": d.title,
@@ -2295,7 +3562,11 @@ async def run_deep_research(
             }
             for d in docs
         ]
-        final_pages = export_info.get("estimated_pages") or stats["estimated_pages"]
+        total_chapters_count = (
+            (cont_ctx["last_chapter_num"] + len(outline.chapters) + expansion_rounds)
+            if cont_ctx is not None
+            else (len(outline.chapters) + expansion_rounds)
+        )
         hub.log(
             "ai",
             "research",
@@ -2305,12 +3576,17 @@ async def run_deep_research(
             "ok": True,
             "query": initial_queries[0],
             "topic": scope.clean_topic,
+            "is_continuation": cont_ctx is not None,
+            "continued_from": str(continue_path) if continue_path is not None else "",
+            "previous_chapters_count": len(cont_ctx["existing_chapters"]) if cont_ctx is not None else 0,
+            "added_chapters_count": len(outline.chapters) + expansion_rounds if cont_ctx is not None else len(outline.chapters) + expansion_rounds,
+            "checkpoint_path": checkpoint_path_str,
             "sources_count": len(docs),
             "sources": sources_list,
             "report": report_text,
             "text": report_text,
-            "target_pages": scope.target_pages,
-            "min_pages": scope.min_pages,
+            "target_pages": target_min_pages if cont_ctx is not None else scope.target_pages,
+            "min_pages": target_min_pages if cont_ctx is not None else scope.min_pages,
             "font_size": scope.font_size,
             "include_images": scope.include_images,
             "images": visuals,
@@ -2329,7 +3605,7 @@ async def run_deep_research(
             },
             "outline": {
                 "title": outline.title,
-                "chapters_count": len(outline.chapters) + expansion_rounds,
+                "chapters_count": total_chapters_count,
                 "sections_count": sum(len(c.sections) for c in outline.chapters),
             },
             "authoring": author_meta,

@@ -19,9 +19,9 @@ from router.llm_router import LLMRouter
 
 def test_skill_registry_catalog_and_natural_matching() -> None:
     reg = SkillRegistry()
-    assert reg.count == 172
+    assert reg.count == 173
     catalog = reg.list_catalog({"system.specs": 3})
-    assert len(catalog) == 172
+    assert len(catalog) == 173
     specs_entry = next(item for item in catalog if item["id"] == "system.specs")
     assert specs_entry["runs"] == 3
     for entry in catalog:
@@ -48,6 +48,11 @@ def test_skill_registry_catalog_and_natural_matching() -> None:
     assert reg.match_natural_goal("حول 100 km to mi") == ("tools.convert_units", {"expr": "100 km to mi"})
     assert reg.match_natural_goal("الفرق بين تاريخين 2026-01-01 2026-01-31") == ("tools.date_diff", {"date1": "2026-01-01", "date2": "2026-01-31"})
     assert reg.match_natural_goal("ابحث في يوتيوب عن قران") == ("web.youtube_search", {"query": "قران"})
+    assert reg.match_natural_goal("كملي على اخر بحث")[0] == "document.continue"
+    assert reg.match_natural_goal("كمل على ملف")[0] == "document.continue"
+    assert reg.match_natural_goal("زودي صفحات على البحث")[0] == "document.continue"
+    assert reg.match_natural_goal("continue research")[0] == "document.continue"
+    assert reg.match_natural_goal("extend file")[0] == "document.continue"
 
 
 def test_skill_execution_and_safety_gates(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -228,7 +233,7 @@ def test_parity_api_routes_and_mode_briefing(monkeypatch: pytest.MonkeyPatch, tm
 
     with TestClient(main_mod.app) as client:
         sk = client.get("/skills?family=system&q=uptime").json()
-        assert sk["total"] == 172
+        assert sk["total"] == 173
         assert any(s["id"] == "system.uptime" for s in sk["skills"])
 
         run_res = client.post("/skills/run", json={"skill_id": "system.specs", "args": {}}).json()
@@ -237,7 +242,7 @@ def test_parity_api_routes_and_mode_briefing(monkeypatch: pytest.MonkeyPatch, tm
 
         # Analytics & Multi-Skill Workflows
         ana = client.get("/skills/analytics").json()
-        assert ana["total_skills"] == 172 and ana["total_runs"] >= 1
+        assert ana["total_skills"] == 173 and ana["total_runs"] >= 1
         wfs = client.get("/workflows").json()
         assert len(wfs) >= 3
         wf_created = client.post(
@@ -307,7 +312,7 @@ def test_github_30_mega_skills_and_connected_accounts_hub(
         full_pc_control=False,
     )
     reg = SkillRegistry()
-    assert reg.count == 172
+    assert reg.count == 173
     mega_specs = [s for s in reg._specs if s.id.startswith(("github_pack.", "accounts."))]
     assert len(mega_specs) == 33
 
@@ -1002,10 +1007,10 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
         monkeypatch.setattr(main_mod.settings_mgr.current, "auto_memory_extraction", False)
         monkeypatch.setattr(main_mod.router, "generate", _fake_generate)
 
-        # 5. Skills 172 & Round 5 FastAPI routes + mocked /app/check-updates
+        # 5. Skills 173 & Round 5 FastAPI routes + mocked /app/check-updates
         cfg_r5 = SoonySettings(outputs_dir=str(tmp_path / "outputs"), allowed_directories=[str(tmp_path)])
         reg = SkillRegistry()
-        assert reg.count == 172
+        assert reg.count == 173
         assert reg.match_natural_goal("ما فضل آية الكرسي")[0] == "religion.ask"
         assert reg.match_natural_goal("اذكار الصباح")[0] == "religion.azkar"
         assert reg.match_natural_goal("حالة التفعيل")[0] == "license.status"
@@ -1135,5 +1140,131 @@ def test_v1415_online_cloud_code_binding_and_gitignore_safety(tmp_path: Path, mo
         if codes_file.is_file():
             found = re.findall(r"\b[A-Z0-9]{8}\b", codes_file.read_text(encoding="utf-8"))
             assert len(set(found)) == 150
+
+
+@pytest.mark.no_auto_auth
+def test_v1416_document_continue_skill_and_outputs_api(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import docx
+    import main as main_mod
+    from config import SettingsManager
+    from storage.db import SoonyDB
+
+    monkeypatch.setenv("SOONY_DATA_DIR", str(tmp_path))
+    out_dir = tmp_path / "outputs"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Create sample generated documents (.md, .txt, .docx)
+    md_file = out_dir / "ai_egypt_2026.md"
+    md_file.write_text(
+        "# الذكاء الاصطناعي في مصر\n\n"
+        "## الفصل 1: الإطار العام\n\n"
+        "محتوى أصلي متماسك حول البنية التحتية الرقمية.\n\n"
+        "## الخاتمة\n\n"
+        "خلاصة الدراسة.\n",
+        encoding="utf-8",
+    )
+    txt_file = out_dir / "notes_brief.txt"
+    txt_file.write_text("ملخص تنفيذي قصير.\n", encoding="utf-8")
+
+    docx_file = out_dir / "clean_energy_study.docx"
+    d = docx.Document()
+    d.add_heading("دراسة الطاقة المتجددة", level=0)
+    d.add_heading("الفصل 1: الطاقة الشمسية", level=1)
+    d.add_paragraph("تحليل قدرات المحطات الشمسية في بنبان.")
+    d.save(str(docx_file))
+
+    test_mgr = SettingsManager(data_dir=tmp_path)
+    test_mgr.update({"outputs_dir": str(out_dir), "allowed_directories": [str(tmp_path)]})
+    test_hub = EventHub(log_dir=tmp_path / "logs")
+    test_db = SoonyDB(tmp_path / "outputs_api.db")
+
+    monkeypatch.setattr(main_mod, "settings_mgr", test_mgr)
+    monkeypatch.setattr(main_mod, "hub", test_hub)
+    monkeypatch.setattr(main_mod, "db", test_db)
+    monkeypatch.setattr(main_mod.voice_mgr, "db", test_db)
+    monkeypatch.setattr(main_mod.voice_mgr, "settings_mgr", test_mgr)
+    monkeypatch.setattr(main_mod.voice_mgr, "start", lambda loop: None)
+    monkeypatch.setattr(main_mod.voice_mgr, "stop", lambda: None)
+    monkeypatch.setattr(main_mod.scheduler, "start", lambda: None)
+    monkeypatch.setattr(main_mod.scheduler, "stop", lambda: None)
+
+    recorded_goals: list[str] = []
+
+    async def fake_execute_goal(goal: str, _cfg) -> dict[str, Any]:
+        recorded_goals.append(goal)
+        return {"ok": True, "output_path": str(md_file), "message": "تم الاستكمال"}
+
+    monkeypatch.setattr(main_mod.cua_agent, "execute_goal", fake_execute_goal)
+    token = str(getattr(main_mod.app.state, "api_token", "") or "")
+    assert len(token) >= 32
+
+    try:
+        with TestClient(main_mod.app) as client:
+            # 1. Auth enforcement on /outputs/documents & /outputs/continue
+            unauth = client.get("/outputs/documents")
+            assert unauth.status_code == 401
+            unauth_post = client.post("/outputs/continue", json={"path": str(md_file), "extend_pages": 25})
+            assert unauth_post.status_code == 401
+
+            hdrs = {"X-Soony-Token": token}
+            docs_resp = client.get("/outputs/documents", headers=hdrs)
+            assert docs_resp.status_code == 200
+            docs_data = docs_resp.json()
+            assert docs_data["ok"] is True and docs_data["total"] == 3
+            by_name = {item["name"]: item for item in docs_data["documents"]}
+            assert set(by_name) == {"ai_egypt_2026.md", "notes_brief.txt", "clean_energy_study.docx"}
+            for item in by_name.values():
+                for key in ("name", "path", "ext", "size_kb", "estimated_pages", "mtime"):
+                    assert key in item
+                assert item["estimated_pages"] >= 1
+                assert item["size_kb"] > 0
+
+            docx_only = client.get("/outputs/documents?ext=docx", headers=hdrs).json()
+            assert docx_only["total"] == 1 and docx_only["documents"][0]["ext"] == ".docx"
+
+            cont_resp = client.post(
+                "/outputs/continue",
+                headers=hdrs,
+                json={"path": str(docx_file), "extend_pages": 30, "instruction": "أضيفي فصل الاقتصاد الدائري"},
+            )
+            assert cont_resp.status_code == 200
+            cj = cont_resp.json()
+            assert cj["ok"] is True and cj["started"] is True and cj["extend_pages"] == 30
+            assert "30 صفحة" in cj["goal"] and str(docx_file.resolve()) in cj["goal"]
+            assert any("أضيفي فصل الاقتصاد الدائري" in g for g in recorded_goals)
+
+            # Locked app blocks /outputs/continue cleanly with HTTP 403
+            test_db._set_app_meta("license_app_locked", "true")
+            locked_cont = client.post(
+                "/outputs/continue",
+                headers=hdrs,
+                json={"path": str(docx_file), "extend_pages": 10},
+            )
+            assert locked_cont.status_code == 403
+            assert locked_cont.json()["detail"]["error"] == "app_locked"
+
+        # 2. Direct SkillRegistry.execute("document.continue", ...) on existing .md file
+        cfg_sk = SoonySettings(outputs_dir=str(out_dir), allowed_directories=[str(tmp_path)], gemini_api_key="")
+        reg = SkillRegistry()
+        assert reg.count == 173
+        sk_res = reg.execute(
+            "document.continue",
+            {
+                "path": str(md_file),
+                "extend_pages": 2,
+                "instruction": "الفصل 2: تطبيقات الرعاية الصحية الذكية",
+            },
+            cfg_sk,
+        )
+        assert sk_res["ok"] is True
+        updated_md = md_file.read_text(encoding="utf-8")
+        assert "محتوى أصلي متماسك حول البنية التحتية الرقمية" in updated_md
+        assert "تطبيقات الرعاية الصحية الذكية" in updated_md
+        assert updated_md.index("تطبيقات الرعاية الصحية الذكية") < updated_md.index("## الخاتمة")
+    finally:
+        test_db.close()
+        test_hub.close()
 
 

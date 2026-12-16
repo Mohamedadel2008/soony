@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Bell, CheckCircle2, Clock, FileText, Mail, RefreshCw } from "lucide-react";
+import { Bell, CheckCircle2, Clock, FilePlus2, FileText, Mail, RefreshCw } from "lucide-react";
 import { apiJson, formatArabicNumber, formatArabicTime } from "../../utils/api";
 import type {
   ActivitySummary,
   ConnectionState,
   FocusMode,
+  OutputDocumentEntry,
   SoonyOutput,
   SoonyReminder,
   SoonySettings,
@@ -21,6 +22,7 @@ interface Props {
   tasks: SoonyTask[];
   reminders: SoonyReminder[];
   outputs: SoonyOutput[];
+  documents?: OutputDocumentEntry[];
   activity: ActivitySummary;
   gmailData: {
     enabled: boolean;
@@ -40,6 +42,7 @@ interface Props {
   onSpeakBriefing: () => void;
   onRefreshGmail: () => Promise<void>;
   onSelectSubTab: (tab: SubTab) => void;
+  onContinueDocument?: (doc: OutputDocumentEntry) => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -49,6 +52,7 @@ export function WorkspaceOverviewPanel({
   tasks,
   reminders,
   outputs,
+  documents = [],
   activity,
   gmailData,
   focusMode,
@@ -64,6 +68,7 @@ export function WorkspaceOverviewPanel({
   onSpeakBriefing,
   onRefreshGmail,
   onSelectSubTab,
+  onContinueDocument,
   onShowToast,
 }: Props) {
   const [refreshingGmail, setRefreshingGmail] = useState(false);
@@ -266,6 +271,50 @@ export function WorkspaceOverviewPanel({
           </div>
         </div>
       </div>
+
+      {/* Recent Researches & Documents Ready to Continue */}
+      {documents.length > 0 && (
+        <div className={`p-4 rounded-2xl border space-y-2.5 ${cardCls}`}>
+          <div className="font-bold text-sm flex items-center justify-between">
+            <span className="inline-flex items-center gap-2">
+              <FilePlus2 className="w-4 h-4 text-accent" aria-hidden="true" />
+              أحدث الأبحاث والملفات (للاستكمال والتوسيع)
+            </span>
+            <button
+              type="button"
+              onClick={() => onSelectSubTab("outputs")}
+              className="text-xs font-bold text-accent hover:underline"
+            >
+              كل الملفات ←
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+            {documents.slice(0, 3).map((doc) => (
+              <div
+                key={doc.path}
+                className="p-3 rounded-xl glass-subtle border border-current/10 flex flex-col justify-between gap-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-bold truncate">{doc.title || doc.name}</span>
+                  <span className="px-2 py-0.5 rounded-full border pill-accent text-[10px] font-bold shrink-0">
+                    ~{doc.estimated_pages} صفحة
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onContinueDocument ? onContinueDocument(doc) : onSelectSubTab("outputs")
+                  }
+                  className="px-3 py-1.5 rounded-lg btn-accent font-bold inline-flex items-center justify-center gap-1"
+                >
+                  <FilePlus2 className="w-3 h-3" aria-hidden="true" />
+                  كمّل / وسّع (+صفحات)
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Gmail Inbox Metadata Card */}
       <div className={`p-4 rounded-2xl border space-y-2.5 ${cardCls}`}>

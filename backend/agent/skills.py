@@ -405,7 +405,22 @@ class SkillRegistry:
             SkillSpec("desktop.mouse_keyboard", "window", "التحكم في الماوس والكيبورد", "ينفذ اختصار كيبورد (مثل ctrl+s) أو حركة/نقر ماوس أو كتابة مباشرة", ("اضغط ctrl+s", "mouse keyboard"), args_hint="ctrl+s | alt+tab | text:أهلاً | x,y"),
             # Deep Research & Professional Document Formatting (2)
             SkillSpec("web.deep_research", "web", "بحث عميق متعدد المصادر", "يخطط استعلامات متعددة ويفتح عدة مواقع موثوقة ويقرأها ويصيغ تقريراً موثقاً بالمراجع", ("بحث عميق عن الذكاء الاصطناعي", "deep research"), args_hint="موضوع البحث | أو عدد المصادر والموضوع"),
-            SkillSpec("document.format_studio", "files", "تنسيق المستندات والملفات احترافياً", "ينسّق مستند Word المفتوح أو ملف .docx (الفونت، المحاذاة العربية RTL، العناوين، وتظليل الجداول)", ("نسّق مستند Word بفونت 12", "format document"), args_hint="فونت 12 | أو مسار الملف"),
+            SkillSpec(
+                "document.format_studio",
+                "files",
+                "تنسيق المستندات والملفات احترافياً",
+                "ينسّق مستند Word المفتوح أو ملف .docx (الفونت، المحاذاة العربية RTL، العناوين، وتظليل الجداول)",
+                ("نسّق مستند Word بفونت 12", "format document"),
+                args_hint="فونت 12 | أو مسار الملف",
+            ),
+            SkillSpec(
+                "document.continue",
+                "files",
+                "استكمال ملف أو بحث سابق",
+                "يستكمل ويمدّد الأبحاث والملفات السابقة (.docx, .pdf, .md, .txt) بإضافة فصول وصفحات جديدة دون مسح المحتوى الأصلي",
+                ("كملي على اخر بحث", "كمل على ملف", "زودي صفحات على البحث", "continue research", "extend file"),
+                args_hint="التعليمات أو الموضوع | أو path|extend_pages|instruction",
+            ),
             # 30 GitHub Mega-Skills & Connected Accounts Cloud Actions (30)
             SkillSpec("github_pack.jina_read_url", "web", "قراءة أي صفحة ويب كـ Markdown (Jina)", "يستخرج محتوى أي مقال أو موقع ويب بشكل نظيف وجاهز للتحليل بدون إعلانات بأسلوب jina-ai/reader", ("اقرأ صفحة https://example.com", "jina read"), args_hint="رابط الموقع https://..."),
             SkillSpec("github_pack.markitdown_convert", "files", "تحويل المستندات لـ Markdown (MarkItDown)", "يحوّل ملفات Word و Excel و PowerPoint و PDF و CSV لنص Markdown منظم بأسلوب microsoft/markitdown", ("حوّل الملف لماركداون", "markitdown"), args_hint="مسار الملف الكامل"),
@@ -451,7 +466,14 @@ class SkillRegistry:
             SkillSpec("agent.list_learned_skills", "system", "عرض المهارات المكتسبة ذاتياً", "يعرض كل المهارات والـ Playbooks التي تعلمتها سوني وعدد مرات نجاحها", ("ايه المهارات اللي اتعلمتيها", "list learned skills"), args_hint="بحث بالاسم (اختياري)"),
             SkillSpec("agent.run_learned_skill", "system", "تشغيل مهارة مكتسبة ذاتياً", "ينفّذ مهارة تم تعلمها وحفظها مسبقاً من قاعدة المعرفة الذاتية بأمان", ("شغلي المهارة المكتسبة", "run learned skill"), args_hint="اسم أو معرف المهارة|JSON args"),
             SkillSpec("agent.self_reflect", "system", "التعلم الذاتي ومراجعة الدروس المستفادة", "يسجل ويسترجع خبرات التنفيذ والبدائل الناجحة وتفضيلات المستخدم لتحسين الذكاء", ("اتعلمي من التجربة", "اعرضي الدروس المستفادة", "self reflect"), args_hint="استعلام أو فارغ لعرض الخبرات"),
-            SkillSpec("agent.deep_research", "web", "بحث عميق متكيف حتى 100 صفحة", "ينفذ بحثاً متعمقاً متعدد الموجات حتى 100 ورقة مع استخراج النصوص والتوثيق والتصدير", ("بحث عميق 50 صفحة", "agent deep research"), args_hint="موضوع البحث | أو target_pages & out_format"),
+            SkillSpec(
+                "agent.deep_research",
+                "web",
+                "بحث عميق متكيف حتى 300 صفحة",
+                "بحث عميق وكتابة أبحاث طويلة حتى 300 صفحة مع إمكانية استكمال ملف سابق",
+                ("بحث عميق 80 صفحة", "كمل على اخر بحث 30 صفحة", "agent deep research"),
+                args_hint="موضوع البحث | أو target_pages, continue_from, extend_pages, out_format",
+            ),
             SkillSpec("system.game_control", "system", "التحكم في الألعاب والبرامج DirectInput", "يتحكم بالأزرار الفعلية ScanCode والماوس النسبي داخل الألعاب وأي برنامج على النظام", ("تحكم في لعبة", "اضغط زر w في اللعبة"), args_hint="hold|w|0.5 أو tap|space أو move|120|0"),
             # Creative Video, DB FTS5/Health/Backup, PC App Catalog & Integration, Live Telemetry & Weather (8)
             SkillSpec("creative.generate_video", "tools", "توليد وإنشاء فيديو بالذكاء الاصطناعي", "ينتج فيديو HD MP4 بالمشاهد والتعليق الصوتي ويحفظه في سجل الوسائط", ("اعملي فيديو عن الفضاء", "generate video"), args_hint="وصف الفيديو المطلوب"),
@@ -845,6 +867,19 @@ class SkillRegistry:
             low,
         ):
             return "agent.self_reflect", {}
+
+        from agent.reasoning import decompose_detailed_goal
+
+        cont_det = decompose_detailed_goal(raw)
+        if cont_det.get("is_continuation") and not cont_det.get("is_coding"):
+            c_args: dict[str, Any] = {"input": raw, "query": raw}
+            if cont_det.get("target_file_hint"):
+                c_args["hint"] = cont_det["target_file_hint"]
+            if cont_det.get("extend_pages"):
+                c_args["extend_pages"] = cont_det["extend_pages"]
+            if cont_det.get("target_pages"):
+                c_args["target_pages"] = cont_det["target_pages"]
+            return "document.continue", c_args
 
         return None
 
@@ -2200,7 +2235,9 @@ class SkillRegistry:
                     return ex.submit(_asyncio.run, coro).result()
 
             if skill_id in {"web.deep_research", "agent.deep_research"}:
+                import agent.deep_research as _dr_mod
                 from agent.deep_research import run_deep_research
+                from agent.reasoning import decompose_detailed_goal
                 from logging_hub import EventHub
                 from router.llm_router import LLMRouter
 
@@ -2227,6 +2264,23 @@ class SkillRegistry:
                     dr_kwargs["min_pages"] = int(p["min_pages"])
                 if "exact_sources_limit" in sig_params and p.get("exact_sources_limit") is not None:
                     dr_kwargs["exact_sources_limit"] = int(p["exact_sources_limit"])
+                q_det = decompose_detailed_goal(query)
+                cont_from = str(p.get("continue_from") or p.get("existing_path") or p.get("path") or "").strip()
+                if (not cont_from or not Path(cont_from).exists()) and q_det.get("is_continuation"):
+                    finder = getattr(_dr_mod, "find_latest_continuable_document", None)
+                    if callable(finder):
+                        try:
+                            out_d = Path(settings.outputs_dir) if settings.outputs_dir else get_outputs_dir()
+                            found_c = finder(str(p.get("hint") or q_det.get("target_file_hint") or ""), outputs_dir=out_d)
+                            if found_c and Path(found_c).exists():
+                                cont_from = str(found_c)
+                        except Exception:
+                            pass
+                if "continue_from" in sig_params and cont_from:
+                    dr_kwargs["continue_from"] = cont_from
+                ext_pg = p.get("extend_pages") if p.get("extend_pages") is not None else q_det.get("extend_pages")
+                if "extend_pages" in sig_params and ext_pg is not None:
+                    dr_kwargs["extend_pages"] = int(ext_pg)
                 out_fmt = str(p.get("out_format") or "").strip().lower()
                 if "output_formats" in sig_params and out_fmt in {"docx", "pdf", "md"}:
                     dr_kwargs["output_formats"] = (out_fmt,)

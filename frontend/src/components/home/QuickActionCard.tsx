@@ -5,6 +5,7 @@ import {
   Clipboard,
   Copy,
   ExternalLink,
+  FilePlus2,
   FolderOpen,
   Globe,
   HelpCircle,
@@ -24,8 +25,10 @@ import type {
   AgentClarification,
   AgentLastResult,
   AgentPlanState,
+  OutputDocumentEntry,
   WorkspaceAffordanceState,
 } from "../../types";
+import { ContinueDocumentModal } from "../workspace/ContinueDocumentModal";
 import { getHomeErrorMessage } from "./homeHelpers";
 
 const QUICK_STARTERS = [
@@ -38,6 +41,14 @@ const AGENT_PRESETS = [
   {
     label: "بحث عميق + Word",
     goal: "ابحثي بحث عميق عن أحدث اتجاهات الذكاء الاصطناعي واكتبي تقرير منسق بالمصادر في Word",
+  },
+  {
+    label: "بحث طويل 60+ صفحة",
+    goal: "اعملي بحث عميق 70 صفحة عن الذكاء الاصطناعي واكتبيه في ملف Word منسق بالمصادر",
+  },
+  {
+    label: "استكمال آخر بحث (+30 صفحة)",
+    goal: "كملي على آخر بحث أو ملف وزودي عليه 30 صفحة جديدة بدون تكرار",
   },
   {
     label: "تصميم Photoshop",
@@ -81,6 +92,8 @@ interface Props {
   agentLastResult?: AgentLastResult | null;
   agentClarification?: AgentClarification | null;
   affordance: WorkspaceAffordanceState | null;
+  recentDocs?: OutputDocumentEntry[];
+  onRefreshDocs?: () => Promise<void>;
   onRunAgent: (goal: string) => Promise<void>;
   onCancelAgent?: () => void;
   onDismissAgentResult?: () => void;
@@ -97,6 +110,8 @@ export function QuickActionCard({
   agentLastResult = null,
   agentClarification = null,
   affordance,
+  recentDocs = [],
+  onRefreshDocs,
   onRunAgent,
   onCancelAgent,
   onDismissAgentResult,
@@ -118,6 +133,7 @@ export function QuickActionCard({
   const [transformResult, setTransformResult] = useState("");
   const [transforming, setTransforming] = useState(false);
   const [activeTransformAction, setActiveTransformAction] = useState<string | null>(null);
+  const [extendingDoc, setExtendingDoc] = useState<OutputDocumentEntry | null>(null);
   const agentInputRef = useRef<HTMLInputElement>(null);
   const webInputRef = useRef<HTMLInputElement>(null);
   const transformInputRef = useRef<HTMLTextAreaElement>(null);
@@ -308,7 +324,38 @@ export function QuickActionCard({
             </div>
           )}
 
-          {agentClarification && (
+              {!agentClarification && recentDocs.length > 0 && (
+                <div className="rounded-xl glass-subtle border border-current/10 p-2.5 space-y-1.5">
+                  <div className="text-[10.5px] font-bold opacity-75">أحدث ملفات البحث (استكمال بضغطة واحدة)</div>
+                  <div className="space-y-1">
+                    {recentDocs.slice(0, 3).map((doc) => (
+                      <div
+                        key={doc.path}
+                        className="flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <span className="truncate font-semibold min-w-0">
+                          {doc.title || doc.name}
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="px-1.5 py-0.5 rounded-full pill-accent border text-[10px] font-bold">
+                            ~{doc.estimated_pages} ص
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setExtendingDoc(doc)}
+                            className="px-2 py-0.5 rounded-full btn-accent text-[10px] font-bold inline-flex items-center gap-1"
+                          >
+                            <FilePlus2 className="w-2.5 h-2.5" aria-hidden="true" />
+                            كمّل / وسّع (+صفحات)
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {agentClarification && (
             <div className="rounded-2xl border border-accent bg-amber-500/10 p-3.5 space-y-2.5 view-enter">
               <div className="flex items-center gap-2 text-accent font-extrabold text-xs">
                 <HelpCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -439,6 +486,30 @@ export function QuickActionCard({
                     <FolderOpen className="w-3 h-3" aria-hidden="true" />
                     عرض في المجلد
                   </button>
+                  {/\.(docx|pdf|md|txt)$/i.test(agentLastResult.output_path) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const outP = agentLastResult.output_path!;
+                        const fname = outP.split(/[\\/]/).pop() || "document";
+                        const dotIdx = fname.lastIndexOf(".");
+                        const ext = dotIdx >= 0 ? fname.slice(dotIdx).toLowerCase() : ".docx";
+                        setExtendingDoc({
+                          name: fname,
+                          title: fname,
+                          path: outP,
+                          ext,
+                          size_kb: 0,
+                          estimated_pages: 0,
+                          mtime: Date.now() / 1000,
+                        });
+                      }}
+                      className="px-3 py-1 rounded-full btn-accent font-bold inline-flex items-center gap-1"
+                    >
+                      <FilePlus2 className="w-3 h-3" aria-hidden="true" />
+                      كمّل / وسّع (+صفحات)
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -656,6 +727,14 @@ export function QuickActionCard({
           </div>
         )}
       </section>
+
+      <ContinueDocumentModal
+        doc={extendingDoc}
+        inputCls={inputCls}
+        onClose={() => setExtendingDoc(null)}
+        onShowToast={onShowToast}
+        onStarted={() => void onRefreshDocs?.()}
+      />
     </>
   );
 }

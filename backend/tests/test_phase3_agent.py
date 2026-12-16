@@ -1515,3 +1515,286 @@ async def test_round3_video_excel_research_images_apps_and_phonetics(
     assert parse_dialog_click_command("اختار Yes") is not None
 
 
+@pytest.mark.asyncio
+async def test_v1416_long_research_over_50_to_300_pages_and_continuation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import docx
+    import agent.deep_research as dr_mod
+    from agent.creative import write_word_document
+    from agent.deep_research import (
+        MAX_RESEARCH_PAGES,
+        _outline_dimensions,
+        find_latest_continuable_document,
+        parse_research_scope,
+        run_deep_research,
+    )
+    from agent.reasoning import decompose_detailed_goal
+    from storage.db import SoonyDB
+    from workspace.outputs_gen import read_document_full_text
+
+    monkeypatch.setenv("SOONY_DATA_DIR", str(tmp_path))
+    out_dir = tmp_path / "outputs"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    hub = EventHub(log_dir=tmp_path / "logs")
+    router = LLMRouter(hub)
+    cfg = SoonySettings(gemini_api_key="", outputs_dir=str(out_dir), allowed_directories=[str(tmp_path)])
+
+    # 1. Reasoning & deep_research parsing up to 300 pages + continuation intent detection
+    assert MAX_RESEARCH_PAGES == 300
+    for expected_pages, prompt in (
+        (65, "اعملي بحث 65 صفحة عن الطاقة النظيفة في مصر"),
+        (80, "اكتبي تقرير ٨٠ ورقة عن التحول الرقمي"),
+        (120, "write a 120 pages comprehensive study on smart grids"),
+        (200, "جهزي موسوعة 200 صفحة عن تاريخ العلوم"),
+        (300, "اعملي بحث كامل 300 صفحة عن الاقتصاد الأخضر"),
+        (300, "اعملي بحث 450 صفحة عن الفيزياء"),
+    ):
+        det = decompose_detailed_goal(prompt)
+        assert det["target_pages"] == expected_pages
+        sc = parse_research_scope(prompt)
+        assert sc.target_pages == expected_pages
+
+    assert _outline_dimensions(65) == (12, 4)
+    assert _outline_dimensions(80) == (12, 4)
+    assert _outline_dimensions(120) == (16, 4)
+    assert _outline_dimensions(200) == (20, 5)
+    assert _outline_dimensions(300) == (24, 5)
+
+    cont_det = decompose_detailed_goal("كملي على البحث اللي فات عن الطاقة وزودي 35 صفحة كمان")
+    assert cont_det["is_continuation"] is True
+    assert cont_det["extend_pages"] == 35
+    assert "الطاقة" in cont_det["target_file_hint"]
+
+    en_cont = decompose_detailed_goal("extend my previous research by 40 pages")
+    assert en_cont["is_continuation"] is True
+    assert en_cont["extend_pages"] == 40
+    assert decompose_detailed_goal("continue the research by 25 pages")["extend_pages"] == 25
+    cap_cont = decompose_detailed_goal("extend my previous research to 80 pages")
+    assert cap_cont["extend_pages"] is None and cap_cont["target_pages"] == 80
+
+    open_only = decompose_detailed_goal("افتح اخر ملف")
+    assert open_only["is_open_last_artifact"] is True
+    assert open_only["is_continuation"] is False
+
+    # 2. Non-redundant >50 page research generation (65 pages -> >= 60 pages without duplicate paragraphs)
+    src_counter = {"n": 0}
+
+    async def fake_ddg(query: str, max_results: int = 10):
+        src_counter["n"] += 1
+        b = src_counter["n"]
+        return [
+            {
+                "title": f"دراسة متخصصة {b}-{i}",
+                "url": f"https://energy-src-{b}-{i}.org/report-{b}",
+                "snippet": f"تحليل علمي للقطاع {b} والمؤشر {i} لعام 2026.",
+            }
+            for i in range(1, 5)
+        ]
+
+    async def fake_bing(query: str, max_results: int = 8, client=None):
+        b = src_counter["n"] + 100
+        return [
+            {
+                "title": f"مرجع سياسات الطاقة {b}",
+                "url": f"https://policy-{b}-{abs(hash(query)) % 9999}.gov/brief",
+                "snippet": "بيانات كمية وتوصيات تنفيذية حتى 2030.",
+            }
+        ]
+
+    async def fake_wiki(_client, _query: str):
+        return [
+            {
+                "title": "موسوعة الطاقة المستدامة",
+                "url": "https://ar.wikipedia.org/wiki/Sustainable_energy_2026",
+                "snippet": "إطار نظري وتطبيقي",
+                "full_text": "تحليل معمق لمحطات الطاقة الشمسية والرياح والهيدروجين الأخضر وتكامل الشبكات الذكية. " * 18,
+            }
+        ]
+
+    async def fake_fetch(_client, url: str):
+        slug = url.split("//")[-1].replace("/", "_")
+        return (
+            f"تقرير {slug}",
+            f"وثيقة مرجعية من {url} توثق كفاءة الألواح وتخزين البطاريات واقتصاديات الهيدروجين في {slug} بنسبة نمو سنوية 18% وتكلفة رأسمالية منخفضة خلال 2026-2035. " * 18,
+        )
+
+    monkeypatch.setattr(dr_mod, "_duckduckgo_search", fake_ddg)
+    monkeypatch.setattr(dr_mod, "_bing_html_search", fake_bing)
+    monkeypatch.setattr(dr_mod, "_fetch_wikipedia_fallback", fake_wiki)
+    monkeypatch.setattr(dr_mod, "_gemini_search_grounding", lambda *_a, **_kw: asyncio.sleep(0, result=("", [])))
+    monkeypatch.setattr(dr_mod, "_fetch_page_content", fake_fetch)
+    monkeypatch.setattr(dr_mod, "chrome_human_research_journey", lambda *_a, **_kw: asyncio.sleep(0, result={"ok": False, "docs": [], "visited_urls": []}))
+    monkeypatch.setattr(dr_mod, "chrome_visit_urls_preview", lambda *_a, **_kw: asyncio.sleep(0, result={"ok": True}))
+
+    res_65 = await run_deep_research(
+        "اعملي بحث 65 صفحة عن الطاقة النظيفة في مصر",
+        settings=cfg,
+        router=router,
+        hub=hub,
+        visible_chrome=False,
+        output_formats=("docx", "md"),
+    )
+    assert res_65["ok"] is True
+    assert res_65["estimated_pages"] >= 60
+    assert res_65["docx_estimated_pages"] >= 60
+    assert res_65["word_count"] >= 14000
+    assert Path(res_65["docx_path"]).is_file()
+    assert Path(res_65["md_path"]).is_file()
+    assert Path(res_65["checkpoint_path"]).is_file()
+
+    # Check non-redundancy of authored body paragraphs
+    md_65 = Path(res_65["md_path"]).read_text(encoding="utf-8")
+    body_paras = [
+        p.strip()
+        for p in md_65.split("\n\n")
+        if len(p.strip().split()) >= 12 and not p.strip().startswith(("#", "|", "-", "*", "<!--"))
+    ]
+    assert len(body_paras) >= 60
+    assert len(set(body_paras)) / len(body_paras) >= 0.95
+
+    # 3. Unlimited read_document_full_text across multi-100KB (>200KB) .md & .docx files
+    huge_md_path = out_dir / "huge_220kb.md"
+    huge_chunk = "فقرة تحليلية مطولة توثق التجربة الميدانية والنتائج الكمية عبر الزمن دون اختصار. "
+    huge_body = (
+        "# دراسة موسوعية ضخمة\n\n"
+        "## الفصل 1: الأسس النظرية\n\n"
+        + (huge_chunk * 2800)
+        + "\n\n## الفصل 2: التطبيقات العملية\n\n"
+        + (huge_chunk * 400)
+        + "\n\n## الخاتمة\n\nخاتمة الدراسة.\n"
+    )
+    assert len(huge_body) > 210_000
+    huge_md_path.write_text(huge_body, encoding="utf-8")
+    assert huge_md_path.stat().st_size > 350_000
+
+    read_huge_md = read_document_full_text(huge_md_path, max_chars=0)
+    assert read_huge_md["ok"] is True
+    assert read_huge_md["truncated"] is False
+    assert read_huge_md["total_chars"] > 210_000
+    assert len(read_huge_md["text"]) > 210_000
+    assert read_huge_md["last_chapter_num"] == 2
+
+    read_big_docx = read_document_full_text(res_65["docx_path"], max_chars=0)
+    assert read_big_docx["ok"] is True
+    assert read_big_docx["estimated_pages"] >= 60
+    assert read_big_docx["last_chapter_num"] >= 10
+
+    # 4. Restart-safe DB discovery + resuming/extending existing .md & standalone .docx
+    seed_md = out_dir / "seed_grid_research.md"
+    seed_md.write_text(
+        "# الشبكات الذكية وتخزين الطاقة\n\n"
+        "## فهرس المحتويات\n\n"
+        "- **الفصل 1: معمارية الشبكات الذكية**\n"
+        "- **الفصل 2: نظم البطاريات المتقدمة**\n"
+        "- الخاتمة والتوصيات\n\n"
+        "## الفصل 1: معمارية الشبكات الذكية\n\n"
+        "محتوى الفصل الأول الأصلي الفريد عن العدادات الذكية والتحكم التلقائي.\n\n"
+        "## الفصل 2: نظم البطاريات المتقدمة\n\n"
+        "محتوى الفصل الثاني الأصلي الفريد عن بطاريات الليثيوم فوسفات الحديد.\n\n"
+        "## الخاتمة والتوصيات\n\n"
+        "توصيات ختامية أصلية للبحث.\n\n"
+        "## المصادر والمراجع\n\n"
+        "- [1] مرجع شبكات أولي (grid.org, wave 1) — https://grid.org/base\n",
+        encoding="utf-8",
+    )
+
+    db = SoonyDB(tmp_path / "cont_restart.db")
+    try:
+        db.upsert_media_artifact("md", str(seed_md), title="الشبكات الذكية", prompt="بحث الشبكات الذكية")
+        found_via_db = find_latest_continuable_document("الشبكات", outputs_dir=tmp_path / "empty_out", db=db)
+        assert found_via_db == seed_md
+    finally:
+        db.close()
+
+    cont_md_res = await run_deep_research(
+        "كملي 8 صفحات على البحث عن الشبكات الذكية",
+        settings=cfg,
+        router=router,
+        hub=hub,
+        visible_chrome=False,
+        continue_from=seed_md,
+        extend_pages=8,
+        output_formats=("docx", "md"),
+    )
+    assert cont_md_res["ok"] is True
+    assert cont_md_res["is_continuation"] is True
+    assert cont_md_res["previous_chapters_count"] == 2
+    assert cont_md_res["added_chapters_count"] >= 1
+    merged_md = Path(cont_md_res["md_path"]).read_text(encoding="utf-8")
+    assert merged_md.count("الفصل 1: معمارية الشبكات الذكية") >= 1
+    assert "محتوى الفصل الأول الأصلي الفريد عن العدادات الذكية" in merged_md
+    assert "محتوى الفصل الثاني الأصلي الفريد عن بطاريات الليثيوم فوسفات الحديد" in merged_md
+    assert "## الفصل 3:" in merged_md
+    assert merged_md.index("## الفصل 3:") < merged_md.index("## الخاتمة والتوصيات")
+    assert merged_md.index("## الخاتمة والتوصيات") < merged_md.index("## المصادر والمراجع")
+
+    # Standalone .docx continuation preserves original chapters and appends Ch 3+ before Conclusion
+    standalone_docx = out_dir / "standalone_water_report.docx"
+    wdoc = docx.Document()
+    wdoc.add_heading("تحلية المياه بالطاقة الشمسية", level=0)
+    wdoc.add_heading("الفصل 1: تقنيات التناضح العكسي", level=1)
+    wdoc.add_paragraph("نص الفصل الأول الأصلي الخاص بمحطات التناضح العكسي.")
+    wdoc.add_heading("الفصل 2: كفاءة استهلاك الكهرباء", level=1)
+    wdoc.add_paragraph("نص الفصل الثاني الأصلي الخاص باسترجاع الطاقة.")
+    wdoc.add_heading("الخاتمة", level=1)
+    wdoc.add_paragraph("خاتمة الملف الأصلي.")
+    wdoc.save(str(standalone_docx))
+
+    cont_docx_res = await run_deep_research(
+        "زودي 6 صفحات على ملف تحلية المياه",
+        settings=cfg,
+        router=router,
+        hub=hub,
+        visible_chrome=False,
+        continue_from=standalone_docx,
+        extend_pages=6,
+        output_formats=("docx",),
+    )
+    assert cont_docx_res["ok"] is True and cont_docx_res["is_continuation"] is True
+    docx_after = read_document_full_text(standalone_docx, max_chars=0)
+    assert docx_after["ok"] is True
+    assert "نص الفصل الأول الأصلي الخاص بمحطات التناضح العكسي." in docx_after["text"]
+    assert "نص الفصل الثاني الأصلي الخاص باسترجاع الطاقة." in docx_after["text"]
+    assert 1 in docx_after["chapter_numbers"] and 2 in docx_after["chapter_numbers"]
+    assert any(ch >= 3 for ch in docx_after["chapter_numbers"])
+    assert docx_after["text"].index("الفصل 3") < docx_after["text"].index("الخاتمة")
+
+    # 5. ComputerUseAgent continuation planning + write_word_document append_mode + word_design reuse
+    agent = ComputerUseAgent(hub=hub, router=router, safety=SafetyGate(hub))
+    agent._last_output_path = str(standalone_docx)
+    plan_cont = await agent._plan_steps("كملي على آخر بحث وزودي 20 صفحة كمان", cfg)
+    assert [s["action"] for s in plan_cont] == ["deep_research", "word_design"]
+    assert plan_cont[0]["params"]["continue_from"] == str(standalone_docx)
+    assert plan_cont[0]["params"]["extend_pages"] == 20
+
+    wd_append = await write_word_document(
+        "ملحق التشغيل والصيانة",
+        research_text="## الفصل 10: خطة الصيانة الدورية\n\nفحص الأغشية والمضخات أسبوعياً.\n",
+        settings=cfg,
+        router=router,
+        hub=hub,
+        outputs_dir=out_dir,
+        open_visible=False,
+        append_mode=True,
+        existing_path=standalone_docx,
+    )
+    assert wd_append["ok"] is True
+    after_append = read_document_full_text(standalone_docx, max_chars=0)
+    assert "نص الفصل الأول الأصلي الخاص بمحطات التناضح العكسي." in after_append["text"]
+    assert "فحص الأغشية والمضخات أسبوعياً." in after_append["text"]
+
+    # word_design reuses pre-generated deep_research docx instead of overwriting it
+    agent._last_research_meta = {"docx_path": str(res_65["docx_path"]), "files": {"docx": str(res_65["docx_path"])}}
+    orig_size = Path(res_65["docx_path"]).stat().st_size
+    wd_reuse_msg = await agent._run_single_step(
+        "word_design",
+        {"topic": "الطاقة النظيفة", "visible": False},
+        cfg,
+    )
+    assert str(res_65["docx_path"]) in wd_reuse_msg
+    assert Path(res_65["docx_path"]).stat().st_size == orig_size
+
+    hub.close()
+
+

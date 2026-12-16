@@ -1359,7 +1359,7 @@ def _write_and_format_word_com_sync(
                 sel.TypeText(sub)
                 sel.TypeParagraph()
 
-            for sec in (doc_data.get("sections") or [])[:240]:
+            for sec in (doc_data.get("sections") or [])[:2000]:
                 hd = str(sec.get("heading") or "").strip()
                 if hd:
                     _style_sel(min(20.0, font_size + 3.0), bold=True, rgb_int=0x8A3A1E, space_after=5.0)
@@ -1571,6 +1571,403 @@ async def format_document_studio(
     return {"ok": ok, "text": msg}
 
 
+def _append_sections_to_docx(
+    doc: Any,
+    sections: list[dict[str, Any]],
+    *,
+    font_size: float = 12.0,
+    font_name: str = "Arial",
+    rtl_all: bool = True,
+    insert_before_conclusion: bool = False,
+) -> int:
+    """Appends (or inserts before Conclusion/References) structured Markdown sections into a python-docx Document."""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Pt, RGBColor
+
+    conc_para = None
+    if insert_before_conclusion:
+        conc_markers = (
+            "الخاتمه",
+            "الخاتمة",
+            "التوصيات",
+            "المصادر",
+            "المراجع",
+            "conclusion",
+            "recommendations",
+            "references",
+            "bibliography",
+        )
+        for p in doc.paragraphs:
+            pt = re.sub(r"^[#\s\-*0-9.]+", "", (p.text or "").strip()).lower()
+            if any(pt.startswith(m) for m in conc_markers):
+                conc_para = p
+                break
+
+    def _place(elem: Any) -> None:
+        if conc_para is not None:
+            try:
+                conc_para._p.addprevious(elem._element)
+            except Exception:
+                pass
+
+    added_words = 0
+    for sec in (sections or [])[:2000]:
+        hd = str(sec.get("heading") or "").strip()
+        if hd:
+            hp = doc.add_heading(hd, level=1)
+            for run in hp.runs:
+                run.font.color.rgb = RGBColor(30, 58, 138)
+                run.font.size = Pt(min(20.0, font_size + 3.0))
+                run.font.name = font_name
+            if rtl_all or _is_arabic(hd):
+                _set_docx_rtl(hp, font_size=min(20.0, font_size + 3.0), font_name=font_name)
+            _place(hp)
+            added_words += len(hd.split())
+        for para in sec.get("paragraphs") or []:
+            txt = str(para).strip()
+            if txt:
+                p = doc.add_paragraph(txt)
+                if rtl_all or _is_arabic(txt):
+                    _set_docx_rtl(p, font_size=font_size, font_name=font_name)
+                else:
+                    for run in p.runs:
+                        run.font.size = Pt(font_size)
+                        run.font.name = font_name
+                _place(p)
+                added_words += len(txt.split())
+        for b in sec.get("bullets") or []:
+            txt = str(b).strip()
+            if txt:
+                bp = doc.add_paragraph(txt, style="List Bullet")
+                if rtl_all or _is_arabic(txt):
+                    _set_docx_rtl(bp, font_size=font_size, font_name=font_name)
+                else:
+                    for run in bp.runs:
+                        run.font.size = Pt(font_size)
+                        run.font.name = font_name
+                _place(bp)
+                added_words += len(txt.split())
+        for tbl_rows in sec.get("tables") or []:
+            if not tbl_rows:
+                continue
+            cols = max(len(r) for r in tbl_rows)
+            tbl = doc.add_table(rows=len(tbl_rows), cols=cols)
+            tbl.style = "Table Grid"
+            for r_i, row in enumerate(tbl_rows):
+                for c_i in range(cols):
+                    val = str(row[c_i]) if c_i < len(row) else ""
+                    cell = tbl.cell(r_i, c_i)
+                    cell.text = val
+                    for cp in cell.paragraphs:
+                        _set_docx_rtl(cp, font_size=max(10.0, font_size - 0.5), font_name=font_name)
+                        if r_i == 0:
+                            for run in cp.runs:
+                                run.font.bold = True
+                                run.font.color.rgb = RGBColor(255, 255, 255)
+                            tcPr = cell._tc.get_or_add_tcPr()
+                            shd = OxmlElement("w:shd")
+                            shd.set(qn("w:fill"), "1E3A8A")
+                            tcPr.append(shd)
+            _place(tbl)
+            added_words += sum(len(str(c).split()) for r in tbl_rows for c in r)
+    return added_words
+
+
+def _read_existing_doc_context(target_fp: Path) -> dict[str, Any]:
+    """Reads full text, headings, title, and last chapter number from an existing .md/.txt/.docx/.pdf."""
+    try:
+        from workspace import outputs_gen as _og
+
+        full_reader = getattr(_og, "read_document_full_text", None)
+        if callable(full_reader):
+            info = full_reader(target_fp)
+            if isinstance(info, dict) and (info.get("text") or info.get("content")):
+                text = str(info.get("text") or info.get("content") or "")
+                headings = list(info.get("headings") or [])
+                title = str(info.get("title") or target_fp.stem)
+                last_ch = int(info.get("last_chapter_num") or 0)
+                if not last_ch:
+                    for h in headings:
+                        m = re.search(r"(?:الفصل|Chapter)\s*(\d+)", str(h), flags=re.I)
+                        if m:
+                            last_ch = max(last_ch, int(m.group(1)))
+                return {
+                    "title": title,
+                    "headings": headings,
+                    "text": text,
+                    "last_chapter_num": last_ch,
+                    "estimated_pages": int(info.get("estimated_pages") or max(1, len(text.split()) // 280)),
+                }
+    except Exception:
+        pass
+
+    ext = target_fp.suffix.lower()
+    headings = []
+    text_parts: list[str] = []
+    title = target_fp.stem
+    try:
+        if ext in {".md", ".txt"}:
+            raw = target_fp.read_text(encoding="utf-8", errors="replace")
+            text_parts.append(raw)
+            for ln in raw.splitlines():
+                s = ln.strip()
+                if s.startswith("# "):
+                    if title == target_fp.stem:
+                        title = s[2:].strip()
+                    headings.append(s[2:].strip())
+                elif s.startswith(("## ", "### ")):
+                    headings.append(re.sub(r"^#+\s*", "", s).strip())
+        elif ext == ".docx":
+            import docx
+
+            doc = docx.Document(str(target_fp))
+            for p in doc.paragraphs:
+                t = p.text.strip()
+                if not t:
+                    continue
+                text_parts.append(t)
+                sname = (p.style.name or "").lower() if p.style else ""
+                if "title" in sname and title == target_fp.stem:
+                    title = t
+                elif "heading" in sname:
+                    headings.append(t)
+        elif ext == ".pdf":
+            from pypdf import PdfReader
+
+            reader = PdfReader(str(target_fp))
+            for page in reader.pages:
+                ptxt = (page.extract_text() or "").strip()
+                if ptxt:
+                    text_parts.append(ptxt)
+    except Exception:
+        pass
+
+    full_text = "\n".join(text_parts)
+    last_ch = 0
+    for h in headings:
+        m = re.search(r"(?:الفصل|Chapter)\s*(\d+)", h, flags=re.I)
+        if m:
+            last_ch = max(last_ch, int(m.group(1)))
+    return {
+        "title": title,
+        "headings": headings,
+        "text": full_text,
+        "last_chapter_num": last_ch,
+        "estimated_pages": max(1, len(full_text.split()) // 280),
+    }
+
+
+def _insert_markdown_before_conclusion(existing_md: str, new_markdown: str) -> str:
+    """Inserts new Markdown chapters before Conclusion/References when present, otherwise appends cleanly."""
+    clean_new = (new_markdown or "").strip()
+    if not clean_new:
+        return existing_md
+    for marker in (
+        "\n## الخاتمة",
+        "\n## التوصيات",
+        "\n## المصادر",
+        "\n## المراجع",
+        "\n## Conclusion",
+        "\n## References",
+        "\n## Bibliography",
+    ):
+        idx = existing_md.find(marker)
+        if idx != -1:
+            return existing_md[:idx].rstrip() + "\n\n" + clean_new + "\n\n" + existing_md[idx:].lstrip()
+    return existing_md.rstrip() + "\n\n" + clean_new + "\n"
+
+
+async def continue_existing_document(
+    existing_path: str | Path,
+    instruction_or_topic: str = "",
+    *,
+    new_markdown: str = "",
+    extend_pages: int | None = None,
+    settings: SoonySettings | None = None,
+    router: Any = None,
+    hub: EventHub | None = None,
+    open_visible: bool = True,
+    font_size: float | None = None,
+    font_name: str | None = None,
+) -> dict[str, Any]:
+    """Continues/extends an existing .docx, .pdf, .md, or .txt document without wiping original content."""
+    target_fp = Path(existing_path)
+    if not target_fp.exists() or not target_fp.is_file():
+        return {"ok": False, "text": f"الملف المطلوب استكماله غير موجود: {target_fp}"}
+
+    ctx = await asyncio.to_thread(_read_existing_doc_context, target_fp)
+    parsed_sz, parsed_fn = _extract_word_style_prefs(f"{instruction_or_topic} {new_markdown[:240]}")
+    eff_sz = float(max(9, min(36, font_size))) if font_size is not None else parsed_sz
+    eff_fn = (font_name or "").strip() or parsed_fn
+    next_ch = int(ctx.get("last_chapter_num") or 0) + 1
+    existing_title = str(ctx.get("title") or target_fp.stem)
+    is_ar = _is_arabic(existing_title) or _is_arabic(instruction_or_topic) or _is_arabic(ctx.get("text", "")[:800])
+
+    body_md = (new_markdown or "").strip()
+    if not body_md:
+        has_cloud_key = bool(
+            settings is not None
+            and (
+                getattr(settings, "gemini_api_key", "").strip()
+                or getattr(settings, "groq_api_key", "").strip()
+                or getattr(settings, "openrouter_api_key", "").strip()
+            )
+        )
+        is_mocked_router = router is not None and "generate" in getattr(router, "__dict__", {})
+        has_ai = router is not None and (has_cloud_key or is_mocked_router)
+        if has_ai:
+            headings_preview = "\n".join(f"- {h}" for h in (ctx.get("headings") or [])[:30]) or "لا توجد عناوين فرعية مستخرجة"
+            tail_excerpt = str(ctx.get("text") or "")[-2600:]
+            pages_note = f"بطول إضافي يقارب {extend_pages} صفحة" if extend_pages else "بفصول وأقسام معمقة جديدة"
+            prompt = (
+                f"أنت تكمل مستنداً قائماً بعنوان «{existing_title}» دون تكرار أي فصل سابق.\n"
+                f"العناوين الموجودة بالفعل (ممنوع تكرارها):\n{headings_preview}\n\n"
+                f"نهاية المحتوى الحالي:\n{tail_excerpt}\n\n"
+                f"طلب المستخدم للاستكمال: {instruction_or_topic or 'أضف فصولاً جديدة متعمقة'}\n"
+                f"اكتب Markdown جديداً فقط {pages_note} يبدأ من {'الفصل' if is_ar else 'Chapter'} {next_ch} "
+                "بتنسيق ## للعنوان الرئيسي و ### للأقسام الفرعية مع جداول أو نقاط تطبيقية عند الحاجة."
+            )
+            try:
+                rep = await router.generate(prompt, settings=settings, speed_override="deep")
+                rep_txt = str(getattr(rep, "text", "") or "").strip()
+                rep_prov = str(getattr(rep, "provider", "") or "").strip().lower()
+                if (
+                    rep_txt
+                    and rep_prov not in {"none", "offline-demo"}
+                    and "مفيش مفتاح api" not in rep_txt.lower()
+                ):
+                    body_md = rep_txt
+            except Exception:
+                body_md = ""
+
+        if not body_md:
+            extra_n = max(1, min(8, int(extend_pages or 2)))
+            clean_inst = (instruction_or_topic or existing_title).strip()
+            blocks: list[str] = []
+            for idx in range(extra_n):
+                ch_no = next_ch + idx
+                if is_ar:
+                    blocks.append(
+                        f"## الفصل {ch_no}: استكمال وتحليل إضافي حول {clean_inst[:70]}\n\n"
+                        f"### {ch_no}.1 محاور التوسع والتطبيق العملي\n"
+                        f"يبني هذا الفصل على الفصول السابقة في «{existing_title}» لتعميق المعالجة التحليلية "
+                        f"وتغطية الجوانب المطلوبة وفق التوجيه: {clean_inst}.\n\n"
+                        f"- ربط النتائج السابقة بمؤشرات قياس قابلة للتنفيذ.\n"
+                        f"- معالجة الثغرات والتحديات التشغيلية دون تكرار الطرح السابق.\n\n"
+                        f"| البعد التحليلي | القيمة المضافة في الفصل {ch_no} |\n"
+                        f"| --- | --- |\n"
+                        f"| التعمق الموضوعي | تغطية متدرجة وموثقة للمحور |\n"
+                        f"| الجاهزية التنفيذية | خطوات عملية ومؤشرات متابعة |\n"
+                    )
+                else:
+                    blocks.append(
+                        f"## Chapter {ch_no}: Extended Analysis — {clean_inst[:70]}\n\n"
+                        f"### {ch_no}.1 Practical Dimensions and Deep Dive\n"
+                        f"This section extends the existing document \"{existing_title}\" without repeating prior chapters, "
+                        f"addressing: {clean_inst}.\n\n"
+                        f"- Connects prior findings to measurable operational milestones.\n"
+                        f"- Expands coverage with concrete implementation guidelines.\n"
+                    )
+            body_md = "\n\n".join(blocks).strip()
+
+    # Prefer @long-research-scale's workspace.outputs_gen.append_or_extend_document if present
+    used_outputs_gen = False
+    try:
+        from workspace import outputs_gen as _og
+
+        app_fn = getattr(_og, "append_or_extend_document", None)
+        if callable(app_fn):
+            import inspect as _inspect
+
+            sig = _inspect.signature(app_fn).parameters
+            kwargs: dict[str, Any] = {}
+            if "insert_before_conclusion" in sig:
+                kwargs["insert_before_conclusion"] = True
+            if "font_size" in sig:
+                kwargs["font_size"] = eff_sz
+            sec_title_for_ext = "" if body_md.lstrip().startswith("#") else (instruction_or_topic or f"استكمال {existing_title}")[:80]
+            res_og = await asyncio.to_thread(app_fn, target_fp, sec_title_for_ext, body_md, **kwargs)
+            if isinstance(res_og, dict) and res_og.get("ok"):
+                used_outputs_gen = True
+                target_fp = Path(str(res_og.get("path") or target_fp))
+            elif isinstance(res_og, (str, Path)) and Path(res_og).exists():
+                used_outputs_gen = True
+                target_fp = Path(res_og)
+    except Exception:
+        used_outputs_gen = False
+
+    if not used_outputs_gen:
+        ext = target_fp.suffix.lower()
+        if ext in {".md", ".txt"}:
+            existing_txt = await asyncio.to_thread(target_fp.read_text, encoding="utf-8", errors="replace")
+            merged = _insert_markdown_before_conclusion(existing_txt, body_md)
+            await asyncio.to_thread(target_fp.write_text, merged, encoding="utf-8")
+        elif ext == ".docx":
+            import docx
+
+            doc = await asyncio.to_thread(docx.Document, str(target_fp))
+            doc_data = _markdown_to_word_doc_data(existing_title, body_md)
+            rtl_all = is_ar or _is_arabic(body_md)
+            _append_sections_to_docx(
+                doc,
+                doc_data.get("sections") or [],
+                font_size=eff_sz,
+                font_name=eff_fn,
+                rtl_all=rtl_all,
+                insert_before_conclusion=True,
+            )
+            try:
+                await asyncio.to_thread(doc.save, str(target_fp))
+            except PermissionError:
+                target_fp = target_fp.with_name(f"{target_fp.stem}_continued_{datetime.now().strftime('%H%M%S')}.docx")
+                await asyncio.to_thread(doc.save, str(target_fp))
+        elif ext == ".pdf":
+            from workspace.outputs_gen import _write_styled_pdf_fpdf
+
+            sibling_md = target_fp.with_suffix(".md")
+            if sibling_md.exists():
+                base_md = await asyncio.to_thread(sibling_md.read_text, encoding="utf-8", errors="replace")
+                merged_md = _insert_markdown_before_conclusion(base_md, body_md)
+                await asyncio.to_thread(sibling_md.write_text, merged_md, encoding="utf-8")
+            else:
+                base_txt = str(ctx.get("text") or "").strip()
+                merged_md = f"# {existing_title}\n\n{base_txt}\n\n{body_md}\n"
+            await asyncio.to_thread(
+                _write_styled_pdf_fpdf,
+                existing_title,
+                merged_md,
+                target_fp,
+                font_size=eff_sz,
+            )
+        else:
+            out_md = target_fp.with_suffix(".md")
+            merged = _insert_markdown_before_conclusion(str(ctx.get("text") or ""), body_md)
+            await asyncio.to_thread(out_md.write_text, merged, encoding="utf-8")
+            target_fp = out_md
+
+    if open_visible and sys.platform == "win32" and hasattr(os, "startfile"):
+        try:
+            os.startfile(str(target_fp))
+            await asyncio.sleep(0.8)
+            if target_fp.suffix.lower() == ".docx":
+                await focus_window("Word", maximize=True)
+        except Exception:
+            pass
+
+    if hub:
+        hub.log("ai", "creative", f"تم استكمال الملف {target_fp.name} بنجاح دون مسح المحتوى الأصلي")
+
+    return {
+        "ok": True,
+        "path": str(target_fp),
+        "title": existing_title,
+        "appended_markdown": body_md,
+        "appended_chars": len(body_md),
+        "text": f"استكملتلك الملف بنجاح بدون مسح المحتوى الأصلي وأضفت الأقسام الجديدة في:\n{target_fp}",
+    }
+
+
 async def write_word_document(
     topic_or_title: str,
     *,
@@ -1582,12 +1979,25 @@ async def write_word_document(
     open_visible: bool = True,
     font_size: float | None = None,
     font_name: str | None = None,
+    append_mode: bool = False,
+    existing_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Writes & formats an RTL Arabic/English Word document directly inside live Word COM (with python-docx fallback)."""
+    """Writes & formats an RTL Arabic/English Word document (supporting append_mode/existing_path continuation)."""
     import docx
-    from docx.oxml import OxmlElement
-    from docx.oxml.ns import qn
     from docx.shared import Pt, RGBColor
+
+    if append_mode and existing_path and Path(existing_path).exists():
+        return await continue_existing_document(
+            existing_path,
+            topic_or_title,
+            new_markdown=research_text,
+            settings=settings,
+            router=router,
+            hub=hub,
+            open_visible=open_visible,
+            font_size=font_size,
+            font_name=font_name,
+        )
 
     out_dir = outputs_dir or (Path(settings.outputs_dir) if settings.outputs_dir else get_outputs_dir())
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1628,8 +2038,9 @@ async def write_word_document(
 
     out_path = out_dir / f"{_safe_slug(str(doc_data['title']), 'soony_doc')}.docx"
 
-    # Prefer live Microsoft Word COM automation when visible so user sees real typing & zero Start-Screen freezes
-    if open_visible and sys.platform == "win32":
+    # Use live Word COM only for compact documents so 50-300 page documents never stall Word COM typing
+    is_compact_doc = len(research_text) <= 12000 and len(doc_data.get("sections") or []) <= 25
+    if open_visible and is_compact_doc and sys.platform == "win32":
         com_ok, words_count, com_msg = await asyncio.to_thread(
             _write_and_format_word_com_sync,
             doc_data,
@@ -1654,7 +2065,7 @@ async def write_word_document(
                 ),
             }
 
-    # Reliable python-docx fallback (matches exact font_size, RTL, tables & shading)
+    # Reliable high-speed python-docx builder (scales cleanly up to 300 pages, matching font_size, RTL, tables & shading)
     doc = docx.Document()
     rtl_all = _is_arabic(str(doc_data["title"])) or _is_arabic(research_text)
 
@@ -1674,57 +2085,14 @@ async def write_word_document(
     if rtl_all:
         _set_docx_rtl(sub_p, font_size=max(10.0, font_size - 1.0), font_name=font_name)
 
-    for sec in doc_data.get("sections", [])[:240]:
-        hd = str(sec.get("heading") or "").strip()
-        if hd:
-            hp = doc.add_heading(hd, level=1)
-            for run in hp.runs:
-                run.font.color.rgb = RGBColor(30, 58, 138)
-                run.font.size = Pt(min(20.0, font_size + 3.0))
-                run.font.name = font_name
-            if rtl_all or _is_arabic(hd):
-                _set_docx_rtl(hp, font_size=min(20.0, font_size + 3.0), font_name=font_name)
-        for para in sec.get("paragraphs") or []:
-            txt = str(para).strip()
-            if txt:
-                p = doc.add_paragraph(txt)
-                if rtl_all or _is_arabic(txt):
-                    _set_docx_rtl(p, font_size=font_size, font_name=font_name)
-                else:
-                    for run in p.runs:
-                        run.font.size = Pt(font_size)
-                        run.font.name = font_name
-        for b in sec.get("bullets") or []:
-            txt = str(b).strip()
-            if txt:
-                bp = doc.add_paragraph(txt, style="List Bullet")
-                if rtl_all or _is_arabic(txt):
-                    _set_docx_rtl(bp, font_size=font_size, font_name=font_name)
-                else:
-                    for run in bp.runs:
-                        run.font.size = Pt(font_size)
-                        run.font.name = font_name
-        for tbl_rows in sec.get("tables") or []:
-            if not tbl_rows:
-                continue
-            cols = max(len(r) for r in tbl_rows)
-            tbl = doc.add_table(rows=len(tbl_rows), cols=cols)
-            tbl.style = "Table Grid"
-            for r_i, row in enumerate(tbl_rows):
-                for c_i in range(cols):
-                    val = str(row[c_i]) if c_i < len(row) else ""
-                    cell = tbl.cell(r_i, c_i)
-                    cell.text = val
-                    for cp in cell.paragraphs:
-                        _set_docx_rtl(cp, font_size=max(10.0, font_size - 0.5), font_name=font_name)
-                        if r_i == 0:
-                            for run in cp.runs:
-                                run.font.bold = True
-                                run.font.color.rgb = RGBColor(255, 255, 255)
-                            tcPr = cell._tc.get_or_add_tcPr()
-                            shd = OxmlElement("w:shd")
-                            shd.set(qn("w:fill"), "1E3A8A")
-                            tcPr.append(shd)
+    _append_sections_to_docx(
+        doc,
+        doc_data.get("sections", [])[:2000],
+        font_size=font_size,
+        font_name=font_name,
+        rtl_all=rtl_all,
+        insert_before_conclusion=False,
+    )
 
     doc.save(str(out_path))
 

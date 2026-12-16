@@ -45,7 +45,7 @@ from agent.web_search import web_search_and_fact_check
 from audio.manager import VoiceManager, is_app_quit_command, is_camera_vision_query, is_stop_command
 from audio.tts import split_tts_sentences
 from audio.voice_pack import get_voice_pack_status
-from config import SettingsManager, get_app_version, get_outputs_dir, get_repo_root
+from config import SettingsManager, get_app_version, get_data_dir, get_outputs_dir, get_repo_root
 from logging_hub import EventHub
 from powershell import open_powershell_visible, run_powershell_capture
 from router.llm_router import (
@@ -86,7 +86,13 @@ from workspace.memory_engine import (
     extract_explicit_memory_from_prompt,
     import_lore_text,
 )
-from workspace.outputs_gen import extract_attachment_text, generate_artifact_file
+from workspace.outputs_gen import (
+    count_docx_estimated_pages,
+    count_pdf_pages,
+    estimate_document_pages,
+    extract_attachment_text,
+    generate_artifact_file,
+)
 from workspace.routines import activate_routine
 from workspace.scheduler import WorkspaceScheduler, parse_natural_due_at
 
@@ -294,6 +300,7 @@ router.bind_self_directives_provider(_format_self_directives_summary)
 _MEDIA_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 _MEDIA_VIDEO_EXTS = {".mp4", ".webm"}
 _MEDIA_DOC_EXTS = {".docx", ".pdf", ".xlsx"}
+_DOCUMENT_SCAN_EXTS = {".docx", ".pdf", ".md", ".txt"}
 _MEDIA_MIME_MAP = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -1787,9 +1794,14 @@ async def _execute_and_report_agent(goal: str) -> None:
     try:
         res = await cua_agent.execute_goal(goal, settings_mgr.current)
         hub.broadcast("agent_finished", res)
+        if res.get("ok") and res.get("output_path"):
+            hub.broadcast("workspace_updated", {"kind": "outputs", "path": str(res["output_path"])})
     finally:
+        voice_mgr._agent_task_active = False
         voice_mgr._post_task_wake_cooldown = time.monotonic() + 1.5
         voice_mgr._drain_frames()
+        if not cua_agent.is_running and hub.phase in {"thinking", "researching"}:
+            hub.set_phase("standby")
 
 
 @app.get("/agent/status")
@@ -2312,6 +2324,199 @@ async def create_output(payload: dict[str, Any]) -> dict[str, Any]:
     hub.log("system", "outputs", f"تم حفظ مخرج ({kind}): {title}")
     hub.broadcast("workspace_updated", {"kind": "outputs"})
     return out
+
+
+def _document_scan_roots() -> list[Path]:
+    roots = _allowed_outputs_roots()
+    try:
+        g_out = get_outputs_dir().resolve(strict=False)
+        default_out = (get_data_dir() / "outputs").resolve(strict=False)
+        if g_out != default_out and g_out not in roots:
+            roots.append(g_out)
+        elif (
+            not os.environ.get("PYTEST_CURRENT_TEST")
+            and settings_mgr.data_dir.resolve(strict=False) == get_data_dir().resolve(strict=False)
+            and g_out not in roots
+        ):
+            roots.append(g_out)
+    except Exception:
+        pass
+    return roots
+
+
+def _estimate_doc_pages_and_title(p: Path, size_bytes: int) -> tuple[int, str]:
+    ext = p.suffix.lower()
+    fallback_pages = max(1, round(size_bytes / 2200)) if size_bytes > 0 else 1
+    try:
+        if ext in {".md", ".txt"}:
+            with p.open("r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read(1_500_000)
+            title = p.stem
+            for ln in text.splitlines()[:25]:
+                s = ln.strip()
+                if s.startswith("# "):
+                    cand = s[2:].strip()
+                    if cand:
+                        title = cand[:120]
+                    break
+            est = estimate_document_pages(text)
+            return max(1, int(est.get("estimated_pages") or fallback_pages)), title
+        if ext == ".pdf":
+            pages = int(count_pdf_pages(p) or 0)
+            return (pages if pages > 0 else fallback_pages), p.stem
+        if ext == ".docx":
+            pages = int(count_docx_estimated_pages(p) or 0)
+            return (pages if pages > 0 else fallback_pages), p.stem
+    except Exception:
+        pass
+    return fallback_pages, p.stem
+
+
+def _list_output_documents_sync(ext_filter: str = "all", q: str = "", limit: int = 30) -> list[dict[str, Any]]:
+    clean_ext = (ext_filter or "all").strip().lower().lstrip(".")
+    clean_q = (q or "").strip().lower()
+    max_items = max(1, min(200, int(limit or 30)))
+    seen_paths: set[str] = set()
+    candidates: list[tuple[float, Path, os.stat_result]] = []
+
+    def _consider(p: Path) -> None:
+        if p.name.startswith(("~$", ".")):
+            return
+        if p.suffix.lower() not in _DOCUMENT_SCAN_EXTS:
+            return
+        resolved = p.resolve(strict=False)
+        key = str(resolved).lower()
+        if key in seen_paths:
+            return
+        try:
+            if not resolved.exists() or not resolved.is_file():
+                return
+            st = resolved.stat()
+        except OSError:
+            return
+        seen_paths.add(key)
+        candidates.append((float(st.st_mtime), resolved, st))
+
+    for root in _document_scan_roots():
+        if not root.exists() or not root.is_dir():
+            continue
+        try:
+            for p in root.rglob("*"):
+                if p.is_file():
+                    _consider(p)
+        except Exception:
+            continue
+
+    candidates.sort(key=lambda row: row[0], reverse=True)
+    docs: list[dict[str, Any]] = []
+    for mtime_val, resolved, st in candidates:
+        ext_dot = resolved.suffix.lower()
+        kind = ext_dot.lstrip(".")
+        if clean_ext and clean_ext != "all" and kind != clean_ext:
+            continue
+        pages, title = _estimate_doc_pages_and_title(resolved, st.st_size)
+        if clean_q and clean_q not in resolved.name.lower() and clean_q not in title.lower() and clean_q not in str(resolved).lower():
+            continue
+        size_kb = round(st.st_size / 1024.0, 1) if st.st_size > 0 else 0.0
+        if st.st_size > 0 and size_kb == 0.0:
+            size_kb = 0.1
+        in_outputs = _resolve_output_media_path(str(resolved)) is not None
+        docs.append(
+            {
+                "name": resolved.name,
+                "stem": resolved.stem,
+                "title": title,
+                "path": str(resolved),
+                "ext": ext_dot,
+                "kind": kind,
+                "size_kb": size_kb,
+                "estimated_pages": pages,
+                "mtime": mtime_val,
+                "modified_at": datetime.fromtimestamp(mtime_val).isoformat(timespec="seconds"),
+                "media_url": f"/media/file?path={quote(str(resolved))}" if in_outputs else "",
+            }
+        )
+        if len(docs) >= max_items:
+            break
+    return docs
+
+
+@app.get("/outputs/documents")
+async def list_output_documents(ext: str = "all", q: str = "", limit: int = 30) -> dict[str, Any]:
+    docs = await asyncio.to_thread(_list_output_documents_sync, ext, q, limit)
+    return {"ok": True, "documents": docs, "total": len(docs)}
+
+
+@app.post("/outputs/continue")
+async def continue_output_document(payload: dict[str, Any]) -> dict[str, Any]:
+    _raise_if_app_locked()
+    raw_path = str(payload.get("path") or "").strip()
+    instruction = str(payload.get("instruction") or payload.get("prompt") or "").strip()
+    session_id = str(payload.get("session_id") or "").strip()
+    try:
+        extend_pages = max(1, min(250, int(payload.get("extend_pages") or 25)))
+    except Exception:
+        extend_pages = 25
+
+    resolved_path: Path | None = None
+    if raw_path:
+        if ".." in Path(raw_path).parts:
+            return {"ok": False, "started": False, "error": "مسار غير صالح"}
+        cand = Path(raw_path).expanduser().resolve(strict=False)
+        allowed: Path | None = _resolve_output_media_path(str(cand))
+        if allowed is None:
+            for root in _document_scan_roots():
+                try:
+                    cand.relative_to(root)
+                    allowed = cand
+                    break
+                except ValueError:
+                    continue
+        if allowed is None:
+            for adir in getattr(settings_mgr.current, "allowed_directories", []) or []:
+                try:
+                    cand.relative_to(Path(adir).expanduser().resolve(strict=False))
+                    allowed = cand
+                    break
+                except ValueError:
+                    continue
+        if allowed is None or not allowed.exists() or not allowed.is_file():
+            return {"ok": False, "started": False, "error": "الملف المطلوب غير موجود أو غير مصرح بالوصول إليه"}
+        if allowed.suffix.lower() not in _DOCUMENT_SCAN_EXTS:
+            return {"ok": False, "started": False, "error": "نوع الملف غير مدعوم للاستكمال حالياً"}
+        resolved_path = allowed
+
+    if cua_agent.is_running:
+        return {
+            "ok": False,
+            "started": False,
+            "message": "في مهمة وكيل شغالة حالياً، استنى تخلص أو ألغيها الأول.",
+        }
+
+    if resolved_path is not None:
+        goal = f'كملي على الملف "{resolved_path}" وزودي عليه {extend_pages} صفحة جديدة بدون تكرار المحتوى السابق'
+    else:
+        goal = f"كملي على آخر بحث أو ملف وزودي عليه {extend_pages} صفحة جديدة بدون تكرار المحتوى السابق"
+    if instruction:
+        goal = f"{goal} — {instruction}"
+
+    voice_mgr._agent_task_active = True
+    hub.set_phase("researching", f"استكمال وتوسيع (+{extend_pages} صفحة)...")
+    if session_id:
+        asyncio.create_task(
+            voice_mgr._run_agent_and_notify(goal, settings_mgr.current, session_id=session_id)
+        )
+    else:
+        asyncio.create_task(_execute_and_report_agent(goal))
+
+    return {
+        "ok": True,
+        "started": True,
+        "goal": goal,
+        "path": str(resolved_path) if resolved_path else "",
+        "extend_pages": extend_pages,
+        "message": f"بدأت استكمال وتوسيع الملف (+{extend_pages} صفحة) قدامك وهقولك أول ما يخلص.",
+    }
 
 
 @app.post("/outputs/open")

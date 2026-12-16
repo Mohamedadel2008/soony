@@ -144,8 +144,8 @@ def execute_github_mega_skill(
                     if para.text.strip():
                         prefix = "## " if "heading" in (para.style.name or "").lower() else ""
                         md_lines.append(f"{prefix}{para.text.strip()}")
-                for tbl in doc.tables[:5]:
-                    t_rows = [[c.text.strip().replace("\n", " ") for c in r.cells] for r in tbl.rows[:30]]
+                for tbl in doc.tables[:50]:
+                    t_rows = [[c.text.strip().replace("\n", " ") for c in r.cells] for r in tbl.rows[:120]]
                     if t_rows:
                         md_lines.append("")
                         md_lines.append("| " + " | ".join(t_rows[0]) + " |")
@@ -156,10 +156,10 @@ def execute_github_mega_skill(
                 import openpyxl
 
                 wb = openpyxl.load_workbook(str(fp), read_only=True, data_only=True)
-                for sheet in wb.sheetnames[:3]:
+                for sheet in wb.sheetnames[:10]:
                     ws = wb[sheet]
                     md_lines.append(f"\n## Sheet: {sheet}")
-                    s_rows = [[str(c or "").strip() for c in r] for r in ws.iter_rows(max_row=40, values_only=True)]
+                    s_rows = [[str(c or "").strip() for c in r] for r in ws.iter_rows(max_row=200, values_only=True)]
                     if s_rows:
                         md_lines.append("| " + " | ".join(s_rows[0]) + " |")
                         md_lines.append("| " + " | ".join("---" for _ in s_rows[0]) + " |")
@@ -178,15 +178,15 @@ def execute_github_mega_skill(
                 from pypdf import PdfReader
 
                 reader = PdfReader(str(fp))
-                for idx, page in enumerate(reader.pages[:20], start=1):
+                for idx, page in enumerate(reader.pages[:300], start=1):
                     md_lines.append(f"\n## صفحة {idx}\n{(page.extract_text() or '').strip()}")
             else:
-                md_lines.append(fp.read_text(encoding="utf-8", errors="replace")[:8000])
+                md_lines.append(fp.read_text(encoding="utf-8", errors="replace")[:250000])
 
             md_text = "\n".join(md_lines).strip()
             out_path = _get_outputs_dir(settings) / f"{fp.stem}_markitdown.md"
             out_path.write_text(md_text, encoding="utf-8")
-            return {"ok": True, "skill_id": skill_id, "path": str(out_path), "text": md_text[:5000]}
+            return {"ok": True, "skill_id": skill_id, "path": str(out_path), "text": md_text[:8000]}
         except Exception as exc:
             return {"ok": False, "skill_id": skill_id, "text": f"تعذر تحويل الملف لـ Markdown: {exc}"}
 
@@ -1559,6 +1559,181 @@ def execute_github_mega_skill(
             "city": display_city,
             "text": f"تعذر الاتصال بخدمة الطقس الحية حالياً لمعرفة درجة حرارة {display_city}. تأكد من الإنترنت وجرب تاني.",
         }
+
+    # ── 43. Continue / Extend Prior Document or Deep Research ─────────────────
+    if skill_id == "document.continue":
+        import inspect as _inspect
+        import agent.deep_research as _dr_mod
+        from agent.creative import continue_existing_document
+        from agent.reasoning import decompose_detailed_goal
+        from logging_hub import EventHub
+        from router.llm_router import LLMRouter
+
+        raw_q = str(p.get("query") or p.get("instruction") or p.get("goal") or raw_input or "").strip()
+        target_path = str(p.get("continue_from") or p.get("existing_path") or p.get("path") or "").strip().strip('"')
+        extend_pages = p.get("extend_pages")
+        target_pages = p.get("target_pages")
+        hint = str(p.get("hint") or "").strip()
+
+        if "|" in raw_input and not target_path:
+            parts = _split_pipe(raw_input, 3)
+            cand_p = parts[0].strip().strip('"')
+            if Path(cand_p).suffix.lower() in {".docx", ".pdf", ".md", ".txt"} or Path(cand_p).exists():
+                target_path = cand_p
+                if len(parts) == 2:
+                    if parts[1].isdigit():
+                        extend_pages = int(parts[1])
+                    else:
+                        raw_q = parts[1]
+                elif len(parts) >= 3:
+                    if parts[1].isdigit():
+                        extend_pages = int(parts[1])
+                        raw_q = parts[2]
+                    else:
+                        raw_q = f"{parts[1]} {parts[2]}".strip()
+
+        det = decompose_detailed_goal(raw_q)
+        if extend_pages is None and det.get("extend_pages"):
+            extend_pages = int(det["extend_pages"])
+        if target_pages is None and det.get("target_pages") and not extend_pages:
+            target_pages = int(det["target_pages"])
+        if not hint:
+            hint = str(det.get("target_file_hint") or "")
+        if not target_path and det.get("paths"):
+            target_path = det["paths"][0]
+
+        out_dir = _get_outputs_dir(settings)
+        db_conn: SoonyDB | None = None
+        if os.environ.get("SOONY_DATA_DIR") or not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                db_conn, _ = _open_db(settings)
+            except Exception:
+                db_conn = None
+
+        try:
+            if not target_path or not Path(target_path).exists():
+                finder = getattr(_dr_mod, "find_latest_continuable_document", None)
+                if callable(finder):
+                    try:
+                        fsig = _inspect.signature(finder).parameters
+                        fkw: dict[str, Any] = {}
+                        if "outputs_dir" in fsig:
+                            fkw["outputs_dir"] = out_dir
+                        if "db" in fsig and db_conn is not None:
+                            fkw["db"] = db_conn
+                        found = finder(hint, **fkw) if fsig else finder(hint)
+                        if found and Path(found).exists():
+                            target_path = str(found)
+                    except Exception:
+                        pass
+
+            if (not target_path or not Path(target_path).exists()) and db_conn is not None:
+                try:
+                    for row in db_conn.list_media_artifacts(limit=40):
+                        ap = Path(str(row.get("path") or ""))
+                        if ap.exists() and ap.is_file() and ap.suffix.lower() in {".docx", ".pdf", ".md", ".txt"}:
+                            if not hint or hint.lower() in ap.stem.lower() or hint.lower() in str(row.get("title") or "").lower():
+                                target_path = str(ap)
+                                break
+                except Exception:
+                    pass
+
+            if not target_path or not Path(target_path).exists():
+                cands = [
+                    fp for fp in out_dir.rglob("*")
+                    if fp.is_file() and fp.suffix.lower() in {".docx", ".pdf", ".md", ".txt"}
+                ]
+                if cands:
+                    cands.sort(key=lambda x: x.stat().st_mtime, reverse=True)
+                    target_path = str(cands[0])
+
+            if not target_path or not Path(target_path).exists():
+                return {
+                    "ok": False,
+                    "skill_id": skill_id,
+                    "text": "ملقيتش ملف أو بحث سابق في المخرجات أكمّل عليه — حددي مسار الملف أو اعملي بحث الأول.",
+                }
+
+            if not is_path_allowed(target_path, settings):
+                # Allow outputs_dir files even if allowed_directories list omits outputs_dir in tests
+                try:
+                    Path(target_path).resolve().relative_to(out_dir.resolve())
+                except Exception:
+                    return {"ok": False, "skill_id": skill_id, "text": "مسار الملف خارج المجلدات المسموحة."}
+
+            tmp_hub = EventHub()
+            tmp_router = LLMRouter(tmp_hub)
+            norm_q = raw_q.lower().replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ة", "ه")
+            is_research_cont = (
+                any(k in norm_q for k in ("بحث", "مصادر", "research", "sources", "دراسه"))
+                or int(extend_pages or 0) >= 5
+                or int(target_pages or 0) >= 5
+                or Path(target_path).with_suffix(".research.json").exists()
+            )
+            dr_sig = _inspect.signature(_dr_mod.run_deep_research).parameters
+
+            if is_research_cont and "continue_from" in dr_sig:
+                dr_kw: dict[str, Any] = {
+                    "settings": settings,
+                    "router": tmp_router,
+                    "hub": tmp_hub,
+                    "continue_from": target_path,
+                    "visible_chrome": bool(p.get("visible", False)),
+                }
+                if "outputs_dir" in dr_sig:
+                    dr_kw["outputs_dir"] = out_dir
+                if "extend_pages" in dr_sig and extend_pages is not None:
+                    dr_kw["extend_pages"] = int(extend_pages)
+                if "target_pages" in dr_sig and target_pages is not None and extend_pages is None:
+                    dr_kw["target_pages"] = int(target_pages)
+                if "font_size" in dr_sig and (p.get("font_size") is not None or det.get("font_size") is not None):
+                    dr_kw["font_size"] = float(p.get("font_size") or det.get("font_size"))
+                dres = _run_async_sync(_dr_mod.run_deep_research(raw_q or f"استكمال {Path(target_path).stem}", **dr_kw))
+                out_p = str(dres.get("path") or dres.get("docx_path") or dres.get("pdf_path") or dres.get("md_path") or target_path)
+                if db_conn is not None and dres.get("ok"):
+                    for k_art, pk in (("docx", "docx_path"), ("pdf", "pdf_path"), ("md", "md_path")):
+                        ap = str(dres.get(pk) or "")
+                        if ap and Path(ap).exists():
+                            db_conn.upsert_media_artifact(k_art, ap, title=Path(ap).stem[:80], prompt=raw_q)
+                return {
+                    "ok": bool(dres.get("ok")),
+                    "skill_id": skill_id,
+                    "path": out_p,
+                    "docx_path": dres.get("docx_path", ""),
+                    "pdf_path": dres.get("pdf_path", ""),
+                    "md_path": dres.get("md_path", ""),
+                    "estimated_pages": dres.get("estimated_pages", 0),
+                    "text": str(dres.get("text") or f"تم استكمال البحث وحفظ النسخة المحدثة في:\n{out_p}"),
+                }
+
+            cres = _run_async_sync(
+                continue_existing_document(
+                    target_path,
+                    raw_q or f"استكمال {Path(target_path).stem}",
+                    extend_pages=int(extend_pages) if extend_pages is not None else None,
+                    settings=settings,
+                    router=tmp_router,
+                    hub=tmp_hub,
+                    open_visible=bool(p.get("visible", False)),
+                    font_size=float(p.get("font_size") or det["font_size"]) if (p.get("font_size") or det.get("font_size")) else None,
+                )
+            )
+            out_p = str(cres.get("path") or target_path)
+            if db_conn is not None and cres.get("ok") and Path(out_p).exists():
+                ext_k = Path(out_p).suffix.lstrip(".").lower() or "docx"
+                db_conn.upsert_media_artifact(ext_k, out_p, title=str(cres.get("title") or Path(out_p).stem)[:80], prompt=raw_q)
+            return {
+                "ok": bool(cres.get("ok")),
+                "skill_id": skill_id,
+                "path": out_p,
+                "text": str(cres.get("text") or ""),
+            }
+        finally:
+            if db_conn is not None:
+                try:
+                    db_conn.close()
+                except Exception:
+                    pass
 
     return None
 

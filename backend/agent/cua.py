@@ -22,6 +22,7 @@ from agent.chrome_cdp import (
     chrome_visible_google_search,
 )
 from agent.creative import (
+    continue_existing_document,
     design_on_photoshop,
     design_powerpoint_deck,
     format_document_studio,
@@ -948,6 +949,278 @@ def sendinput_mouse_rel_sync(dx: int, dy: int) -> bool:
     return True
 
 
+_CONTINUABLE_DOC_EXTS = {".docx", ".pdf", ".md", ".txt"}
+
+
+def _resolve_continuable_document_sync(
+    hint: str = "",
+    *,
+    last_output_path: str = "",
+    db_conn: Any = None,
+    outputs_dir: str | Path | None = None,
+) -> str:
+    """Finds the best existing .docx/.pdf/.md/.txt file to continue across restarts."""
+    raw_hint = str(hint or "").strip().strip('"').strip("'")
+    if raw_hint:
+        hp = Path(raw_hint)
+        if hp.exists() and hp.is_file() and hp.suffix.lower() in _CONTINUABLE_DOC_EXTS:
+            return str(hp)
+
+    hint_tokens = [
+        tok
+        for tok in re.split(r"[\s_\-./\\]+", _normalize_ar(raw_hint))
+        if len(tok) >= 2 and tok not in {"docx", "pdf", "md", "txt", "doc", "file", "ملف", "بحث"}
+    ]
+    req_ext = ""
+    for ext in (".docx", ".pdf", ".md", ".txt"):
+        if ext in raw_hint.lower():
+            req_ext = ext
+            break
+
+    def _matches_hint(candidate_text: str) -> int:
+        if not hint_tokens:
+            return 1
+        norm_c = _normalize_ar(candidate_text)
+        return sum(1 for tok in hint_tokens if tok in norm_c)
+
+    if last_output_path:
+        lp = Path(last_output_path)
+        if lp.exists() and lp.is_file() and lp.suffix.lower() in _CONTINUABLE_DOC_EXTS:
+            if not hint_tokens or _matches_hint(lp.stem) > 0:
+                return str(lp)
+
+    # Prefer @long-research-scale's find_latest_continuable_document when available
+    try:
+        import agent.deep_research as _dr_mod
+
+        finder = getattr(_dr_mod, "find_latest_continuable_document", None)
+        if callable(finder):
+            sig = inspect.signature(finder).parameters
+            f_kwargs: dict[str, Any] = {}
+            if "outputs_dir" in sig:
+                f_kwargs["outputs_dir"] = Path(outputs_dir) if outputs_dir else get_outputs_dir()
+            if "db" in sig and db_conn is not None:
+                f_kwargs["db"] = db_conn
+            found = finder(raw_hint, **f_kwargs) if sig else finder(raw_hint)
+            if found and Path(found).exists() and Path(found).is_file():
+                return str(Path(found))
+    except Exception:
+        pass
+
+    ext_rank = {".docx": 4, ".md": 3, ".pdf": 2, ".txt": 1}
+
+    # Check persistent SQLite media_artifacts (survives restarts)
+    close_db = False
+    active_db = db_conn
+    if active_db is None:
+        env_dir = os.environ.get("SOONY_DATA_DIR", "").strip()
+        if env_dir or not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                db_base = Path(env_dir) if env_dir else get_data_dir()
+                db_file = db_base / "soony.db"
+                if db_file.exists():
+                    active_db = SoonyDB(db_file)
+                    close_db = True
+            except Exception:
+                active_db = None
+
+    candidates: list[tuple[int, int, float, Path]] = []
+    if active_db is not None:
+        try:
+            for row in active_db.list_media_artifacts(limit=40):
+                ap_str = str(row.get("path") or "").strip()
+                if not ap_str:
+                    continue
+                ap = Path(ap_str)
+                if not ap.exists() or not ap.is_file() or ap.suffix.lower() not in _CONTINUABLE_DOC_EXTS:
+                    continue
+                score = _matches_hint(f"{row.get('title', '')} {row.get('prompt', '')} {ap.stem}")
+                if hint_tokens and score <= 0:
+                    continue
+                ext_score = 10 if (req_ext and ap.suffix.lower() == req_ext) else ext_rank.get(ap.suffix.lower(), 0)
+                try:
+                    mtime = ap.stat().st_mtime
+                except Exception:
+                    mtime = 0.0
+                candidates.append((score, ext_score, mtime, ap))
+        except Exception:
+            pass
+        finally:
+            if close_db:
+                try:
+                    active_db.close()
+                except Exception:
+                    pass
+
+    base = Path(outputs_dir) if outputs_dir else get_outputs_dir()
+    if base.exists():
+        try:
+            for p in base.rglob("*"):
+                if not p.is_file() or p.suffix.lower() not in _CONTINUABLE_DOC_EXTS:
+                    continue
+                score = _matches_hint(p.stem)
+                if hint_tokens and score <= 0:
+                    continue
+                ext_score = 10 if (req_ext and p.suffix.lower() == req_ext) else ext_rank.get(p.suffix.lower(), 0)
+                try:
+                    mtime = p.stat().st_mtime
+                except Exception:
+                    mtime = 0.0
+                candidates.append((score, ext_score, mtime, p))
+        except Exception:
+            pass
+
+    if candidates:
+        candidates.sort(key=lambda item: (item[0], item[2], item[1]), reverse=True)
+        return str(candidates[0][3])
+    return ""
+
+
+def _build_continuation_plan_steps(
+    agent_obj: Any,
+    goal: str,
+    details: dict[str, Any],
+    *,
+    outputs_dir: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Builds a non-destructive continuation plan (deep_research or word_design/continue_document)."""
+    norm = _normalize_ar(goal)
+    ext_pages = details.get("extend_pages")
+    tgt_pages = details.get("target_pages")
+    min_pages = details.get("min_pages")
+    out_fmt = str(details.get("output_format") or "").strip().lower()
+    hint = str(details.get("target_file_hint") or "").strip()
+
+    if agent_obj is not None and hasattr(agent_obj, "_find_latest_continuable_document"):
+        continue_from = agent_obj._find_latest_continuable_document(hint=hint, outputs_dir=outputs_dir)
+    else:
+        continue_from = _resolve_continuable_document_sync(hint, outputs_dir=outputs_dir)
+
+    target_ext = Path(continue_from).suffix.lower() if continue_from else ""
+    has_research_cue = any(
+        k in norm
+        for k in (
+            "بحث",
+            "ابحث",
+            "مصادر",
+            "مصدر",
+            "مراجع",
+            "مواقع",
+            "اخر بحث",
+            "البحث اللي فات",
+            "البحث السابق",
+            "تابع البحث",
+            "research",
+            "sources",
+            "deep research",
+        )
+    )
+    is_large_page_req = (ext_pages or 0) >= 5 or (tgt_pages or 0) >= 5
+    is_explicit_doc_edit = (
+        not has_research_cue
+        and not is_large_page_req
+        and (
+            target_ext in {".txt", ".docx", ".md"}
+            or out_fmt in {"docx", "md"}
+            or any(k in norm for k in ("وورد", "word", "مستند", "ملف", "فقره", "فقرة", "اضف فصل", "ضف على", "append to"))
+        )
+    )
+
+    if is_explicit_doc_edit:
+        if target_ext == ".docx" or out_fmt == "docx" or any(k in norm for k in ("وورد", "word")):
+            return [
+                {
+                    "action": "word_design",
+                    "params": {
+                        "topic": goal,
+                        "existing_path": continue_from,
+                        "hint": hint,
+                        "append_mode": True,
+                        "extend_pages": ext_pages,
+                        "font_size": details.get("font_size"),
+                        "visible": True,
+                    },
+                    "description": "استكمال مستند Word الحالي وإضافة الأقسام الجديدة دون مسح المحتوى الأصلي",
+                }
+            ]
+        return [
+            {
+                "action": "continue_document",
+                "params": {
+                    "existing_path": continue_from,
+                    "hint": hint,
+                    "instruction": goal,
+                    "append_mode": True,
+                    "extend_pages": ext_pages,
+                    "font_size": details.get("font_size"),
+                    "visible": True,
+                },
+                "description": "استكمال الملف الحالي وإضافة المحتوى الجديد دون مسح الأصل",
+            }
+        ]
+
+    dr_params: dict[str, Any] = {
+        "query": goal,
+        "continue_from": continue_from,
+        "is_continuation": True,
+        "hint": hint,
+    }
+    if ext_pages:
+        dr_params["extend_pages"] = ext_pages
+    elif tgt_pages:
+        dr_params["target_pages"] = tgt_pages
+    if min_pages and not ext_pages:
+        dr_params["min_pages"] = min_pages
+    if details.get("font_size"):
+        dr_params["font_size"] = details["font_size"]
+    if details.get("include_images") is not None:
+        dr_params["include_images"] = details["include_images"]
+    if details.get("target_sources"):
+        dr_params["sources_count"] = details["target_sources"]
+    if details.get("exact_sources_limit"):
+        dr_params["exact_sources_limit"] = details["exact_sources_limit"]
+    if out_fmt:
+        dr_params["out_format"] = out_fmt
+
+    steps: list[dict[str, Any]] = [
+        {
+            "action": "deep_research",
+            "params": dr_params,
+            "description": "استكمال البحث السابق وإضافة فصول ومصادر جديدة بدون تكرار أو مسح الأصل",
+        }
+    ]
+    if out_fmt == "pdf" or target_ext == ".pdf":
+        steps.append(
+            {
+                "action": "pdf_design",
+                "params": {
+                    "topic": goal,
+                    "content": "{{LAST_RESEARCH}}",
+                    "append_mode": True,
+                    "existing_path": continue_from,
+                    "reuse_research_file": True,
+                },
+                "description": "تحديث وفتح ملف PDF المستكمل أمامك",
+            }
+        )
+    elif out_fmt == "docx" or target_ext == ".docx" or any(k in norm for k in ("وورد", "word", "مستند")):
+        steps.append(
+            {
+                "action": "word_design",
+                "params": {
+                    "topic": goal,
+                    "content": "{{LAST_RESEARCH}}",
+                    "append_mode": True,
+                    "existing_path": continue_from,
+                    "reuse_research_file": True,
+                    "font_size": details.get("font_size"),
+                },
+                "description": "تحديث وفتح مستند Word المستكمل أمامك",
+            }
+        )
+    return steps
+
+
 class ComputerUseAgent:
     """Visible desktop automation agent with Office/Browser fallback and Enter/Esc Safety Gate."""
 
@@ -1059,9 +1332,10 @@ class ComputerUseAgent:
         db_conn, should_close = self._resolve_db()
         if db_conn is not None:
             try:
-                art = db_conn.get_latest_media_artifact(kind=kind)
-                if art and art.get("path") and Path(str(art["path"])).exists():
-                    return str(art["path"])
+                for art in db_conn.list_media_artifacts(kind=kind, limit=40):
+                    ap = str(art.get("path") or "").strip()
+                    if ap and Path(ap).exists():
+                        return ap
             except Exception:
                 pass
             finally:
@@ -1085,6 +1359,28 @@ class ComputerUseAgent:
             except Exception:
                 pass
         return ""
+
+    def _find_latest_continuable_document(
+        self,
+        hint: str = "",
+        *,
+        outputs_dir: str | Path | None = None,
+    ) -> str:
+        """Resolves the latest or hint-matched continuable research/document across session, DB, and outputs_dir."""
+        db_conn, should_close = self._resolve_db()
+        try:
+            return _resolve_continuable_document_sync(
+                hint,
+                last_output_path=self._last_output_path,
+                db_conn=db_conn,
+                outputs_dir=outputs_dir,
+            )
+        finally:
+            if should_close and db_conn is not None:
+                try:
+                    db_conn.close()
+                except Exception:
+                    pass
 
     def _record_learning(
         self,
@@ -1117,81 +1413,6 @@ class ComputerUseAgent:
                     db_conn.close()
                 except Exception:
                     pass
-
-    def _record_media_artifact(
-        self,
-        kind: str,
-        path: str,
-        *,
-        title: str = "",
-        prompt: str = "",
-        metadata: dict[str, Any] | None = None,
-    ) -> None:
-        clean_p = str(path or "").strip()
-        if not clean_p:
-            return
-        db_conn, should_close = self._resolve_db()
-        if db_conn is None:
-            return
-        try:
-            db_conn.upsert_media_artifact(
-                kind,
-                clean_p,
-                title=title or Path(clean_p).name,
-                prompt=prompt or self._current_goal or "",
-                metadata=metadata or {},
-            )
-        except Exception:
-            pass
-        finally:
-            if should_close:
-                try:
-                    db_conn.close()
-                except Exception:
-                    pass
-
-    def _find_latest_artifact(self, kind: str = "all", outputs_dir: str | Path | None = None) -> str:
-        ext_map = {
-            "video": {".mp4", ".mov", ".mkv", ".avi", ".webm"},
-            "image": {".png", ".jpg", ".jpeg", ".webp"},
-            "docx": {".docx", ".doc"},
-            "pdf": {".pdf"},
-            "xlsx": {".xlsx", ".xls", ".csv"},
-        }
-        allowed_exts = ext_map.get(kind)
-        if self._last_output_path:
-            lp = Path(self._last_output_path)
-            if lp.exists() and lp.is_file() and (not allowed_exts or lp.suffix.lower() in allowed_exts):
-                return str(lp)
-        db_conn, should_close = self._resolve_db()
-        if db_conn is not None:
-            try:
-                art = db_conn.get_latest_media_artifact(kind=kind)
-                if art and art.get("path") and Path(str(art["path"])).exists():
-                    return str(art["path"])
-            except Exception:
-                pass
-            finally:
-                if should_close:
-                    try:
-                        db_conn.close()
-                    except Exception:
-                        pass
-        base = Path(outputs_dir) if outputs_dir else get_outputs_dir()
-        if base.exists():
-            try:
-                files = [
-                    p for p in base.rglob("*")
-                    if p.is_file()
-                    and p.suffix.lower() in {".docx", ".pdf", ".xlsx", ".pptx", ".png", ".jpg", ".jpeg", ".mp4", ".md", ".txt"}
-                    and (not allowed_exts or p.suffix.lower() in allowed_exts)
-                ]
-                if files:
-                    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-                    return str(files[0])
-            except Exception:
-                pass
-        return ""
 
     async def analyze_for_clarification(
         self, goal: str, settings: SoonySettings, session_id: str = ""
@@ -1326,7 +1547,7 @@ class ComputerUseAgent:
         self._last_steps = []
         self._last_updated_at = time.time()
         goal_details = decompose_detailed_goal(goal)
-        if not _detect_format_goal(goal) and not goal_details.get("is_open_last_artifact"):
+        if not _detect_format_goal(goal) and not goal_details.get("is_open_last_artifact") and not goal_details.get("is_continuation"):
             self._last_output_path = ""
 
         self.hub.set_phase("thinking", f"تخطيط مهمة: {goal[:45]}")
@@ -1338,6 +1559,7 @@ class ComputerUseAgent:
                 _detect_format_goal(goal)
                 or goal_details["is_multi_clause"]
                 or goal_details["is_coding"]
+                or bool(goal_details.get("is_continuation"))
                 or any(
                     k in low_norm
                     for k in (
@@ -1610,6 +1832,7 @@ class ComputerUseAgent:
                     "generate_image",
                     "paint_draw",
                     "excel_design",
+                    "continue_document",
                     "learn_skill",
                     "run_learned_skill",
                 } and any(
@@ -1868,81 +2091,6 @@ class ComputerUseAgent:
                 except Exception:
                     pass
 
-    def _record_media_artifact(
-        self,
-        kind: str,
-        path: str,
-        *,
-        title: str = "",
-        prompt: str = "",
-        metadata: dict[str, Any] | None = None,
-    ) -> None:
-        clean_p = str(path or "").strip()
-        if not clean_p:
-            return
-        db_conn, should_close = self._resolve_db()
-        if db_conn is None:
-            return
-        try:
-            db_conn.upsert_media_artifact(
-                kind,
-                clean_p,
-                title=title or Path(clean_p).name,
-                prompt=prompt or self._current_goal or "",
-                metadata=metadata or {},
-            )
-        except Exception:
-            pass
-        finally:
-            if should_close:
-                try:
-                    db_conn.close()
-                except Exception:
-                    pass
-
-    def _find_latest_artifact(self, kind: str = "all", outputs_dir: str | Path | None = None) -> str:
-        ext_map = {
-            "video": {".mp4", ".mov", ".mkv", ".avi", ".webm"},
-            "image": {".png", ".jpg", ".jpeg", ".webp"},
-            "docx": {".docx", ".doc"},
-            "pdf": {".pdf"},
-            "xlsx": {".xlsx", ".xls", ".csv"},
-        }
-        allowed_exts = ext_map.get(kind)
-        if self._last_output_path:
-            lp = Path(self._last_output_path)
-            if lp.exists() and lp.is_file() and (not allowed_exts or lp.suffix.lower() in allowed_exts):
-                return str(lp)
-        db_conn, should_close = self._resolve_db()
-        if db_conn is not None:
-            try:
-                art = db_conn.get_latest_media_artifact(kind=kind)
-                if art and art.get("path") and Path(str(art["path"])).exists():
-                    return str(art["path"])
-            except Exception:
-                pass
-            finally:
-                if should_close:
-                    try:
-                        db_conn.close()
-                    except Exception:
-                        pass
-        base = Path(outputs_dir) if outputs_dir else get_outputs_dir()
-        if base.exists():
-            try:
-                files = [
-                    p for p in base.rglob("*")
-                    if p.is_file()
-                    and p.suffix.lower() in {".docx", ".pdf", ".xlsx", ".pptx", ".png", ".jpg", ".jpeg", ".mp4", ".md", ".txt"}
-                    and (not allowed_exts or p.suffix.lower() in allowed_exts)
-                ]
-                if files:
-                    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-                    return str(files[0])
-            except Exception:
-                pass
-        return ""
-
     async def _run_coding_agent_loop(
         self, goal: str, settings: SoonySettings, max_steps: int = 12
     ) -> dict[str, Any]:
@@ -2150,6 +2298,66 @@ class ComputerUseAgent:
                 steps.append({"action": "code_run_tests", "params": {"path": target_p, "runner": runner}, "description": f"تشغيل {runner} والتحقق"})
             return steps
 
+        # Pattern 3b: Resuming / continuing prior researches or documents (never overwrite original!)
+        if details.get("is_continuation"):
+            return _build_continuation_plan_steps(self, goal, details)
+
+        # Pattern 3c: Multi-clause or >50 page deep research -> reuse generated .docx/.pdf without overwriting
+        low = goal.lower()
+        wants_dr_multi = any(
+            k in norm
+            for k in (
+                "بحث عميق", "بحث شامل", "بحث كامل", "بحث طويل", "دراسه", "دراسة",
+                "مصادر", "مراجع", "مواقع كتير", "deep research",
+            )
+        ) or (details.get("target_pages") or 0) >= 5
+        if wants_dr_multi and not details.get("is_coding"):
+            dr_multi_params: dict[str, Any] = {"query": goal}
+            if details.get("target_pages"):
+                dr_multi_params["target_pages"] = details["target_pages"]
+            if details.get("min_pages"):
+                dr_multi_params["min_pages"] = details["min_pages"]
+            if details.get("font_size"):
+                dr_multi_params["font_size"] = details["font_size"]
+            if details.get("include_images") is not None:
+                dr_multi_params["include_images"] = details["include_images"]
+            if details.get("target_sources"):
+                dr_multi_params["sources_count"] = details["target_sources"]
+            if details.get("exact_sources_limit"):
+                dr_multi_params["exact_sources_limit"] = details["exact_sources_limit"]
+            if details.get("output_format"):
+                dr_multi_params["out_format"] = details["output_format"]
+            dr_steps: list[dict[str, Any]] = [
+                {
+                    "action": "deep_research",
+                    "params": dr_multi_params,
+                    "description": "رحلة بحث عميق متدرجة وتصدير الملف الكامل",
+                }
+            ]
+            out_fmt = str(details.get("output_format") or "").strip().lower()
+            if out_fmt == "pdf" or ("pdf" in low or "بي دي اف" in norm):
+                dr_steps.append(
+                    {
+                        "action": "pdf_design",
+                        "params": {"topic": goal, "content": "{{LAST_RESEARCH}}", "reuse_research_file": True},
+                        "description": "تصدير أو فتح ملف PDF البحثي الكامل أمامك",
+                    }
+                )
+            elif out_fmt == "docx" or any(k in norm for k in ("وورد", "word", "مستند", "تقرير", "صفحه", "صفحة", "صفحات", "ورقه", "ورقة", "ورقات")):
+                dr_steps.append(
+                    {
+                        "action": "word_design",
+                        "params": {
+                            "topic": goal,
+                            "content": "{{LAST_RESEARCH}}",
+                            "reuse_research_file": True,
+                            "font_size": details.get("font_size"),
+                        },
+                        "description": "فتح أو إنشاء مستند Word البحثي الكامل أمامك",
+                    }
+                )
+            return dr_steps
+
         # Pattern 4: Sequential clause-by-clause decomposition
         clauses = details.get("clauses") or []
         if len(clauses) >= 2:
@@ -2282,6 +2490,14 @@ class ComputerUseAgent:
                     "description": "توليد فيديو HD بالذكاء الاصطناعي وحفظه وتشغيله",
                 }
             ]
+
+        if details.get("is_continuation") and not details.get("is_coding"):
+            return _build_continuation_plan_steps(
+                self,
+                goal,
+                details,
+                outputs_dir=getattr(settings, "outputs_dir", None),
+            )
 
         simple_app = _detect_simple_app_open(goal)
         if simple_app:
@@ -2470,7 +2686,7 @@ class ComputerUseAgent:
                     },
                     {
                         "action": "pdf_design",
-                        "params": {"topic": goal, "content": "{{LAST_RESEARCH}}"},
+                        "params": {"topic": goal, "content": "{{LAST_RESEARCH}}", "reuse_research_file": True},
                         "description": "تصدير البحث المنسق في ملف PDF وفتحه قدامك",
                     },
                 ]
@@ -2517,7 +2733,7 @@ class ComputerUseAgent:
                     },
                     {
                         "action": "word_design",
-                        "params": {"topic": goal, "content": "{{LAST_RESEARCH}}"},
+                        "params": {"topic": goal, "content": "{{LAST_RESEARCH}}", "reuse_research_file": True, "font_size": details.get("font_size")},
                         "description": "كتابة وتنسيق النتائج والمصادر جوه Microsoft Word",
                     },
                 ]
@@ -2699,7 +2915,8 @@ class ComputerUseAgent:
             '- {"action": "word_design", "params": {"topic": "..."}, "description": "بناء وفتح مستند Word احترافي"}\n'
             '- {"action": "excel_design", "params": {"topic": "...", "content": "..."}, "description": "إنشاء وفتح ملف Excel منسق (.xlsx)"}\n'
             '- {"action": "pdf_design", "params": {"topic": "...", "content": "..."}, "description": "إنشاء وفتح ملف PDF منسق"}\n'
-            '- {"action": "deep_research", "params": {"query": "...", "target_pages": 10}, "description": "بحث عميق عبر عدة مصادر حقيقية وكتابة تقرير موثق حتى 100 صفحة"}\n'
+            '- {"action": "deep_research", "params": {"query": "...", "target_pages": 10, "continue_from": "", "extend_pages": null}, "description": "بحث عميق عبر عدة مصادر حقيقية وكتابة تقرير موثق حتى 300 صفحة مع إمكانية استكمال ملف سابق"}\n'
+            '- {"action": "continue_document", "params": {"existing_path": "", "hint": "", "instruction": "...", "extend_pages": null}, "description": "استكمال ملف أو بحث سابق وإضافة فصول وصفحات جديدة دون مسح المحتوى الأصلي"}\n'
             '- {"action": "format_document", "params": {"goal": "..."}, "description": "تنسيق مستند Word المفتوح أو المحدد (فونت/محاذاة/عناوين/جداول)"}\n'
             '- {"action": "chrome_google_search", "params": {"query": "..."}, "description": "فتح Google Chrome والبحث واستخلاص النتائج"}\n'
             '- {"action": "open_any", "params": {"target": "..."}, "description": "فتح أي برنامج أو مجلد أو ملف"}\n'
@@ -2731,7 +2948,7 @@ class ComputerUseAgent:
             '- {"action": "verify_file", "params": {"path": "...", "contains": ""}, "description": "التحقق الحقيقي من وجود الملف ومحتواه على القرص"}\n'
             '- {"action": "verify_window", "params": {"title": "..."}, "description": "التحقق من أن نافذة التطبيق مفتوحة وظاهرة"}\n'
             '- {"action": "verify_command", "params": {"command": "...", "contains": ""}, "description": "التحقق من حالة النظام بأمر PowerShell"}\n'
-            '- {"action": "run_skill", "params": {"skill_id": "...", "args": {"input": "..."}}, "description": "تشغيل أي مهارة من الـ 153 مهارة المتاحة"}\n'
+            '- {"action": "run_skill", "params": {"skill_id": "...", "args": {"input": "..."}}, "description": f"تشغيل أي مهارة من الـ {self.skills.count} مهارة المتاحة"}\n'
             '- {"action": "read_file", "params": {"path": "..."}, "description": "..."}\n'
             '- {"action": "list_dir", "params": {"path": "..."}, "description": "..."}\n'
             '- {"action": "write_file", "params": {"path": "...", "content": "..."}, "description": "..."}\n'
@@ -2750,7 +2967,7 @@ class ComputerUseAgent:
         )
         valid_actions = {
             "visual_loop", "coding_loop", "generate_image", "generate_video", "paint_draw", "game_key_hold", "game_mouse_move",
-            "photoshop_design", "powerpoint_design", "word_design", "excel_design", "pdf_design", "deep_research",
+            "photoshop_design", "powerpoint_design", "word_design", "excel_design", "pdf_design", "deep_research", "continue_document",
             "format_document", "chrome_google_search", "open_any", "open_last_artifact", "type_active_doc", "app_integrate", "focus_window",
             "open_or_fallback_app", "download_file", "install_app", "camera_capture",
             "open_url", "wait", "type_text", "type_table", "press_keys", "mouse_move",
@@ -3231,12 +3448,49 @@ class ComputerUseAgent:
                 dr_kwargs["min_pages"] = int(params["min_pages"])
             if "exact_sources_limit" in sig_params and params.get("exact_sources_limit") is not None:
                 dr_kwargs["exact_sources_limit"] = int(params["exact_sources_limit"])
+            if "outputs_dir" in sig_params and getattr(settings, "outputs_dir", ""):
+                dr_kwargs["outputs_dir"] = Path(settings.outputs_dir)
+            cont_from = str(params.get("continue_from") or "").strip()
+            if (not cont_from or not Path(cont_from).exists()) and params.get("is_continuation"):
+                cont_from = self._find_latest_continuable_document(
+                    hint=str(params.get("hint") or ""),
+                    outputs_dir=getattr(settings, "outputs_dir", None),
+                )
+            if "continue_from" in sig_params and cont_from and Path(cont_from).exists():
+                dr_kwargs["continue_from"] = cont_from
+            elif "continue_from" in sig_params and params.get("hint") and any(sep in str(params["hint"]) for sep in ("\\", "/")):
+                dr_kwargs["continue_from"] = str(params["hint"])
+            if "extend_pages" in sig_params and params.get("extend_pages") is not None:
+                dr_kwargs["extend_pages"] = int(params["extend_pages"])
             fmt_req = str(params.get("out_format") or "").strip().lower()
             if "output_formats" in sig_params and fmt_req in {"docx", "pdf", "md"}:
-                dr_kwargs["output_formats"] = (fmt_req,)
+                dr_kwargs["output_formats"] = (fmt_req,) if fmt_req == "md" else (fmt_req, "md")
             elif "out_format" in sig_params and fmt_req:
                 dr_kwargs["out_format"] = fmt_req
             dr_res = await run_deep_research(q, **dr_kwargs)
+            if cont_from and Path(cont_from).exists() and "continue_from" not in sig_params:
+                extra_md = str(dr_res.get("report") or dr_res.get("text") or "").strip()
+                if extra_md:
+                    cont_res = await continue_existing_document(
+                        cont_from,
+                        q,
+                        new_markdown=extra_md,
+                        extend_pages=params.get("extend_pages"),
+                        settings=settings,
+                        router=self.router,
+                        hub=self.hub,
+                        open_visible=False,
+                        font_size=params.get("font_size"),
+                    )
+                    if cont_res.get("ok") and cont_res.get("path"):
+                        ext_c = Path(str(cont_res["path"])).suffix.lower()
+                        if ext_c == ".docx":
+                            dr_res["docx_path"] = str(cont_res["path"])
+                        elif ext_c == ".pdf":
+                            dr_res["pdf_path"] = str(cont_res["path"])
+                        elif ext_c == ".md":
+                            dr_res["md_path"] = str(cont_res["path"])
+                        dr_res["path"] = str(cont_res["path"])
             self._last_research_meta = dict(dr_res) if isinstance(dr_res, dict) else {}
             self._last_research_text = str(dr_res.get("report") or dr_res.get("text") or "").strip()
             for pk in ("docx_path", "pdf_path", "output_path", "path"):
@@ -3247,7 +3501,7 @@ class ComputerUseAgent:
                 if dr_res.get(pk) and Path(str(dr_res[pk])).exists():
                     self._record_media_artifact(k_art, str(dr_res[pk]), title=q[:80], prompt=q)
             if not self._last_research_text:
-                raise RuntimeError("لم يرجع البحث العميق أي محتوى")
+                raise RuntimeError(str(dr_res.get("error") or "لم يرجع البحث العميق أي محتوى"))
             return (
                 f"اكتمل البحث العميق من {dr_res.get('sources_count', 0)} مصادر مختلفة "
                 f"({len(self._last_research_text)} حرف):\n{self._last_research_text[:500]}"
@@ -3449,9 +3703,14 @@ class ComputerUseAgent:
         if action == "pdf_design":
             from workspace.outputs_gen import generate_artifact_file
 
-            existing_pdf = str(self._last_research_meta.get("pdf_path") or "")
+            existing_pdf = str(
+                self._last_research_meta.get("pdf_path")
+                or (self._last_research_meta.get("files") or {}).get("pdf")
+                or ""
+            )
             if existing_pdf and Path(existing_pdf).exists() and Path(existing_pdf).stat().st_size > 200:
                 self._last_output_path = existing_pdf
+                self._record_media_artifact("pdf", existing_pdf, title=str(params.get("topic") or "PDF Document")[:80])
                 if bool(params.get("visible", True)) and sys.platform == "win32" and hasattr(os, "startfile"):
                     try:
                         os.startfile(existing_pdf)
@@ -3465,12 +3724,32 @@ class ComputerUseAgent:
             if not raw_content:
                 raw_content = self._last_research_text or str(params.get("topic") or "ملف بحث")
             topic_title = str(params.get("topic") or "بحث سوني").strip()
+
+            if params.get("append_mode") and params.get("existing_path") and Path(str(params["existing_path"])).exists():
+                c_res = await continue_existing_document(
+                    str(params["existing_path"]),
+                    topic_title,
+                    new_markdown=(raw_content if raw_content != topic_title else ""),
+                    extend_pages=params.get("extend_pages"),
+                    settings=settings,
+                    router=self.router,
+                    hub=self.hub,
+                    open_visible=bool(params.get("visible", True)),
+                    font_size=params.get("font_size"),
+                )
+                if not c_res.get("ok"):
+                    raise RuntimeError(str(c_res.get("text") or "فشل استكمال ملف PDF"))
+                self._last_output_path = str(c_res.get("path") or params["existing_path"])
+                self._record_media_artifact("pdf", self._last_output_path, title=topic_title[:80])
+                return str(c_res.get("text") or f"تم استكمال ملف PDF: {self._last_output_path}")
+
             out_dir = Path(settings.outputs_dir) if settings.outputs_dir else get_outputs_dir()
             pdf_path, _folder = await asyncio.to_thread(
                 generate_artifact_file, topic_title[:60], "pdf", raw_content, out_dir
             )
             self._last_output_path = pdf_path
-            if sys.platform == "win32" and hasattr(os, "startfile"):
+            self._record_media_artifact("pdf", pdf_path, title=topic_title[:80])
+            if bool(params.get("visible", True)) and sys.platform == "win32" and hasattr(os, "startfile"):
                 try:
                     os.startfile(pdf_path)
                 except Exception:
@@ -3478,9 +3757,14 @@ class ComputerUseAgent:
             return f"عملتلك ملف PDF منسق وفتحته قدامك: {pdf_path}"
 
         if action == "word_design":
-            existing_docx = str(self._last_research_meta.get("docx_path") or "")
+            existing_docx = str(
+                self._last_research_meta.get("docx_path")
+                or (self._last_research_meta.get("files") or {}).get("docx")
+                or ""
+            )
             if existing_docx and Path(existing_docx).exists() and Path(existing_docx).stat().st_size > 200:
                 self._last_output_path = existing_docx
+                self._record_media_artifact("docx", existing_docx, title=str(params.get("topic") or "Word Document")[:80])
                 if bool(params.get("visible", True)) and sys.platform == "win32" and hasattr(os, "startfile"):
                     try:
                         os.startfile(existing_docx)
@@ -3493,6 +3777,14 @@ class ComputerUseAgent:
                 raw_content = raw_content.replace("{{LAST_RESEARCH}}", self._last_research_text or "")
             if not raw_content:
                 raw_content = self._last_research_text or ""
+
+            ext_target = str(params.get("existing_path") or "").strip()
+            if (not ext_target or not Path(ext_target).exists()) and params.get("append_mode"):
+                ext_target = self._find_latest_continuable_document(
+                    hint=str(params.get("hint") or ""),
+                    outputs_dir=getattr(settings, "outputs_dir", None),
+                )
+
             wd_sig = inspect.signature(write_word_document).parameters
             wd_kwargs: dict[str, Any] = {
                 "research_text": raw_content,
@@ -3503,6 +3795,10 @@ class ComputerUseAgent:
             }
             if "font_size" in wd_sig and params.get("font_size"):
                 wd_kwargs["font_size"] = float(params["font_size"])
+            if "append_mode" in wd_sig and params.get("append_mode"):
+                wd_kwargs["append_mode"] = True
+            if "existing_path" in wd_sig and ext_target:
+                wd_kwargs["existing_path"] = ext_target
             wd_res = await write_word_document(
                 str(params.get("topic") or params.get("title") or ""),
                 **wd_kwargs,
@@ -3513,6 +3809,35 @@ class ComputerUseAgent:
             if not wd_res.get("ok"):
                 raise RuntimeError(str(wd_res.get("text") or "فشل إنشاء مستند Word"))
             return str(wd_res.get("text") or "تم إنشاء مستند Word")
+
+        if action == "continue_document":
+            target_doc = str(params.get("existing_path") or "").strip()
+            if not target_doc or not Path(target_doc).exists():
+                target_doc = self._find_latest_continuable_document(
+                    hint=str(params.get("hint") or ""),
+                    outputs_dir=getattr(settings, "outputs_dir", None),
+                )
+            if not target_doc or not Path(target_doc).exists():
+                return "ملقيتش ملف أو بحث سابق أكمّل عليه — حددي مسار الملف أو اعملي بحث الأول."
+            instr = str(params.get("instruction") or params.get("topic") or self._current_goal or "").strip()
+            cont_res = await continue_existing_document(
+                target_doc,
+                instr,
+                new_markdown=str(params.get("new_markdown") or ""),
+                extend_pages=params.get("extend_pages"),
+                settings=settings,
+                router=self.router,
+                hub=self.hub,
+                open_visible=bool(params.get("visible", True)),
+                font_size=params.get("font_size"),
+            )
+            if not cont_res.get("ok"):
+                return f"تعذر استكمال الملف: {cont_res.get('text', '')}"
+            out_p = str(cont_res.get("path") or target_doc)
+            self._last_output_path = out_p
+            ext_k = Path(out_p).suffix.lstrip(".").lower() or "docx"
+            self._record_media_artifact(ext_k, out_p, title=str(cont_res.get("title") or Path(out_p).stem)[:80])
+            return str(cont_res.get("text") or f"تم استكمال الملف وحفظه في {out_p}")
 
         if action == "open_any":
             tgt = _normalize_intl_target(str(params.get("target") or params.get("app") or "").strip())

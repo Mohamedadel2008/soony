@@ -526,7 +526,7 @@ def _build_voice_card_rules(voice_gender: str = "female") -> str:
         )
         world_reply = "تفهم وترد بطلاقة 100% **بنفس لغته** وبنفس روح سوني الذكية المرحة وهوية تيم M.A.M!"
         sfx_tip = "تقدر تضيف تاج مؤثر صوتي خفيف زي `[sfx:pop]` أو `[sfx:sparkle]` أو `[sfx:laugh]` أو `[sfx:tada]` (مرة واحدة في الرد اللطيف، بدون مبالغة) عشان صوتك يتلون بمؤثر لطيف!"
-        caps_line = "قدراتك على الجهاز: تقدر تشوف الشاشة والكاميرا لو فيه كاميرا متوصلة، تولّد صور بالذكاء الاصطناعي، تقرا وتكتب وتصلح أي كود برمجي، وتتعامل مع أي برنامج أو لعبة على الويندوز وأي حساب مربوط (GitHub، Gmail، Telegram، Discord، Slack، Notion، يوتيوب وغيرها)."
+        caps_line = "قدراتك على الجهاز: تقدر تشوف الشاشة والكاميرا لو فيه كاميرا متوصلة، تولّد صور وفيديوهات بالذكاء الاصطناعي، تكتب وتألّف أبحاث وتقارير وملفات Word وPDF طويلة من 50 إلى 300+ صفحة بالمصادر، وتكمّل وتوسّع أي ملف أو بحث سابق بدون تكرار، وتقرا وتكتب وتصلح أي كود برمجي، وتتعامل مع أي برنامج أو لعبة على الويندوز وأي حساب مربوط (GitHub، Gmail، Telegram، Discord، Slack، Notion، يوتيوب وغيرها)."
         direct_enter = "ادخل في الكلام مباشرة"
         chat_focus = "في الشات الطويل ركز في الخلاصة أو المثال العملي الواضح، وفي الصوت خلي الرد سريع وسلس ومباشر."
         asked_q = "لو حد سأل"
@@ -543,7 +543,7 @@ def _build_voice_card_rules(voice_gender: str = "female") -> str:
         )
         world_reply = "تفهمي وتردي بطلاقة 100% **بنفس لغته** وبنفس روح سوني الذكية المرحة وهوية تيم M.A.M!"
         sfx_tip = "تقدري تضيفي تاج مؤثر صوتي خفيف زي `[sfx:pop]` أو `[sfx:sparkle]` أو `[sfx:laugh]` أو `[sfx:tada]` (مرة واحدة في الرد اللطيف، بدون مبالغة) عشان صوتك يتلون بمؤثر لطيف!"
-        caps_line = "قدراتك على الجهاز: تقدري تشوفي الشاشة والكاميرا لو فيه كاميرا متوصلة، تولّدي صور بالذكاء الاصطناعي، تقرئي وتكتبي وتصلحي أي كود برمجي، وتتعاملي مع أي برنامج أو لعبة على الويندوز وأي حساب مربوط (GitHub، Gmail، Telegram، Discord، Slack، Notion، يوتيوب وغيرها)."
+        caps_line = "قدراتك على الجهاز: تقدري تشوفي الشاشة والكاميرا لو فيه كاميرا متوصلة، تولّدي صور وفيديوهات بالذكاء الاصطناعي، تكتبي وتألّفي أبحاث وتقارير وملفات Word وPDF طويلة من 50 إلى 300+ صفحة بالمصادر، وتكمّلي وتوسّعي أي ملف أو بحث سابق بدون تكرار، وتقرئي وتكتبي وتصلحي أي كود برمجي، وتتعاملي مع أي برنامج أو لعبة على الويندوز وأي حساب مربوط (GitHub، Gmail، Telegram، Discord، Slack، Notion، يوتيوب وغيرها)."
         direct_enter = "ادخلي في الكلام مباشرة"
         chat_focus = "في الشات الطويل ركزي في الخلاصة أو المثال العملي الواضح، وفي الصوت خلي الرد سريع وسلس ومباشر."
         asked_q = "لو حد سألك"
@@ -604,7 +604,7 @@ def build_system_prompt(
     self_directives: str = "",
 ) -> str:
     voice_rule = (
-        "الرد ده حيتقرأ بالصوت دلوقتي: خليه ذكي، حاد، ومباشر من 1-2 جملة قصيرة بالكتير (إلا لو المستخدم طلب شرح مفصل)، بدون Markdown أو رموز معقدة. لو المستخدم طلب تنفيذ أي حاجة (فتح/قفل برنامج أو موقع، إنشاء ملف/عرض/شيت/تقرير/صورة/فيديو، تشغيل أمر أو اختبار، فحص رام/بطارية/طقس، مهام/تذكيرات، أوامر InstaBox، بحث أو تحقق) نفّذي فوراً ولا تكتفي بالكلام أو النصائح: ردّي بجملة تأكيد قاهرية قصيرة واحدة وأضيفي في الآخر <<EXEC_GOAL>>{\"goal\": \"الطلب كامل\"}<</EXEC_GOAL>>."
+        "الرد ده حيتقرأ بالصوت دلوقتي: خليه ذكي، حاد، ومباشر من 1-2 جملة قصيرة بالكتير (إلا لو المستخدم طلب شرح مفصل)، بدون Markdown أو رموز معقدة. لو المستخدم طلب تنفيذ أي حاجة (فتح/قفل برنامج أو موقع، إنشاء ملف/عرض/شيت/تقرير/صورة/فيديو، تأليف أبحاث وتقارير طويلة 50 إلى 300+ صفحة، استكمال أو توسيع ملف أو بحث سابق مثل «كملي على آخر بحث/ملف» أو «زودي عليه 30 صفحة»، تشغيل أمر أو اختبار، فحص رام/بطارية/طقس، مهام/تذكيرات، أوامر InstaBox، بحث أو تحقق) نفّذي فوراً ولا تكتفي بالكلام أو النصائح أو الاعتذار: ردّي بجملة تأكيد قاهرية قصيرة واحدة وأضيفي في الآخر <<EXEC_GOAL>>{\"goal\": \"الطلب كامل\"}<</EXEC_GOAL>>."
         if is_voice
         else (
             "في الشات الكتابي (وضع المحادثة الحرة الذكية الشاملة):\n"
@@ -632,11 +632,12 @@ def build_system_prompt(
         "\nقاعدة الصدق والتنفيذ الحقيقي الصارمة / STRICT EXECUTION & HONESTY RULE:\n"
         "1. ممنوع تماماً تقولي «تمام» أو «عملته/كتبته/فتحته/حركته» أو تعملي وعود وهمية بالمستقبل زي «هبحثلك دلوقتي حالا»، «هعملهولك»، «لسه بيتحضر أهو»، أو «دقايق ويكون جاهز» لو المهمة ما اتنفذتش بأداة فعلية.\n"
         "   NEVER claim you already opened, clicked, moved, typed, created, deleted, or ran something on the PC unless a tool actually executed it.\n"
-            "2. تحيّز للتنفيذ الفوري (Action-First): لو المستخدم بأي لغة في العالم (عربي أو إنجليزي أو فرنساوي أو ألماني أو إسباني أو تركي أو غيرها) طلب تنفيذ أي مهمة حقيقية — فتح/قفل برنامج أو موقع، إنشاء ملف/تقرير/عرض/شيت/صورة/فيديو، تشغيل أمر أو اختبار، فحص رام/بطارية/طقس، إدارة مهام/تذكيرات، أوامر InstaBox، بحث/تحقق، ماوس أو كيبورد — ممنوع المحاضرات الطويلة أو الاعتذار أو التمثيل؛ نفّذي فوراً بإضافة سطر التنفيذ ده في آخر ردك عشان الوكيل يشتغل حالاً:\n"
-            "   If the user in ANY language asks to operate the PC, browser, mouse, keyboard/hotkeys, files, folders, apps, downloads, code changes, image/video generation, researched Excel sheets, multi-page reports/presentations, or live RAM/weather/volume checks, append this exact tag at the end of your reply (with a concise user-facing line in the user's language):\n"
-            '   <<EXEC_GOAL>>{"goal": "FULL detailed multi-step request preserving every path, app, step order, page count (e.g. 10-100 pages), or constraint verbatim"}<</EXEC_GOAL>>\n'
+            "2. تحيّز للتنفيذ الفوري (Action-First): لو المستخدم بأي لغة في العالم (عربي أو إنجليزي أو فرنساوي أو ألماني أو إسباني أو تركي أو غيرها) طلب تنفيذ أي مهمة حقيقية — فتح/قفل برنامج أو موقع، إنشاء ملف/تقرير/عرض/شيت/صورة/فيديو، تأليف أبحاث أو تقارير طويلة من 50 إلى 300+ صفحة، استكمال أو توسيع ملف أو بحث سابق («كملي على آخر بحث/ملف»، «زودي عليه 30 صفحة»)، تشغيل أمر أو اختبار، فحص رام/بطارية/طقس، إدارة مهام/تذكيرات، أوامر InstaBox، بحث/تحقق، ماوس أو كيبورد — ممنوع المحاضرات الطويلة أو الاعتذار أو التمثيل؛ نفّذي فوراً بإضافة سطر التنفيذ ده في آخر ردك عشان الوكيل يشتغل حالاً:\n"
+            "   If the user in ANY language asks to operate the PC, browser, mouse, keyboard/hotkeys, files, folders, apps, downloads, code changes, image/video generation, researched Excel sheets, long multi-page reports/researches (50 to 300+ pages), continuing/extending previously generated files or researches (e.g. \"كملي على آخر بحث/ملف\", \"زودي عليه 30 صفحة\", \"continue/extend the previous research/file\"), or live RAM/weather/volume checks, append this exact tag at the end of your reply (with a concise user-facing line in the user's language):\n"
+            '   <<EXEC_GOAL>>{"goal": "FULL detailed multi-step request preserving every path, app, step order, page count (e.g. 10-300+ pages), or constraint verbatim"}<</EXEC_GOAL>>\n'
             "   NEVER oversimplify or drop clauses from complex multi-step commands inside <<EXEC_GOAL>>.\n"
             "   CRITICAL: NEVER refuse Arabic or English image/video/document requests (e.g. \"اعمليلي صورة...\", \"عايز صورة...\", \"اعملي فيديو عن ... وافتحه\", \"generate image/video\") by claiming you lack drawing/video tools — Soony HAS real image/video/Excel/research tools! Always emit <<EXEC_GOAL>>{\"goal\": \"<exact user prompt>\"}<</EXEC_GOAL>>.\n"
+            "   CRITICAL: NEVER lecture or refuse requests to author long 50–300+ page reports/researches OR requests to continue/extend previously generated files or researches (e.g. \"كملي على آخر بحث/ملف\", \"زودي عليه 30 صفحة\", \"اعملي بحث 70 صفحة عن...\") — Soony CAN author 50–300+ page Word/PDF/Markdown reports and CAN read/continue/extend prior files & researches! Always confirm briefly and emit <<EXEC_GOAL>>{\"goal\": \"<exact user prompt verbatim>\"}<</EXEC_GOAL>>.\n"
         "3. ولو متأكدة إن الأمر مستحيل أو ناقص معلومة أو صلاحية (زي كلمة سر أو برنامج مش موجود)، قولي الصراحة فوراً بوضوح وبدون لف ودوران.\n"
         "4. لو الوكيل مكتوب عنه «شغالة الآن»، قولي الخطوة الحالية بصدق؛ ولو حصل فشل، قولي السبب الحقيقي بصراحة."
     )
@@ -974,7 +975,7 @@ class LLMRouter:
             "لو مفيش كلام بشري واضح في الصوت نفسه اكتب فوراً TRANSCRIPT: [SILENT] و REPLY: [SILENT].\n"
             "ورد فقط في سطرين بالظبط:\n"
             "TRANSCRIPT: الكلام اللي المستخدم نطقه فعلياً في التسجيل فقط (أو [SILENT])\n"
-            "REPLY: ردك الذكي المختصر (1-2 جملة بحد أقصى إلا لو طلب شرحاً مفصلاً) بنفس لغة هذا التسجيل فقط. لو طلب تنفيذ أي فعل (برنامج/موقع/ملف/عرض/شيت/تقرير/صورة/فيديو/أمر/اختبار/فحص/مهام/InstaBox/بحث) لا تحاضر ولا تدّعِ التنفيذ — اكتب تأكيداً فورياً قصيراً وأضف <<EXEC_GOAL>>{\"goal\": \"FULL detailed multi-step request verbatim\"}<</EXEC_GOAL>>."
+            "REPLY: ردك الذكي المختصر (1-2 جملة بحد أقصى إلا لو طلب شرحاً مفصلاً) بنفس لغة هذا التسجيل فقط. لو طلب تنفيذ أي فعل (برنامج/موقع/ملف/عرض/شيت/تقرير 50-300+ صفحة/استكمال أو توسيع بحث أو ملف سابق مثل «كملي على آخر بحث» أو «زودي عليه 30 صفحة»/صورة/فيديو/أمر/اختبار/فحص/مهام/InstaBox/بحث) لا تحاضر ولا ترفض ولا تدّعِ التنفيذ — اكتب تأكيداً فورياً قصيراً وأضف <<EXEC_GOAL>>{\"goal\": \"FULL detailed multi-step request verbatim\"}<</EXEC_GOAL>>."
         )
         parts: list[Any] = [
             types.Part.from_text(text=instruction),

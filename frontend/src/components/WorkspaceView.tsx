@@ -16,6 +16,7 @@ import type {
   ClipboardEntry,
   ConnectionState,
   FocusMode,
+  OutputDocumentEntry,
   SoonyOutput,
   SoonyReminder,
   SoonyRoutine,
@@ -26,6 +27,7 @@ import { WorkspaceOverviewPanel } from "./workspace/WorkspaceOverviewPanel";
 import { TasksPanel } from "./workspace/FocusTasksPanel";
 import { RemindersPanel } from "./workspace/RemindersPanel";
 import { OutputsPanel, RoutinesPanel } from "./workspace/OutputsRoutinesPanel";
+import { ContinueDocumentModal } from "./workspace/ContinueDocumentModal";
 import { ActivityPanel, ClipboardPanel } from "./workspace/ClipboardActivityPanel";
 import {
   type ConfirmDeleteRequest,
@@ -70,6 +72,8 @@ export function WorkspaceView({
   const [tasks, setTasks] = useState<SoonyTask[]>([]);
   const [reminders, setReminders] = useState<SoonyReminder[]>([]);
   const [outputs, setOutputs] = useState<SoonyOutput[]>([]);
+  const [outputDocs, setOutputDocs] = useState<OutputDocumentEntry[]>([]);
+  const [overviewExtendDoc, setOverviewExtendDoc] = useState<OutputDocumentEntry | null>(null);
   const [routines, setRoutines] = useState<SoonyRoutine[]>([]);
   const [clipboardItems, setClipboardItems] = useState<ClipboardEntry[]>([]);
   const [activityDays, setActivityDays] = useState<number>(1);
@@ -178,6 +182,17 @@ export function WorkspaceView({
     if (Array.isArray(data)) setOutputs(data);
   }, []);
 
+  const loadOutputDocs = useCallback(async () => {
+    const data = await apiJson<{ documents?: OutputDocumentEntry[] } | OutputDocumentEntry[]>(
+      "/outputs/documents?limit=24"
+    );
+    if (Array.isArray(data)) {
+      setOutputDocs(data);
+    } else if (data && Array.isArray(data.documents)) {
+      setOutputDocs(data.documents);
+    }
+  }, []);
+
   const loadRoutines = useCallback(async () => {
     const data = await apiJson<SoonyRoutine[]>("/routines");
     if (Array.isArray(data)) setRoutines(data);
@@ -211,6 +226,7 @@ export function WorkspaceView({
       loadTasks(),
       loadReminders(),
       loadOutputs(),
+      loadOutputDocs(),
       loadRoutines(),
       loadClipboard(),
       loadActivity(activityDays),
@@ -224,7 +240,7 @@ export function WorkspaceView({
       setHasLoadedOnce(true);
     }
     setInitialLoading(false);
-  }, [loadTasks, loadReminders, loadOutputs, loadRoutines, loadClipboard, loadActivity, loadGmail, activityDays]);
+  }, [loadTasks, loadReminders, loadOutputs, loadOutputDocs, loadRoutines, loadClipboard, loadActivity, loadGmail, activityDays]);
 
   const dirtyWhileHiddenRef = useRef(false);
 
@@ -401,6 +417,7 @@ export function WorkspaceView({
                   tasks={tasks}
                   reminders={reminders}
                   outputs={outputs}
+                  documents={outputDocs}
                   activity={activity}
                   gmailData={gmailData}
                   focusMode={effectiveFocusMode}
@@ -416,6 +433,7 @@ export function WorkspaceView({
                   onSpeakBriefing={() => void speakBriefing()}
                   onRefreshGmail={loadGmail}
                   onSelectSubTab={setSubTab}
+                  onContinueDocument={setOverviewExtendDoc}
                   onShowToast={onShowToast}
                 />
               )}
@@ -446,9 +464,11 @@ export function WorkspaceView({
               {subTab === "outputs" && (
                 <OutputsPanel
                   outputs={outputs}
+                  documents={outputDocs}
                   cardCls={card}
                   inputCls={inputCls}
                   onRefreshOutputs={loadOutputs}
+                  onRefreshDocuments={loadOutputDocs}
                   onRequestDelete={setConfirmDelete}
                   onShowToast={onShowToast}
                 />
@@ -498,6 +518,17 @@ export function WorkspaceView({
         busy={deleting}
         onCancel={() => !deleting && setConfirmDelete(null)}
         onConfirm={() => void handleConfirmDelete()}
+      />
+
+      <ContinueDocumentModal
+        doc={overviewExtendDoc}
+        inputCls={inputCls}
+        onClose={() => setOverviewExtendDoc(null)}
+        onShowToast={onShowToast}
+        onStarted={() => {
+          void loadOutputs();
+          void loadOutputDocs();
+        }}
       />
     </div>
   );

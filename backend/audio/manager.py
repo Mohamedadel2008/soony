@@ -998,6 +998,38 @@ _TURKISH_SOV_CMD_RE = re.compile(
     r"^(?:(?:hey\s+soony|soony|l[üu]tfen)[,\s]+)*\S+(?:\s+\S+){0,4}\s+"
     r"(?:a[çc]|kapat|ba[şs]lat|baslat|indir|y[üu]kle|yukle|sil|ekran\s+g[öo]r[üu]nt[üu]s[üu]\s+al)\s*[!.]*$"
 )
+_CONTINUATION_CMD_RE = re.compile(
+    r"(?:^|\s)(?:"
+    r"(?:ت)?(?:كمل|كملي|كمليلي|كمللي|استكمل|استكملي|تابع|تابعي|واصل|واصلي|زود|زودي|زودلي|زوديلي|وسع|وسعي|وسعلي|وسعيلي|اضف|اضيفي|اضيف|ضيف|ضيفي|ضف|طول|طولي)"
+    r"[^؟?]{0,55}"
+    r"(?:علي(?:ه|ها)?\b|في\s+(?:البحث|الملف|المستند|التقرير)|(?:اخر|آخر)\s*(?:بحث|ملف|مستند|تقرير|واحد)|"
+    r"(?:البحث|الملف|المستند|التقرير|الورقه|الدراسه)|(?:اللي فات|اللي عملناه|اللي عملتيه|اللي كتبتيه)|"
+    r"\d{1,4}\s*(?:صفحه|صفحات|ورقه|ورقات|فصل|فصول)|فصول|فصل\s+جديد|صفحات\s+جديده|docx|pdf|md|txt)"
+    r"|(?:البحث|الملف|المستند|التقرير)\s+(?:اللي فات|السابق|الاخير)[^؟?]{0,40}(?:كمل|كملي|استكمل|استكملي|زود|زودي|وسع|وسعي|ضيف|ضيفي|اضف|اضيفي)"
+    r"|ملف\s+\S+[^؟?]{0,40}(?:زود|زودي|كمل|كملي|وسع|وسعي|اضف|اضيفي|ضيف|ضيفي)"
+    r"|(?:continue|resume|extend|expand|append|keep\s+writing)\b[^?]{0,55}\b(?:last|previous|prior|existing|my|the)?\s*"
+    r"(?:research|report|document|paper|file|chapter|chapters|section|sections|pages?|docx|pdf|md|txt)\b"
+    r"|(?:add|append)\s+\d{1,4}\s+(?:more\s+)?(?:pages?|chapters?|sections?)\b"
+    r")",
+    flags=re.IGNORECASE,
+)
+_LONG_RESEARCH_CMD_RE = re.compile(
+    r"(?:^|\s)(?:"
+    r"(?:اعمل|اعملي|اعمليلي|اعمللي|اكتب|اكتبي|اكتبلي|جهز|جهزي|جهزلي|حضر|حضري|حضرلي|الف|الفي|الفلي|انشئ|انشئي|عايز|عايزه|محتاج|محتاجه|ابحث|ابحثي|دور|دوري|سوي|write|create|make|generate|author|prepare|research)"
+    r"[^؟?]{0,65}"
+    r"(?:\d{1,4}\s*(?:صفحه|صفحات|ورقه|ورقات|ورق|pages?|pp\.?|sheets?)|"
+    r"(?:خمسين|ستين|سبعين|تمانين|ثمانين|تسعين|ميه|مائه|ميتين|تلت\s*ميه|ثلاث\s*مائه)\s*(?:صفحه|صفحات|ورقه|ورقات|ورق))"
+    r"|(?:اعمل|اعملي|اعمليلي|اعمللي|اكتب|اكتبي|اكتبلي|جهز|جهزي|جهزلي|حضر|حضري|حضرلي|الف|الفي|انشئ|انشئي|عايز|عايزه|محتاج|محتاجه)\s+(?:لي\s+|لينا\s+|من\s+)?(?:بحث|دراسه|تقرير|ريبورت|مستند|كتاب|موسوعه)\b"
+    r")",
+    flags=re.IGNORECASE,
+)
+
+
+def _is_continuation_or_long_research(text: str) -> bool:
+    low = _normalize_ar(text)
+    if not low:
+        return False
+    return bool(_CONTINUATION_CMD_RE.search(low) or _LONG_RESEARCH_CMD_RE.search(low))
 
 
 def is_camera_vision_query(text: str) -> bool:
@@ -1108,6 +1140,8 @@ def should_trigger_voice_agent(transcript: str) -> bool:
     clean_q = re.sub(r"^[¡¿\s]+", "", low)
     if _MULTILINGUAL_INTERROGATIVE_RE.search(clean_q) or _ARABIC_INFO_QUESTION_RE.search(clean_q):
         return False
+    if _is_continuation_or_long_research(low):
+        return True
     if "نفذ على الجهاز" in low or "نفذي على الجهاز" in low or "تحكم في الجهاز" in low or "تحكم في الكمبيوتر" in low:
         return True
     if any(
@@ -2396,6 +2430,8 @@ class VoiceManager:
             ok = bool(res.get("ok"))
             raw_msg = str(res.get("message") or ("خلصت المهمة." if ok else "معرفتش أكمل المهمة.")).strip()
             out_path = str(res.get("output_path") or "").strip()
+            if ok and out_path:
+                self.hub.broadcast("workspace_updated", {"kind": "outputs", "path": out_path})
             if ok:
                 summary_msg = raw_msg if out_path in raw_msg or not out_path else f"{raw_msg}\nالملف: {out_path}"
                 voice_say = "خلصتلك المهمة قدامك على الشاشة أهو!"
@@ -2563,7 +2599,14 @@ class VoiceManager:
                 "fix ",
             )
         )
-        matched_skill = None if is_repair_goal else (self.agent.skills.match_natural_goal(text) if self.agent else None)
+        is_long_or_continue = _is_continuation_or_long_research(text)
+        matched_skill = (
+            None
+            if (is_repair_goal or is_long_or_continue)
+            else (self.agent.skills.match_natural_goal(text) if self.agent else None)
+        )
+        if matched_skill and matched_skill[0] in {"document.continue", "agent.deep_research", "web.deep_research"}:
+            matched_skill = None
         if matched_skill and self.agent:
             skill_id, skill_args = matched_skill
             spec = self.agent.skills.get_spec(skill_id)

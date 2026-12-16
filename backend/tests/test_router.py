@@ -439,3 +439,17 @@ async def test_v1415_fast_voice_hedge_under_1500ms_and_action_prompt(
     hub.close()
 
 
+def test_v1416_router_long_research_and_continuation_prompt() -> None:
+    cfg = SoonySettings(voice_gender="female", persona="friendly-egyptian", user_name="محمد")
+    prompt = build_system_prompt(
+        cfg,
+        is_voice=True,
+        has_screen=False,
+        user_prompt="كملي على آخر بحث وزودي عليه 30 صفحة",
+    )
+    assert "50" in prompt and "300+" in prompt
+    assert "كملي على آخر بحث" in prompt or "استكمال" in prompt
+    assert "<<EXEC_GOAL>>" in prompt
+    assert "بصيغة المؤنث" in prompt
+
+

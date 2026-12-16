@@ -403,3 +403,17 @@ export interface AppUpdateInfo {
   repo?: string;
   message: string;
 }
+
+export interface OutputDocumentEntry {
+  name: string;
+  stem?: string;
+  title?: string;
+  path: string;
+  ext: string;
+  kind?: string;
+  size_kb: number;
+  estimated_pages: number;
+  mtime: number;
+  modified_at?: string;
+  media_url?: string;
+}

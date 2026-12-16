@@ -6,6 +6,7 @@ import type {
   AgentLastResult,
   AgentPlanState,
   ConnectionState,
+  OutputDocumentEntry,
   SoonyPhase,
   SoonySettings,
   SystemHealth,
@@ -75,6 +76,7 @@ export function HomeView({
   onShowToast,
 }: Props) {
   const [affordance, setAffordance] = useState<WorkspaceAffordanceState | null>(null);
+  const [recentDocs, setRecentDocs] = useState<OutputDocumentEntry[]>([]);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date>(() => new Date());
   const [nowClock, setNowClock] = useState<string>(() => formatArabicTime());
   const [refreshing, setRefreshing] = useState(false);
@@ -93,9 +95,25 @@ export function HomeView({
     }
   }, []);
 
+  const loadRecentDocs = useCallback(async () => {
+    try {
+      const d = await apiJson<{ documents?: OutputDocumentEntry[] } | OutputDocumentEntry[]>(
+        "/outputs/documents?limit=4"
+      );
+      if (Array.isArray(d)) {
+        setRecentDocs(d);
+      } else if (d && Array.isArray(d.documents)) {
+        setRecentDocs(d.documents);
+      }
+    } catch {
+      // Documents endpoint may be unavailable during early startup or mocked tests
+    }
+  }, []);
+
   // Pause 30s background polling & clock ticks while tab/window is hidden (#31)
   useEffect(() => {
     void loadAffordances();
+    void loadRecentDocs();
     const tick = () => {
       if (typeof document !== "undefined" && document.hidden) return;
       setNowClock(formatArabicTime());
@@ -113,14 +131,14 @@ export function HomeView({
       clearInterval(iv);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [loadAffordances]);
+  }, [loadAffordances, loadRecentDocs]);
 
   const handleManualRefresh = useCallback(async () => {
     if (refreshing) return;
     setRefreshing(true);
     setLoadError(null);
     try {
-      await Promise.all([loadAffordances(), onRefreshHealth()]);
+      await Promise.all([loadAffordances(), loadRecentDocs(), onRefreshHealth()]);
       setLastUpdatedAt(new Date());
       setNowClock(formatArabicTime());
       onShowToast?.("تم تحديث حالة سوني والمقترحات ✓");
@@ -131,7 +149,7 @@ export function HomeView({
     } finally {
       setRefreshing(false);
     }
-  }, [refreshing, loadAffordances, onRefreshHealth, onShowToast]);
+  }, [refreshing, loadAffordances, loadRecentDocs, onRefreshHealth, onShowToast]);
 
   const isDark = isDarkTheme(settings?.theme);
   const isVoid = isVoidTheme(settings?.theme);
@@ -172,6 +190,8 @@ export function HomeView({
           agentLastResult={agentLastResult}
           agentClarification={agentClarification}
           affordance={affordance}
+          recentDocs={recentDocs}
+          onRefreshDocs={loadRecentDocs}
           onRunAgent={onRunAgent}
           onCancelAgent={onCancelAgent}
           onDismissAgentResult={onDismissAgentResult}
