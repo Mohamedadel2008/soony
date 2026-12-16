@@ -2,7 +2,7 @@
 
 Soony is an Egyptian-Arabic-first desktop AI assistant built with **Electron + React + Tailwind CSS** and a **Python (`FastAPI` + `uv` / PyInstaller)** backend.
 
-- **Current Version:** tracked in [VERSION](VERSION) (`1.4.8`)
+- **Current Version:** tracked in [VERSION](VERSION) (`1.4.14`)
 
 ---
 
@@ -12,7 +12,8 @@ Soony is an Egyptian-Arabic-first desktop AI assistant built with **Electron + R
 - **3-Speed Hybrid AI Router (`fast` / `balanced` / `deep`):** Automatic complexity-based routing across **Google Gemini**, **Groq**, **OpenRouter**, and on-demand local **Ollama** (`keep_alive=0`).
 - **Screen Intelligence & Privacy:** Active multi-monitor capture, Region Crop overlay, Silent Ask (`Alt+Shift+S`), Incognito mode (`Ctrl+Shift+P`), and automatic window/process Privacy Blacklist.
 - **Workspace Hub & 2D Memory Map:** Startup briefing, tasks, spoken reminders (edge-glow + notification + TTS), document/media generation (`.docx`, `.xlsx`, `.pptx`, `.pdf`, `.png`, `.mp4`), routines, local 30-day activity tracking, `Ctrl+K` command palette, and interactive 2D memory graph.
-- **PC Automation & 169 Deterministic Skills:** System diagnostics, window management, browser CDP automation, deep web research, and Islamic knowledge retrieval — guarded by explicit `SafetyGate` confirmations.
+- **PC Automation & 172 Deterministic Skills:** System diagnostics, window management, browser CDP automation, deep web research, deterministic Arabic/English `decide_search` routing, **InstaBox Cloud Linux Sandboxes** (`accounts.instabox_boxes`, `accounts.instabox_exec`, `accounts.instabox_create`), and Islamic knowledge retrieval — guarded by explicit `SafetyGate` confirmations.
+- **Fast Cairo Streaming TTS & Offline Gemini Voice Pack:** Sub-second streaming via `gemini-3.8-flash-tts` / `gemini-3.1-flash-tts-preview` (`Leda` female / `Achird` male), automatic timeout cooldowns, bundled pre-rendered offline Gemini voice pack (`backend/assets/gemini_voice_pack/`), `Edge TTS`, and local `Piper ONNX` fallback.
 - **Database Backup & Self-Learning:** Full SQLite + settings `.zip` export/restore and budget-capped daily self-learning cycles.
 
 ---
@@ -84,6 +85,16 @@ Soony is an Egyptian-Arabic-first desktop AI assistant built with **Electron + R
 4. Standard OS app data directory (`%LOCALAPPDATA%\Soony\data` on Windows; `$XDG_DATA_HOME/soony` or `~/.local/share/soony` on POSIX).
 
 User settings (`settings.json`), logs (`logs/soony.log`), outputs (`outputs/`), and the SQLite database (`soony.db`) live inside that resolved data directory.
+
+### Key Audio, AI & Cloud Sandbox Settings
+
+| Setting / Account | Default / Location | Description |
+| --- | --- | --- |
+| `tts_engine` | `"auto"` (`settings.json`) | `"auto"` (Bundled Gemini Pack -> Live Gemini TTS -> Edge -> Piper), `"gemini"`, `"edge"`, or `"piper"`. |
+| `voice_gender` / `gemini_tts_voice` | `"female"` / `"Leda"` | Gender-paired Cairo persona (`Leda` + `ar-EG-SalmaNeural` + `arabic-female`, or `Achird` + `ar-EG-ShakirNeural` + `arabic-kareem`). |
+| `voice_style` / `tts_rate` / `tts_pitch` | `"soft-lively"` / `"+6%"` / `"+2Hz"` | Dynamic Cairo vocal warmth, speed, and pitch offsets with live `/audio/test-voice` & offline demo presets. |
+| **InstaBox Cloud Account** | DPAPI-encrypted in `soony.db` (`provider="instabox"`) or `INSTABOX_API_KEY` | Connects to `https://api.instabox.sh/v1` (`X-API-Key: ibk_...`) via **Settings -> Connected Accounts Hub** (`ربط الحسابات`). Powers `accounts.instabox_boxes`, `accounts.instabox_exec`, and `accounts.instabox_create`. |
+| **Remote Server Sync (`soony`)** | `/data/workspace/Soony` on InstaBox | Canonical Linux cloud deployment & CI sandbox synced directly from `origin/main` after every GitHub push. |
 
 ---
 

@@ -27,3 +27,8 @@ description: Core correctness, media/file validation, cache invalidation, and bu
 
 7. **Immediate commit, build & push on verified completion:**
    - The user prefers completed, verified changes to be committed, rebuilt (backend + Electron unpacked/NSIS installer), and pushed immediately to GitHub (`scripts/release.py` with cumulative incremental version tag, never `--force`) without holding edits locally.
+
+8. **Mandatory Two-Step Deploy on Every Edit (Even 1 Line — GitHub First + Full Docs/Settings, Then InstaBox Server):**
+   - For **every single modification** (even a 1-line fix):
+     1. **GitHub First (with Full Description & Settings):** Document all added/changed settings, descriptions, capabilities, and touched files in `README.md` / release notes (`UTF-8` no BOM, `\n`), commit cleanly, and push/release to `https://github.com/Mohamedadel2008/soony` first.
+     2. **Server Second (InstaBox Cloud Sync):** Immediately after pushing to GitHub, sync and update the remote InstaBox server (`soony` / `/data/workspace/Soony` via `instabox exec soony --cwd /data/workspace/Soony -- "git fetch origin main && git reset --hard origin/main"`, rebuilding/re-syncing `uv` or `npm` dependencies whenever lockfiles or frontend assets changed) and verify remote `HEAD` matches GitHub.
