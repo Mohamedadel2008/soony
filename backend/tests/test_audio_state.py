@@ -310,10 +310,10 @@ def test_egyptian_female_defaults_and_hybrid_wake_enrollment(tmp_path: Path) -> 
     assert cfg.tts_pitch == "+2Hz"
     assert cfg.tts_profile_ver == 3
     assert GEMINI_TTS_MODELS == (
-        "gemini-2.5-flash-preview-tts",
-        "gemini-3.1-flash-tts-preview",
         "gemini-3.8-flash-tts",
+        "gemini-3.1-flash-tts-preview",
         "gemini-3.8-flash-lite-tts",
+        "gemini-2.5-flash-preview-tts",
         "gemini-2.5-pro-preview-tts",
     )
     assert 0.70 <= cfg.wake_sensitivity <= 0.85
@@ -749,14 +749,14 @@ def test_restored_soft_powerful_cairo_voice_config_and_loudness() -> None:
 
     ordered = _ordered_gemini_tts_models()
     assert ordered[:4] == (
-        "gemini-2.5-flash-preview-tts",
-        "gemini-3.1-flash-tts-preview",
         "gemini-3.8-flash-tts",
+        "gemini-3.1-flash-tts-preview",
         "gemini-3.8-flash-lite-tts",
+        "gemini-2.5-flash-preview-tts",
     )
     short_ar_models = _ordered_gemini_tts_models("معاك يا حبي")
     assert "gemini-3.8-flash-lite-tts" not in short_ar_models
-    assert short_ar_models[0] == "gemini-2.5-flash-preview-tts"
+    assert short_ar_models[0] == "gemini-3.8-flash-tts"
     assert "gemini-3.8-flash-lite-tts" in _ordered_gemini_tts_models("أهلاً يا محمد عامل إيه النهاردة؟")
     assert "gemini-3.8-flash-lite-tts" in _ordered_gemini_tts_models("Ready!")
 

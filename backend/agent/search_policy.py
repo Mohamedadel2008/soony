@@ -9,25 +9,40 @@ from dataclasses import dataclass
 # silero onnx, etc.) and would risk an import cycle.
 _ARABIC_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670]")
 
-# Arabic/English token sets. Matching is exact-token (word/token boundary).
+def _normalize_ar(text: str) -> str:
+    """Mirror of audio.manager._normalize_ar (see note above)."""
+    clean = _ARABIC_DIACRITICS_RE.sub("", str(text or "").strip().lower())
+    return clean.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ة", "ه")
+
+
+# Arabic/English token sets (pre-normalized to match _tokens()).
 EXPLICIT_SEARCH_TOKENS = {
-    "ابحث", "ابحثي", "ابحثلي", "دور", "دوّر", "قوليلي", "اتأكد", "الاتصال",
-    "search", "web", "google", "look", "up", "check",
+    _normalize_ar(t)
+    for t in (
+        "ابحث", "ابحثي", "ابحثلي", "دور", "دوّر", "قوليلي", "اتأكد", "تأكد", "الاتصال",
+        "search", "web", "google", "look", "up", "check",
+    )
 }
 LIVE_CURRENT_TOKENS = {
-    "دلوقتي", "الآن", "النهاردة", "أحدث", "ادر", "آخر", "الأخبار", "أخبار",
-    "سعر", "الدولار", "الطقس", "نتيجة", "المباراة", "مباراة", "بورصة",
-    "سهم", "weather", "news", "latest", "current", "right", "now", "today",
-    "score", "stock", "exchange", "rate",
+    _normalize_ar(t)
+    for t in (
+        "دلوقتي", "الآن", "النهاردة", "اليوم", "بكرة", "أحدث", "ادر", "آخر", "الأخبار", "أخبار",
+        "سعر", "الدولار", "الطقس", "نتيجة", "المباراة", "مباراة", "بورصة",
+        "سهم", "weather", "news", "latest", "current", "right", "now", "today",
+        "score", "stock", "exchange", "rate",
+    )
 }
 
 # Bare interrogatives must never trigger on their own.
-_BARE_INTERROGATIVES = {"مين", "إيه", "امتى", "فين", "كام", "كيف"}
+_BARE_INTERROGATIVES = {_normalize_ar(t) for t in ("مين", "إيه", "امتى", "فين", "كام", "كيف")}
 
 # Local device/app/file/window/screen commands and other non-search categories.
 _LOCAL_COMMAND_TOKENS = {
-    "افتح", "اقفل", "الملف", "الفولدر", "الشاشة", "التطبيق", "الكيبورد",
-    "الماوس", "كود", "معادلة", "ترجمة", "قصة",
+    _normalize_ar(t)
+    for t in (
+        "افتح", "اقفل", "الملف", "الفولدر", "الشاشة", "التطبيق", "الكيبورد",
+        "الماوس", "كود", "معادلة", "ترجمة", "قصة",
+    )
 }
 
 
@@ -36,12 +51,6 @@ class SearchDecision:
     allowed: bool
     fact_check: bool
     reason: str
-
-
-def _normalize_ar(text: str) -> str:
-    """Mirror of audio.manager._normalize_ar (see note above)."""
-    clean = _ARABIC_DIACRITICS_RE.sub("", str(text or "").strip().lower())
-    return clean.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ة", "ه")
 
 
 def _tokens(text: str) -> list[str]:

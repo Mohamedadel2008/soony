@@ -228,7 +228,7 @@ def test_parity_api_routes_and_mode_briefing(monkeypatch: pytest.MonkeyPatch, tm
 
     with TestClient(main_mod.app) as client:
         sk = client.get("/skills?family=system&q=uptime").json()
-        assert sk["total"] == 169
+        assert sk["total"] == 172
         assert any(s["id"] == "system.uptime" for s in sk["skills"])
 
         run_res = client.post("/skills/run", json={"skill_id": "system.specs", "args": {}}).json()
@@ -237,7 +237,7 @@ def test_parity_api_routes_and_mode_briefing(monkeypatch: pytest.MonkeyPatch, tm
 
         # Analytics & Multi-Skill Workflows
         ana = client.get("/skills/analytics").json()
-        assert ana["total_skills"] == 169 and ana["total_runs"] >= 1
+        assert ana["total_skills"] == 172 and ana["total_runs"] >= 1
         wfs = client.get("/workflows").json()
         assert len(wfs) >= 3
         wf_created = client.post(
@@ -476,7 +476,7 @@ def test_github_30_mega_skills_and_connected_accounts_hub(
 
     with TestClient(main_mod.app) as client:
         cat = client.get("/accounts").json()
-        assert cat["total"] == 15
+        assert cat["total"] == 16
 
         conn_res = client.post(
             "/accounts/connect",
