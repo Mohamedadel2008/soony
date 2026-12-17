@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { AlertTriangle, Check, CheckCircle2, Copy, KeyRound, Lock, ShieldAlert } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AlertTriangle, Check, CheckCircle2, Clock, Copy, KeyRound, Lock, ShieldAlert } from "lucide-react";
 import soonyOrbImg from "../../assets/soony-icon.png";
 import { apiFetch, copyTextToClipboard } from "../utils/api";
 import type { LicenseActivateResult, LicenseStatus } from "../types";
@@ -10,8 +10,32 @@ interface Props {
   onShowToast?: (msg: string) => void;
 }
 
+const ADMIN_SPECIAL_SYMBOL_RE = /[!@#$%^&*()_+=[\]{};:'",.<>/?\\|`~]/;
+
 export function normalizeLicenseCode(raw: string): string {
   return raw.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 24);
+}
+
+export function shouldPreserveLicenseCase(raw: string): boolean {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return false;
+  const hasSpecialSymbol = ADMIN_SPECIAL_SYMBOL_RE.test(trimmed);
+  const hasLower = /[a-z]/.test(trimmed);
+  const hasUpper = /[A-Z]/.test(trimmed);
+  return hasSpecialSymbol || (hasLower && hasUpper);
+}
+
+export function prepareLicenseCodeInput(raw: string): string {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+  if (shouldPreserveLicenseCase(trimmed)) {
+    return trimmed.replace(/[\r\n\t]+/g, "").slice(0, 24);
+  }
+  return normalizeLicenseCode(trimmed);
+}
+
+export function isStandardUppercaseDisplay(code: string): boolean {
+  return Boolean(code) && /^[A-Z0-9-]+$/.test(code) && !/[a-z]/.test(code) && !ADMIN_SPECIAL_SYMBOL_RE.test(code);
 }
 
 export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) {
@@ -19,6 +43,14 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<LicenseActivateResult | null>(null);
   const [copiedHandle, setCopiedHandle] = useState(false);
+
+  const gateOpen = Boolean(status && (status.app_locked === true || status.needs_activation === true));
+  useEffect(() => {
+    if (!gateOpen) {
+      setCode("");
+      setFeedback(null);
+    }
+  }, [gateOpen]);
 
   // Fail open smoothly if status is unavailable or neither locked nor requiring activation
   const isLocked = Boolean(status?.app_locked === true || feedback?.app_locked === true || feedback?.locked === true);
@@ -50,10 +82,10 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = normalizeLicenseCode(code);
+    const cleaned = prepareLicenseCodeInput(code);
     if (submitting) return;
-    if (cleaned.length < 8) {
-      const msg = "من فضلك أدخل كود التفعيل المكوّن من 8 حروف أو أرقام إنجليزية (A-Z, 0-9).";
+    if (cleaned.replace(/\s+/g, "").length < 8) {
+      const msg = "من فضلك أدخل كود التفعيل (8 رموز على الأقل) أو كود الأدمن الخاص.";
       setFeedback({
         ok: false,
         activated: false,
@@ -123,6 +155,7 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
       };
       setFeedback(data);
       if (data.ok && data.activated) {
+        setCode("");
         onShowToast?.(data.message || "تم تفعيل النسخة بنجاح على هذا الجهاز!");
       }
       await onActivated(data);
@@ -175,8 +208,8 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
               </h2>
               <p className="text-xs opacity-75 mt-0.5">
                 {isLocked
-                  ? "قفل أمني لحماية الترخيص — مرتبط بنظام الكود الواحد لكل IP"
-                  : `الإصدار ${status.version || "1.4.8"} · تفعيل بكود مخصص لجهاز واحد فقط`}
+                  ? "قفل أمني لحماية الترخيص — مرتبط بنظام 100 كود / IP واحد"
+                  : `الإصدار ${status.version || "1.4.18"} · نظام 100 كود / IP واحد لجهاز واحد فقط`}
               </p>
             </div>
           </div>
@@ -276,12 +309,19 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
           </div>
         )}
 
-        {/* 8-char Uppercase Code Activation Form */}
+        {!isLocked && !feedback && status.admin_expired_reason === "idle_1h" && (
+          <div className="p-3.5 rounded-2xl border bg-amber-500/15 border-amber-400/40 text-amber-100 text-xs flex items-center gap-2 leading-relaxed">
+            <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>انتهت جلسة الأدمن المؤقتة بعد ساعة من عدم النشاط — أدخل كود التفعيل أو كود الأدمن للمتابعة.</span>
+          </div>
+        )}
+
+        {/* License Activation & Admin Code Form */}
         <form onSubmit={handleSubmit} className="space-y-3">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
               <label htmlFor="license-code-input" className="font-bold">
-                كود التفعيل (8 حروف وأرقام)
+                كود التفعيل (8 رموز) أو كود الأدمن الخاص
               </label>
               <span className="font-mono text-[11px] opacity-70" dir="ltr">
                 {code.length} / 24
@@ -293,13 +333,19 @@ export function LicenseGateOverlay({ status, onActivated, onShowToast }: Props) 
               inputMode="text"
               autoComplete="off"
               spellCheck={false}
-              dir="ltr"
+              dir={code ? "ltr" : "rtl"}
               maxLength={24}
               disabled={submitting}
               value={code}
-              onChange={(e) => setCode(normalizeLicenseCode(e.target.value))}
-              placeholder="A7B9K2M4"
-              className="w-full px-4 py-3 rounded-2xl border bg-slate-950/75 border-white/20 text-white text-center font-mono text-lg font-extrabold tracking-[0.25em] uppercase outline-none focus:border-[var(--accent)] disabled:opacity-60"
+              onChange={(e) => setCode(prepareLicenseCodeInput(e.target.value))}
+              placeholder="أدخل كود التفعيل (8 رموز) أو كود الأدمن الخاص"
+              className={`w-full px-4 py-3 rounded-2xl border bg-slate-950/75 border-white/20 text-white text-center outline-none focus:border-[var(--accent)] disabled:opacity-60 ${
+                !code
+                  ? "text-sm font-semibold tracking-normal normal-case placeholder:text-slate-400 placeholder:font-normal"
+                  : isStandardUppercaseDisplay(code)
+                  ? "font-mono text-lg font-extrabold tracking-[0.25em] uppercase"
+                  : "font-mono text-base font-bold tracking-normal normal-case"
+              }`}
             />
           </div>
 

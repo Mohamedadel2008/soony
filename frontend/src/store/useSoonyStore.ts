@@ -106,6 +106,7 @@ export function useSoonyStore(mode: StoreMode = "full") {
   const [proactiveNudge, setProactiveNudge] = useState<{ window_title: string; suggestion: string } | null>(null);
   const [modeBriefing, setModeBriefing] = useState<ModeBriefing | null>(null);
   const [workspaceTick, setWorkspaceTick] = useState<number>(0);
+  const [licenseTick, setLicenseTick] = useState<number>(0);
 
   // Chat streaming state & cancellation
   const [isStreamingChat, setIsStreamingChat] = useState<boolean>(false);
@@ -444,6 +445,12 @@ export function useSoonyStore(mode: StoreMode = "full") {
               setWorkspaceTick((t) => t + 1);
             } else if (msg.type === "workspace_updated") {
               setWorkspaceTick((t) => t + 1);
+            } else if (msg.type === "license_updated") {
+              setLicenseTick((t) => t + 1);
+              const expiredReason = msg.payload?.admin_expired_reason ?? msg.admin_expired_reason;
+              if (expiredReason === "idle_1h") {
+                showToast("انتهت ساعة خمول وضع الأدمن — تم مسح كود الأدمن تلقائياً");
+              }
             } else if (msg.type === "mode_briefing") {
               setModeBriefing(msg.payload);
             } else if (msg.type === "chat_message") {
@@ -891,6 +898,14 @@ export function useSoonyStore(mode: StoreMode = "full") {
       const reconcileFinalPayload = async (data: any) => {
         if (!data) return null;
         if (data.privacy_note) showToast(data.privacy_note);
+        const isAdminCommand = Boolean(
+          data.admin_command ||
+            data.model_used === "admin-session" ||
+            data.message?.model_used === "admin-session"
+        );
+        if (data.license_updated || isAdminCommand) {
+          setLicenseTick((t) => t + 1);
+        }
         if (data.session_id && data.session_id !== "incognito-session") {
           setActiveSessionId(data.session_id);
           try {
@@ -904,7 +919,10 @@ export function useSoonyStore(mode: StoreMode = "full") {
           const finalMsg: ChatMessage = data.message;
           setMessages((prev) => {
             const filtered = prev.filter(
-              (m) => m.id !== tempAssistantId && m.id !== finalMsg.id
+              (m) =>
+                m.id !== tempAssistantId &&
+                m.id !== finalMsg.id &&
+                !(isAdminCommand && m.id === tempUserId)
             );
             return [...filtered, finalMsg];
           });
@@ -1103,6 +1121,7 @@ export function useSoonyStore(mode: StoreMode = "full") {
     modeBriefing,
     setModeBriefing,
     workspaceTick,
+    licenseTick,
     focusMode,
     focusSecondsLeft,
     focusRunning,

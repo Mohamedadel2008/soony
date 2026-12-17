@@ -375,6 +375,11 @@ export interface LicenseStatus {
   online_codes?: number;
   activated: boolean;
   activated_code?: string;
+  activated_tier?: string;
+  admin_active?: boolean;
+  admin_remaining_sec?: number;
+  admin_idle_timeout_sec?: number;
+  admin_expired_reason?: string;
   bound_ip: string;
   current_ip: string;
   needs_activation: boolean;
@@ -393,6 +398,9 @@ export interface LicenseActivateResult {
   whatsapp?: string;
   code?: string;
   bound_ip?: string;
+  admin_active?: boolean;
+  admin_idle_timeout_sec?: number;
+  tier?: string;
   message: string;
 }
 

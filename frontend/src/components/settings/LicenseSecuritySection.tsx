@@ -1,8 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, Copy, ExternalLink, Globe, KeyRound, Lock, RefreshCw } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Copy,
+  ExternalLink,
+  Globe,
+  KeyRound,
+  Lock,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import soonyOrbImg from "../../../assets/soony-icon.png";
 import { apiFetch, apiJson, copyTextToClipboard, formatArabicNumber, openExternalUrl } from "../../utils/api";
-import { normalizeLicenseCode } from "../LicenseGateOverlay";
+import { isStandardUppercaseDisplay, prepareLicenseCodeInput } from "../LicenseGateOverlay";
 import type { AppUpdateInfo, DbStatsSummary, LicenseActivateResult, LicenseStatus } from "../../types";
 import { getSettingsErrorMsg } from "./settingsHelpers";
 
@@ -36,10 +48,17 @@ export function LicenseSecuritySection({
   const [localLicense, setLocalLicense] = useState<LicenseStatus | null>(null);
   const [licenseCodeInput, setLicenseCodeInput] = useState("");
   const [activatingLicense, setActivatingLicense] = useState(false);
+  const [clearingAdmin, setClearingAdmin] = useState(false);
   const [refreshingLicense, setRefreshingLicense] = useState(false);
   const [licenseFeedback, setLicenseFeedback] = useState<LicenseActivateResult | null>(null);
 
   const effectiveLicense = localLicense ?? licenseStatus ?? null;
+
+  useEffect(() => {
+    if (licenseStatus) {
+      setLocalLicense(licenseStatus);
+    }
+  }, [licenseStatus]);
 
   const loadLicenseStatus = useCallback(async (throwOnError = false): Promise<boolean> => {
     try {
@@ -133,10 +152,10 @@ export function LicenseSecuritySection({
 
   const handleActivateLicense = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = normalizeLicenseCode(licenseCodeInput);
+    const cleaned = prepareLicenseCodeInput(licenseCodeInput);
     if (activatingLicense) return;
-    if (cleaned.length < 8) {
-      const msg = "أدخل كود تفعيل من 8 حروف وأرقام إنجليزية (A-Z0-9).";
+    if (cleaned.replace(/\s+/g, "").length < 8) {
+      const msg = "أدخل كود تفعيل من 8 حروف أو رموز على الأقل أو كود الأدمن الخاص.";
       setLicenseFeedback({
         ok: false,
         activated: false,
@@ -179,7 +198,7 @@ export function LicenseSecuritySection({
 
       if (rawData) {
         setLicenseFeedback(rawData);
-        if (rawData.ok && rawData.activated) {
+        if ((rawData.ok && rawData.activated) || rawData.admin_active) {
           setLicenseCodeInput("");
           onShowToast?.(rawData.message || "تم تفعيل النسخة بنجاح!");
         } else if (rawData.message) {
@@ -200,6 +219,37 @@ export function LicenseSecuritySection({
       setActivatingLicense(false);
     }
   };
+
+  const handleClearAdminCode = async () => {
+    if (clearingAdmin) return;
+    setClearingAdmin(true);
+    try {
+      const res = await apiFetch("/license/admin/clear", { method: "POST" });
+      const data = (await res.json().catch(() => null)) as
+        | (LicenseStatus & { detail?: string; error?: string; message?: string })
+        | null;
+      if (!res.ok) {
+        const msg = data?.message || data?.detail || data?.error || `تعذر مسح كود الأدمن (رمز ${res.status}).`;
+        onShowToast?.(msg);
+        return;
+      }
+      setLicenseCodeInput("");
+      setLicenseFeedback(null);
+      if (data && typeof data === "object" && ("needs_activation" in data || "admin_active" in data || "activated" in data)) {
+        setLocalLicense(data);
+      } else {
+        await loadLicenseStatus();
+      }
+      await Promise.resolve(onRefreshLicense?.());
+      onShowToast?.("تم مسح كود الأدمن من هذا الجهاز فوراً ✓");
+    } catch (err) {
+      onShowToast?.(getSettingsErrorMsg(err, "تعذر مسح كود الأدمن حالياً"));
+    } finally {
+      setClearingAdmin(false);
+    }
+  };
+
+  const adminMinutesLeft = Math.max(1, Math.ceil((effectiveLicense?.admin_remaining_sec ?? 3600) / 60));
 
   return (
     <section className={`p-8 rounded-[24px] border flex flex-col items-center justify-center text-center gap-4 ${cardCls}`}>
@@ -222,7 +272,7 @@ export function LicenseSecuritySection({
       <div className="space-y-1">
         <div className="font-editorial italic font-bold text-3xl tracking-tight">Soony Ai</div>
         <div className="text-xs opacity-70">
-          الإصدار {updateInfo?.current_version || effectiveLicense?.version || "1.4.8"} · ويندوز x64
+          الإصدار {updateInfo?.current_version || effectiveLicense?.version || "1.4.18"} · ويندوز x64
         </div>
       </div>
 
@@ -317,12 +367,14 @@ export function LicenseSecuritySection({
             ) : (
               <KeyRound className="w-4 h-4 text-accent" aria-hidden="true" />
             )}
-            <span>التفعيل والترخيص - 150 كود / IP واحد</span>
+            <span>التفعيل والترخيص - 100 كود / IP واحد</span>
           </div>
           <span
             className={`px-3 py-1 rounded-full text-[11px] font-bold border ${
               effectiveLicense?.app_locked
                 ? "bg-rose-500/15 border-rose-500/35 text-rose-400"
+                : effectiveLicense?.admin_active
+                ? "bg-amber-500/15 border-amber-400/40 text-amber-300"
                 : effectiveLicense?.activated
                 ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-400"
                 : "bg-amber-500/15 border-amber-500/35 text-amber-400"
@@ -330,11 +382,51 @@ export function LicenseSecuritySection({
           >
             {effectiveLicense?.app_locked
               ? "مقفل (@mo7amed3dl)"
+              : effectiveLicense?.admin_active
+              ? "وضع الأدمن نشط"
               : effectiveLicense?.activated
               ? "مفعّل على هذا الجهاز ✓"
               : "يحتاج تفعيل"}
           </span>
         </div>
+
+        {effectiveLicense?.admin_active && (
+          <div
+            data-testid="admin-session-card"
+            className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 text-xs ${
+              isDark
+                ? "bg-amber-500/15 border-amber-400/40 text-amber-100"
+                : "bg-amber-50 border-amber-300 text-amber-950"
+            }`}
+          >
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 font-extrabold">
+                <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+                <span>جلسة الأدمن المؤقتة نشطة على هذا الجهاز</span>
+              </div>
+              <div className="flex items-center gap-1.5 opacity-90 text-[11px]">
+                <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  المتبقي قبل المسح التلقائي عند الخمول:{" "}
+                  <strong className="font-mono" dir="ltr">
+                    {adminMinutesLeft}
+                  </strong>{" "}
+                  دقيقة (ساعة بدون أوامر)
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="clear-admin-code-btn"
+              disabled={clearingAdmin}
+              onClick={() => void handleClearAdminCode()}
+              className="px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-extrabold inline-flex items-center gap-1.5 shadow disabled:opacity-50 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+              {clearingAdmin ? "جاري المسح..." : "مسح كود الأدمن الآن"}
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
           <div className="p-2.5 rounded-xl glass-subtle border border-white/10">
@@ -358,14 +450,14 @@ export function LicenseSecuritySection({
           <div className="p-2.5 rounded-xl glass-subtle border border-white/10">
             <div className="opacity-65">محاولات المخالفة</div>
             <div className="font-mono font-bold mt-0.5" dir="ltr">
-              {effectiveLicense?.mismatch_attempts ?? 0} / 3 ({effectiveLicense?.total_codes ?? 150} كود)
+              {effectiveLicense?.mismatch_attempts ?? 0} / 3 ({effectiveLicense?.total_codes ?? 100} كود)
             </div>
           </div>
         </div>
 
         <div className="text-[11px] opacity-80 flex flex-wrap gap-x-4 gap-y-1" dir="rtl" data-testid="license-codes-telemetry">
-          <span>إجمالي الأكواد: {formatArabicNumber(effectiveLicense?.total_codes ?? 150)}</span>
-          <span>عادية: {formatArabicNumber(effectiveLicense?.standard_codes ?? 100)}</span>
+          <span>إجمالي الأكواد: {formatArabicNumber(effectiveLicense?.total_codes ?? 100)}</span>
+          <span>عادية: {formatArabicNumber(effectiveLicense?.standard_codes ?? 50)}</span>
           <span>أونلاين: {formatArabicNumber(effectiveLicense?.online_codes ?? 50)}</span>
         </div>
 
@@ -373,13 +465,20 @@ export function LicenseSecuritySection({
           <input
             value={licenseCodeInput}
             disabled={activatingLicense}
-            onChange={(e) => setLicenseCodeInput(normalizeLicenseCode(e.target.value))}
+            onChange={(e) => setLicenseCodeInput(prepareLicenseCodeInput(e.target.value))}
             maxLength={24}
-            dir="ltr"
+            dir={licenseCodeInput ? "ltr" : "rtl"}
             spellCheck={false}
+            autoComplete="off"
             aria-label="كود التفعيل اليدوي"
-            placeholder="أدخل كود 8 حروف (مثال: AB34CD56)"
-            className={`flex-1 min-w-[200px] px-3.5 py-2 rounded-xl border font-mono font-bold tracking-widest uppercase outline-none ${inputCls}`}
+            placeholder="أدخل كود التفعيل (8 رموز) أو كود الأدمن الخاص"
+            className={`flex-1 min-w-[200px] px-3.5 py-2 rounded-xl border outline-none ${
+              !licenseCodeInput
+                ? "tracking-normal normal-case font-medium"
+                : isStandardUppercaseDisplay(licenseCodeInput)
+                ? "font-mono font-bold tracking-widest uppercase"
+                : "font-mono font-bold tracking-normal normal-case"
+            } ${inputCls}`}
           />
           <button
             type="submit"

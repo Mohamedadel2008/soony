@@ -920,21 +920,21 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
     from agent.skills import SkillRegistry
     from storage.db import SoonyDB
 
-    # 1. 150-code license seeding (100 standard + 50 cloud_online), 1-IP binding & cross-instance sync
+    # 1. 100-code license seeding (50 standard + 50 cloud_online), 1-IP binding & cross-instance sync
     db_a = SoonyDB(tmp_path / "lic_a.db")
     db_b = SoonyDB(tmp_path / "lic_b.db")
     try:
-        db_a.ensure_license_codes_seeded(50)
+        db_a.ensure_license_codes_seeded(100)
         codes_a = db_a.list_license_codes(include_codes=True)
-        assert len(codes_a) == 150
+        assert len(codes_a) == 100
         code_strs = [str(c.get("code") or "") for c in codes_a]
-        assert len(set(code_strs)) == 150
+        assert len(set(code_strs)) == 100
         assert all(re.fullmatch(r"[A-Z0-9]{8}", c) for c in code_strs)
-        assert sum(1 for c in codes_a if c.get("tier") == "standard") == 100
+        assert sum(1 for c in codes_a if c.get("tier") == "standard") == 50
         assert sum(1 for c in codes_a if c.get("tier") == "cloud_online") == 50
 
         code0 = code_strs[0]
-        res_ok = db_a.activate_license_code(code0, client_ip="192.168.1.10", current_version="1.4.14")
+        res_ok = db_a.activate_license_code(code0, client_ip="192.168.1.10", current_version="1.4.17")
         assert res_ok["ok"] is True and res_ok["activated"] is True and res_ok["bound_ip"] == "192.168.1.10"
 
         # Same IP verification succeeds idempotently and survives version upgrade seamlessly
@@ -942,7 +942,7 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
         assert res_same["ok"] is True and res_same["activated"] is True
         st_upgraded = db_a.get_license_status(current_version=main_mod.SOONY_APP_VERSION, client_ip="192.168.1.10")
         assert st_upgraded["activated"] is True and st_upgraded["activated_version"] == main_mod.SOONY_APP_VERSION
-        assert st_upgraded["total_codes"] == 150 and st_upgraded["standard_codes"] == 100 and st_upgraded["online_codes"] == 50
+        assert st_upgraded["total_codes"] == 100 and st_upgraded["standard_codes"] == 50 and st_upgraded["online_codes"] == 50
 
         # Cross-instance sync transfers bound_ip enforcement to peer instance db_b
         snap = db_a.export_sync_snapshot()
@@ -1010,7 +1010,7 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
             return _StubReply()
 
         monkeypatch.setattr(main_mod, "db", db_a)
-        monkeypatch.setattr(main_mod, "_export_license_codes_to_file", lambda _codes=None: tmp_path / "license_codes_150.txt")
+        monkeypatch.setattr(main_mod, "_export_license_codes_to_file", lambda _codes=None: tmp_path / "license_codes_100.txt")
         monkeypatch.setattr(main_mod.settings_mgr.current, "auto_memory_extraction", False)
         monkeypatch.setattr(main_mod.router, "generate", _fake_generate)
 
@@ -1064,11 +1064,11 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
             lic_st = client.get("/license/status", params={"client_ip": "192.168.1.10"})
             assert lic_st.status_code == 200
             lic_j = lic_st.json()
-            assert lic_j["total_codes"] == 150 and lic_j["standard_codes"] == 100 and lic_j["online_codes"] == 50
+            assert lic_j["total_codes"] == 100 and lic_j["standard_codes"] == 50 and lic_j["online_codes"] == 50
             assert lic_j["activated"] is True
 
             lic_codes = client.get("/license/codes", params={"export": True})
-            assert lic_codes.status_code == 200 and lic_codes.json()["total"] == 150
+            assert lic_codes.status_code == 200 and lic_codes.json()["total"] == 100
 
             rel_s = client.get("/religion/search", params={"q": "آية الكرسي"})
             assert rel_s.status_code == 200 and rel_s.json()["matched"] is True
@@ -1143,10 +1143,10 @@ def test_v1415_online_cloud_code_binding_and_gitignore_safety(tmp_path: Path, mo
             text=True,
         )
         assert tracked.stdout.strip() == ""
-        codes_file = repo_root / "data" / "license_codes_150.txt"
+        codes_file = repo_root / "data" / "license_codes_100.txt"
         if codes_file.is_file():
             found = re.findall(r"\b[A-Z0-9]{8}\b", codes_file.read_text(encoding="utf-8"))
-            assert len(set(found)) == 150
+            assert len(set(found)) == 100
 
 
 @pytest.mark.no_auto_auth
@@ -1272,6 +1272,349 @@ def test_v1416_document_continue_skill_and_outputs_api(
         assert updated_md.index("تطبيقات الرعاية الصحية الذكية") < updated_md.index("## الخاتمة")
     finally:
         test_db.close()
+        test_hub.close()
+
+
+def test_v1418_license_100_cohort_migration_and_admin_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import hashlib
+    import hmac
+    import json
+    import main as main_mod
+    from config import SettingsManager
+    from storage import cloud_sync as cs_mod
+    from storage import db as db_mod
+    from storage.db import SoonyDB
+
+    # 1. Legacy 150-code v1 migration -> purges all old codes, revokes old activation, blocks snapshot revival, purges cloud
+    legacy_salt = b"soony-v1.4.7-license-batch-master"
+    legacy_codes: list[str] = []
+    seen_leg: set[str] = set()
+    for idx in range(1, 151):
+        nonce = 0
+        while True:
+            dig = hmac.new(legacy_salt, f"soony-batch-{idx}-{nonce}".encode("utf-8"), hashlib.sha256).digest()
+            cand = "".join(db_mod._LICENSE_ALPHABET[b % len(db_mod._LICENSE_ALPHABET)] for b in dig[:8])
+            if cand not in seen_leg:
+                break
+            nonce += 1
+        seen_leg.add(cand)
+        legacy_codes.append(cand)
+    assert len(legacy_codes) == 150
+
+    mig_db = SoonyDB(tmp_path / "legacy_v1.db")
+    try:
+        with mig_db._lock:
+            mig_db._conn.execute("DELETE FROM license_codes")
+            for idx, lc in enumerate(legacy_codes, start=1):
+                tier = "cloud_online" if idx > 100 else "standard"
+                mig_db._conn.execute(
+                    "INSERT INTO license_codes (code, batch_index, tier, code_hash, status, bound_ip, updated_at) "
+                    "VALUES (?, ?, ?, ?, 'unused', '', '2026-01-01T00:00:00Z')",
+                    (lc, idx, tier, db_mod.license_code_hash(lc)),
+                )
+            old_active = legacy_codes[0]
+            mig_db._conn.execute(
+                "UPDATE license_codes SET status='bound', bound_ip='192.168.1.10' WHERE code=?",
+                (old_active,),
+            )
+            for mk, mv in (
+                ("license_cohort_version", "v1-1.4.17"),
+                ("license_activated_code", old_active),
+                ("license_bound_ip", "192.168.1.10"),
+                ("license_device_fingerprint", db_mod.get_device_fingerprint()),
+                ("license_activated_version", "1.4.17"),
+            ):
+                mig_db._conn.execute(
+                    "INSERT OR REPLACE INTO app_meta (meta_key, meta_value, updated_at) VALUES (?, ?, '2026-01-01T00:00:00Z')",
+                    (mk, mv),
+                )
+            mig_db._conn.execute(
+                "INSERT INTO sync_outbox (id, device_id, entity_type, entity_id, payload_json, status, created_at, updated_at) "
+                "VALUES ('ob-leg-1', 'dev1', 'license_code', ?, ?, 'pending', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                (old_active, json.dumps({"code": old_active, "status": "bound"})),
+            )
+            mig_db._conn.commit()
+
+        mig_db.ensure_license_codes_seeded(100)
+        migrated_rows = mig_db.list_license_codes(include_codes=True)
+        assert len(migrated_rows) == 100
+        assert sum(1 for r in migrated_rows if r.get("tier") == "standard") == 50
+        assert sum(1 for r in migrated_rows if r.get("tier") == "cloud_online") == 50
+        new_code_set = {str(r["code"]) for r in migrated_rows}
+        assert new_code_set.isdisjoint(seen_leg)
+        assert mig_db.is_license_cloud_purge_pending() is True
+        assert mig_db._get_app_meta("license_cohort_version") == db_mod.LICENSE_COHORT_VERSION
+
+        st_mig = mig_db.get_license_status(current_version="1.4.18", client_ip="192.168.1.10")
+        assert st_mig["activated"] is False
+        assert st_mig["needs_activation"] is True
+        assert st_mig["activated_code"] == ""
+        assert st_mig["bound_ip"] == ""
+        assert st_mig["total_codes"] == 100 and st_mig["standard_codes"] == 50 and st_mig["online_codes"] == 50
+
+        with mig_db._lock:
+            stale_ob = mig_db._conn.execute("SELECT id FROM sync_outbox WHERE id='ob-leg-1'").fetchone()
+        assert stale_ob is None
+
+        old_act_res = mig_db.activate_license_code(old_active, client_ip="192.168.1.10", current_version="1.4.18")
+        assert old_act_res["ok"] is False and old_act_res["error_code"] == "unknown_code"
+        assert "100 كود" in old_act_res["message"]
+
+        snap_res = mig_db.apply_remote_snapshot(
+            {
+                "device_id": "remote-legacy",
+                "license_codes": [
+                    {
+                        "code": legacy_codes[1],
+                        "batch_index": 2,
+                        "status": "bound",
+                        "bound_ip": "10.0.0.55",
+                        "bound_device_id": "remote-dev",
+                    }
+                ],
+            }
+        )
+        assert snap_res["applied"] == 0
+        assert all(r["code"] != legacy_codes[1] for r in mig_db.list_license_codes(include_codes=True))
+
+        # Cloud sync purges legacy remote codes and remote lookup ignores revoked v1 codes
+        cfg_cloud = SoonySettings(
+            outputs_dir=str(tmp_path / "outputs"),
+            cloud_db_provider="supabase",
+            cloud_db_url="https://example.supabase.co",
+            cloud_db_key="sb-test-key",
+        )
+        assert cs_mod.remote_license_binding_lookup(old_active, settings=cfg_cloud) == {}
+
+        deleted_urls: list[str] = []
+
+        class _FakeCloudResp:
+            def __init__(self, status_code: int = 200, payload: Any = None):
+                self.status_code = status_code
+                self._payload = payload if payload is not None else []
+                self.text = "ok"
+
+            def json(self):
+                return self._payload
+
+        class _FakeCloudClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                return _FakeCloudResp(201, [])
+
+            async def get(self, *args, **kwargs):
+                return _FakeCloudResp(200, [])
+
+            async def delete(self, url: str, *args, **kwargs):
+                deleted_urls.append(url)
+                return _FakeCloudResp(200, [])
+
+        monkeypatch.setattr(cs_mod.httpx, "AsyncClient", _FakeCloudClient)
+        mgr = cs_mod.CloudSyncManager(mig_db, cfg_cloud)
+        sync_res = asyncio.run(mgr.sync_pending())
+        assert sync_res["ok"] is True
+        assert any("soony_license_codes?code=not.in.(" in u for u in deleted_urls)
+        assert mig_db.is_license_cloud_purge_pending() is False
+    finally:
+        mig_db.close()
+
+    # 2. Admin code activation, IP independence, lock bypass, zero plaintext persistence, manual clear & 1h idle expiry
+    assert db_mod.ADMIN_IDLE_TIMEOUT_SEC == 3600
+    test_admin_secret = "AdmTest/9988!?"
+    test_admin_digest = hashlib.sha256(db_mod._ADMIN_CODE_SALT + test_admin_secret.encode("utf-8")).hexdigest()
+    monkeypatch.setattr(db_mod, "_ADMIN_CODE_DIGEST", test_admin_digest)
+
+    assert db_mod.is_admin_license_code(test_admin_secret) is True
+    assert db_mod.is_admin_license_code(test_admin_secret.upper()) is False
+    assert db_mod.is_admin_license_code("AdmTest9988") is False
+
+    cur_now = [1_700_000_000.0]
+    monkeypatch.setattr(db_mod.time, "time", lambda: cur_now[0])
+
+    test_mgr = SettingsManager(data_dir=tmp_path)
+    test_mgr.update({"outputs_dir": str(tmp_path / "outputs"), "allowed_directories": [str(tmp_path)], "incognito": False})
+    test_hub = EventHub(log_dir=tmp_path / "logs")
+    admin_db = SoonyDB(tmp_path / "admin_lic.db")
+
+    # Write stale license export files to ensure _export_license_codes_to_file cleans them up
+    (tmp_path / "license_codes_50.txt").write_text("stale50\n", encoding="utf-8")
+    (tmp_path / "license_codes_150.txt").write_text("stale150\n", encoding="utf-8")
+
+    llm_prompts: list[str] = []
+    agent_goals: list[str] = []
+
+    class _StubReply:
+        text = "رد من النموذج"
+        model_used = "stub-fast"
+        provider = "stub"
+        speed_tier = "fast"
+        latency_ms = 5.0
+
+    async def _fake_generate(*_args, **kwargs):
+        llm_prompts.append(str(kwargs.get("prompt") or ""))
+        return _StubReply()
+
+    async def _fake_execute_goal(goal: str, _cfg):
+        agent_goals.append(goal)
+        return {"ok": True, "message": "تم"}
+
+    monkeypatch.setattr(main_mod, "settings_mgr", test_mgr)
+    monkeypatch.setattr(main_mod, "hub", test_hub)
+    monkeypatch.setattr(main_mod, "db", admin_db)
+    monkeypatch.setattr(main_mod.voice_mgr, "db", admin_db)
+    monkeypatch.setattr(main_mod.voice_mgr, "settings_mgr", test_mgr)
+    monkeypatch.setattr(main_mod.voice_mgr, "start", lambda loop: None)
+    monkeypatch.setattr(main_mod.voice_mgr, "stop", lambda: None)
+    monkeypatch.setattr(main_mod.scheduler, "start", lambda: None)
+    monkeypatch.setattr(main_mod.scheduler, "stop", lambda: None)
+    monkeypatch.setattr(main_mod.router, "generate", _fake_generate)
+    monkeypatch.setattr(main_mod.cua_agent, "execute_goal", _fake_execute_goal)
+
+    try:
+        # Lock device first (app_locked=True)
+        admin_db.ensure_license_codes_seeded(100)
+        admin_db._set_app_meta("license_app_locked", "true")
+        admin_db._set_app_meta("license_mismatch_attempts", "3")
+        assert admin_db.is_app_locked() is True
+
+        with TestClient(main_mod.app) as client:
+            # Blocked when locked
+            assert client.post("/chat", json={"prompt": "مرحبا", "disable_screen": True}).status_code == 403
+
+            # Activate admin code from arbitrary IP even while app_locked=True
+            act_r = client.post("/license/activate", json={"code": test_admin_secret, "client_ip": "203.0.113.88"})
+            assert act_r.status_code == 200
+            act_j = act_r.json()
+            assert act_j["ok"] is True and act_j["activated"] is True and act_j["admin_active"] is True
+            assert act_j["tier"] == "admin" and act_j["code"] == "ADMIN"
+            assert act_j["app_locked"] is False and act_j["admin_idle_timeout_sec"] == 3600
+
+            # Stale files cleaned & new 100-code file created without any admin code
+            assert not (tmp_path / "license_codes_50.txt").exists()
+            assert not (tmp_path / "license_codes_150.txt").exists()
+            exported_100 = tmp_path / "license_codes_100.txt"
+            assert exported_100.is_file()
+            exported_txt = exported_100.read_text(encoding="utf-8")
+            assert test_admin_secret not in exported_txt and "ADMIN" not in exported_txt
+
+            # Different IP still shows active & unlocked (never IP-bound)
+            st_other_ip = client.get("/license/status", params={"client_ip": "198.51.100.77"}).json()
+            assert st_other_ip["activated"] is True and st_other_ip["admin_active"] is True
+            assert st_other_ip["bound_ip"] == "" and st_other_ip["app_locked"] is False
+
+            # Real command passes while admin is active
+            chat_ok = client.post("/chat", json={"prompt": "قولي أهلا", "disable_screen": True})
+            assert chat_ok.status_code == 200
+            assert len(llm_prompts) == 1
+
+            # Manual clear via POST /license/admin/clear restores prior lock state
+            clr_r = client.post("/license/admin/clear")
+            assert clr_r.status_code == 200
+            clr_j = clr_r.json()
+            assert clr_j["admin_active"] is False and clr_j["app_locked"] is True and clr_j["needs_activation"] is True
+            assert client.post("/chat", json={"prompt": "اختبار بعد المسح", "disable_screen": True}).status_code == 403
+
+            # Activate inline via POST /chat while locked -> zero LLM call, zero DB persistence
+            before_llm = len(llm_prompts)
+            in_chat = client.post("/chat", json={"prompt": f"/admin {test_admin_secret}", "disable_screen": True})
+            assert in_chat.status_code == 200
+            in_j = in_chat.json()
+            assert in_j["admin_command"] is True and in_j["license_updated"] is True
+            assert in_j["message"]["model_used"] == "admin-session"
+            assert len(llm_prompts) == before_llm
+            assert admin_db.is_app_locked() is False
+
+            # Clear via DELETE /license/admin -> locked again
+            del_r = client.delete("/license/admin")
+            assert del_r.status_code == 200 and del_r.json()["admin_active"] is False
+            assert admin_db.is_app_locked() is True
+
+            # Activate inline via POST /agent/run while locked, then clear via chat command
+            ag_act = client.post("/agent/run", json={"goal": test_admin_secret, "confirm": True})
+            assert ag_act.status_code == 200 and ag_act.json()["admin_command"] is True
+            assert agent_goals == []
+            assert admin_db.is_app_locked() is False
+
+            ag_clr = client.post("/agent/run", json={"goal": "/clear-admin", "confirm": True})
+            assert ag_clr.status_code == 200 and ag_clr.json()["action"] == "clear"
+            assert admin_db.is_app_locked() is True
+
+            # Unlock app without any client code -> test /chat/stream activation + chat clear -> needs_activation=True
+            admin_db.reset_license_test_state()
+            stream_r = client.post("/chat/stream", json={"prompt": test_admin_secret, "disable_screen": True})
+            assert stream_r.status_code == 200
+            assert "admin-session" in stream_r.text
+            assert test_admin_secret not in stream_r.text
+            assert admin_db.get_license_status()["admin_active"] is True
+
+            clr_chat = client.post("/chat", json={"prompt": "امسح كود الادمن", "disable_screen": True})
+            assert clr_chat.status_code == 200 and clr_chat.json()["action"] == "clear"
+            st_after_clr = admin_db.get_license_status()
+            assert st_after_clr["admin_active"] is False
+            assert st_after_clr["needs_activation"] is True
+            assert st_after_clr["app_locked"] is False
+
+            # 3. 1-hour idle timeout (3600s): status checks do NOT renew timer, real user orders DO renew timer
+            cur_now[0] = 1_700_000_000.0
+            client.post("/license/activate", json={"code": test_admin_secret, "client_ip": "127.0.0.1"})
+            assert admin_db._get_app_meta("license_admin_last_order_ts").startswith("1700000000")
+
+            # After 1800s, calling GET /license/status must NOT refresh last_order_ts
+            cur_now[0] = 1_700_001_800.0
+            st_mid = client.get("/license/status").json()
+            assert st_mid["admin_active"] is True and st_mid["admin_remaining_sec"] == 1800
+            assert admin_db._get_app_meta("license_admin_last_order_ts").startswith("1700000000")
+
+            # At +2000s, send a real user command -> renews idle timer to 1_700_002_000.0
+            cur_now[0] = 1_700_002_000.0
+            res_cmd = client.post("/skills/run", json={"skill_id": "system.time", "args": {}})
+            assert res_cmd.status_code == 200
+            assert admin_db._get_app_meta("license_admin_last_order_ts").startswith("1700002000")
+
+            # At +5599s (3599s after last order, > 3600s from initial activation), STILL active!
+            cur_now[0] = 1_700_005_599.0
+            st_almost = client.get("/license/status").json()
+            assert st_almost["admin_active"] is True and st_almost["admin_remaining_sec"] == 1
+
+            # Calling /license/status at +5599s did NOT renew timer -> at +5600s (3600s idle) it expires automatically!
+            cur_now[0] = 1_700_005_600.0
+            st_expired = client.get("/license/status").json()
+            assert st_expired["admin_active"] is False
+            assert st_expired["admin_expired_reason"] == "idle_1h"
+            assert st_expired["needs_activation"] is True
+            assert st_expired["activated"] is False
+
+            # Verify test_admin_secret NEVER leaked anywhere in SQLite tables
+            with admin_db._lock:
+                meta_dump = str(admin_db._conn.execute("SELECT meta_key, meta_value FROM app_meta").fetchall())
+                msg_dump = str(admin_db._conn.execute("SELECT content FROM messages").fetchall())
+                sess_dump = str(admin_db._conn.execute("SELECT title FROM sessions").fetchall())
+                lic_dump = str(admin_db._conn.execute("SELECT code FROM license_codes").fetchall())
+                outbox_dump = str(admin_db._conn.execute("SELECT entity_id, payload_json FROM sync_outbox").fetchall())
+            for dump in (meta_dump, msg_dump, sess_dump, lic_dump, outbox_dump):
+                assert test_admin_secret not in dump
+
+            # 4. Prior valid client code survives admin activation + clear cleanly
+            valid_client_code = str(admin_db.list_license_codes(include_codes=True)[0]["code"])
+            local_ip = admin_db.get_local_primary_ip()
+            assert admin_db.activate_license_code(valid_client_code, client_ip=local_ip, current_version="1.4.18")["activated"] is True
+            assert admin_db.activate_license_code(test_admin_secret, client_ip="10.0.0.1", current_version="1.4.18")["admin_active"] is True
+            st_restored = admin_db.clear_admin_session("manual")
+            assert st_restored["admin_active"] is False
+            assert st_restored["activated"] is True
+            assert st_restored["activated_code"] == valid_client_code
+    finally:
+        admin_db.close()
         test_hub.close()
 
 

@@ -575,16 +575,24 @@ describe("AYO parity features (Skills, Mermaid, Transform, Affordances, Island, 
           needs_activation: true,
           app_locked: false,
           mismatch_attempts: 0,
-          total_codes: 50,
-          version: "1.4.7",
+          total_codes: 100,
+          standard_codes: 50,
+          online_codes: 50,
+          version: "1.4.18",
         }}
         onActivated={onActivated}
         onShowToast={onShowToast}
       />,
     );
 
-    const input = screen.getByPlaceholderText(/A7B9K2M4/i) as HTMLInputElement;
+    const input = screen.getByLabelText(/كود التفعيل/) as HTMLInputElement;
     // Lowercase and dashes normalize cleanly to 8 uppercase alphanumeric chars
+    fireEvent.change(input, { target: { value: "ab-12cd34" } });
+    expect(input.value).toBe("AB12CD34");
+
+    // Mixed-case & special symbols (admin format) are preserved intact without destroying case/symbols
+    fireEvent.change(input, { target: { value: "AdmTest/9988!?" } });
+    expect(input.value).toBe("AdmTest/9988!?");
     fireEvent.change(input, { target: { value: "ab-12cd34" } });
     expect(input.value).toBe("AB12CD34");
 
@@ -620,15 +628,15 @@ describe("AYO parity features (Skills, Mermaid, Transform, Affordances, Island, 
     });
   });
 
-  it("SettingsView displays 150-code 1-IP license telemetry and checks app updates", async () => {
+  it("SettingsView displays 100-code 1-IP license telemetry and checks app updates", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/license/status")) {
         return {
           ok: true,
           json: async () => ({
-            total_codes: 150,
-            standard_codes: 100,
+            total_codes: 100,
+            standard_codes: 50,
             online_codes: 50,
             activated: true,
             activated_code: "AB12CD34",
@@ -637,7 +645,7 @@ describe("AYO parity features (Skills, Mermaid, Transform, Affordances, Island, 
             needs_activation: false,
             app_locked: false,
             mismatch_attempts: 0,
-            version: "1.4.8",
+            version: "1.4.18",
           }),
         } as Response;
       }
@@ -703,9 +711,9 @@ describe("AYO parity features (Skills, Mermaid, Transform, Affordances, Island, 
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/التفعيل والترخيص - 150 كود \/ IP واحد/)).toBeInTheDocument();
+      expect(screen.getByText(/التفعيل والترخيص - 100 كود \/ IP واحد/)).toBeInTheDocument();
       expect(screen.getByText("AB12CD34")).toBeInTheDocument();
-      expect(screen.getByTestId("license-codes-telemetry")).toHaveTextContent("150");
+      expect(screen.getByTestId("license-codes-telemetry")).toHaveTextContent("100");
     });
 
     fireEvent.click(screen.getByRole("button", { name: /التحقق من التحديثات/ }));

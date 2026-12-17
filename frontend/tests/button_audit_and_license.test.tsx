@@ -4,14 +4,14 @@ import App from "../src/App";
 import { ChatView } from "../src/components/ChatView";
 import { FeatureGuideView } from "../src/components/FeatureGuideView";
 import { HomeView } from "../src/components/HomeView";
-import { LicenseGateOverlay } from "../src/components/LicenseGateOverlay";
+import { LicenseGateOverlay, prepareLicenseCodeInput } from "../src/components/LicenseGateOverlay";
 import { MemoryMapView } from "../src/components/MemoryMapView";
 import { MiniOrbOverlay } from "../src/components/MiniOrbOverlay";
 import { SilentAskOverlay } from "../src/components/SilentAskOverlay";
 import { LicenseSecuritySection } from "../src/components/settings/LicenseSecuritySection";
 import { openExternalUrl, setRuntimeConfig } from "../src/utils/api";
 
-describe("Comprehensive Button Audit & 150-Code 3-Attempt License Lock UX", () => {
+describe("Comprehensive Button Audit & 100-Code 3-Attempt License Lock UX", () => {
   afterEach(() => {
     setRuntimeConfig({
       apiBase: "http://127.0.0.1:8765",
@@ -59,7 +59,7 @@ describe("Comprehensive Button Audit & 150-Code 3-Attempt License Lock UX", () =
     expect(await openExternalUrl("javascript:alert(1)", toast)).toBe(false);
   });
 
-  it("LicenseSecuritySection renders 150-code telemetry, handles 3-strike HTTP 403 lock, copies @mo7amed3dl, and refreshes status", async () => {
+  it("LicenseSecuritySection renders 100-code telemetry, handles 3-strike HTTP 403 lock, copies @mo7amed3dl, and refreshes status", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -73,8 +73,8 @@ describe("Comprehensive Button Audit & 150-Code 3-Attempt License Lock UX", () =
         return {
           ok: true,
           json: async () => ({
-            total_codes: 150,
-            standard_codes: 100,
+            total_codes: 100,
+            standard_codes: 50,
             online_codes: 50,
             activated: false,
             activated_code: "",
@@ -150,9 +150,9 @@ describe("Comprehensive Button Audit & 150-Code 3-Attempt License Lock UX", () =
     );
 
     const telemetry = await screen.findByTestId("license-codes-telemetry");
-    expect(telemetry).toHaveTextContent("150");
     expect(telemetry).toHaveTextContent("100");
     expect(telemetry).toHaveTextContent("50");
+    expect(telemetry).toHaveTextContent("أونلاين");
 
     // Clicking activate with short/empty code shows validation message instead of dead silent click
     fireEvent.click(screen.getByRole("button", { name: "تفعيل النسخة" }));
@@ -236,10 +236,10 @@ describe("Comprehensive Button Audit & 150-Code 3-Attempt License Lock UX", () =
           needs_activation: true,
           app_locked: false,
           mismatch_attempts: 2,
-          total_codes: 150,
-          standard_codes: 100,
+          total_codes: 100,
+          standard_codes: 50,
           online_codes: 50,
-          version: "1.4.15",
+          version: "1.4.18",
         }}
         onActivated={onActivated}
         onShowToast={onShowToast}
@@ -288,12 +288,12 @@ describe("Comprehensive Button Audit & 150-Code 3-Attempt License Lock UX", () =
               needs_activation: false,
               app_locked: false,
               mismatch_attempts: 0,
-              total_codes: 150,
-              standard_codes: 100,
+              total_codes: 100,
+              standard_codes: 50,
               online_codes: 50,
               bound_ip: "127.0.0.1",
               current_ip: "127.0.0.1",
-              version: "1.4.15",
+              version: "1.4.18",
             }),
           } as Response;
         }
@@ -468,5 +468,149 @@ describe("Comprehensive Button Audit & 150-Code 3-Attempt License Lock UX", () =
     render(<SilentAskOverlay onSend={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "اسأل" }));
     expect(screen.getByText("اكتب سؤالك أولاً")).toBeInTheDocument();
+  });
+
+  it("Admin session UX preserves mixed-case/symbol input, shows clear button in LicenseSecuritySection & App quick modal (Ctrl+Shift+L), and executes POST /license/admin/clear", async () => {
+    // 1. prepareLicenseCodeInput preserves mixed-case & symbols while normalizing standard codes
+    expect(prepareLicenseCodeInput("AdmTest/9988!?")).toBe("AdmTest/9988!?");
+    expect(prepareLicenseCodeInput("ab-12cd34")).toBe("AB12CD34");
+
+    let adminActive = true;
+    let clearedCalled = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/license/admin/clear") && init?.method === "POST") {
+        clearedCalled = true;
+        adminActive = false;
+        return {
+          ok: true,
+          json: async () => ({
+            total_codes: 100,
+            standard_codes: 50,
+            online_codes: 50,
+            activated: false,
+            admin_active: false,
+            admin_expired_reason: "manual",
+            bound_ip: "",
+            current_ip: "127.0.0.1",
+            needs_activation: true,
+            app_locked: false,
+            mismatch_attempts: 0,
+            version: "1.4.18",
+          }),
+        } as Response;
+      }
+      if (url.includes("/license/status")) {
+        return {
+          ok: true,
+          json: async () => ({
+            total_codes: 100,
+            standard_codes: 50,
+            online_codes: 50,
+            activated: adminActive,
+            activated_code: adminActive ? "ADMIN" : "",
+            activated_tier: adminActive ? "admin" : "",
+            admin_active: adminActive,
+            admin_remaining_sec: adminActive ? 2400 : 0,
+            admin_idle_timeout_sec: 3600,
+            bound_ip: "",
+            current_ip: "127.0.0.1",
+            needs_activation: !adminActive,
+            app_locked: false,
+            mismatch_attempts: 0,
+            version: "1.4.18",
+          }),
+        } as Response;
+      }
+      if (url.includes("/license/activate") && init?.method === "POST") {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            activated: true,
+            admin_active: true,
+            tier: "admin",
+            code: "ADMIN",
+            message: "تم تفعيل وضع الأدمن المؤقت ✓",
+          }),
+        } as Response;
+      }
+      if (url.includes("/app/check-updates")) {
+        return { ok: true, json: async () => ({ current_version: "1.4.18", latest_version: "1.4.18", update_available: false }) } as Response;
+      }
+      if (url.includes("/settings")) {
+        return { ok: true, json: async () => ({ theme: "superdesign-void", user_name: "محمد", lite_mode: true }) } as Response;
+      }
+      if (url.includes("/health")) {
+        return { ok: true, json: async () => ({ wake_model_ready: true, total_soony_ram_mb: 320, backend_ram_mb: 120, electron_ram_mb: 200 }) } as Response;
+      }
+      return { ok: true, json: async () => [] } as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // 2. LicenseSecuritySection preserves mixed-case/symbol input and executes clear-admin-code-btn
+    const onRefreshLicense = vi.fn().mockResolvedValue(undefined);
+    const secToast = vi.fn();
+    const { unmount: unmountSec } = render(
+      <LicenseSecuritySection
+        isDark={true}
+        cardCls="glass-card"
+        inputCls=""
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onRefreshLicense={onRefreshLicense}
+        onShowToast={secToast}
+      />
+    );
+
+    const adminCard = await screen.findByTestId("admin-session-card");
+    expect(adminCard).toHaveTextContent("40");
+    const clearBtn = screen.getByTestId("clear-admin-code-btn");
+    expect(clearBtn).toHaveTextContent("مسح كود الأدمن الآن");
+
+    const secInput = screen.getByLabelText("كود التفعيل اليدوي") as HTMLInputElement;
+    fireEvent.change(secInput, { target: { value: "AdmTest/9988!?" } });
+    expect(secInput.value).toBe("AdmTest/9988!?");
+
+    fireEvent.click(clearBtn);
+    await waitFor(() => {
+      expect(clearedCalled).toBe(true);
+      expect(onRefreshLicense).toHaveBeenCalled();
+      expect(secToast).toHaveBeenCalledWith("تم مسح كود الأدمن من هذا الجهاز فوراً ✓");
+    });
+    unmountSec();
+
+    // 3. App quick modal (Ctrl+Shift+L), header badge, preserved input, and quick-clear-admin-btn
+    adminActive = true;
+    clearedCalled = false;
+    class FakeWebSocket {
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      close() {}
+    }
+    vi.stubGlobal("WebSocket", FakeWebSocket as any);
+    (window as any).soonyDesktop = { openExternal: vi.fn(), syncSettings: vi.fn(), syncPhase: vi.fn() };
+    localStorage.setItem("soony_tour_seen", "1");
+
+    render(<App />);
+    const headerBadge = await screen.findByTestId("header-admin-badge");
+    expect(headerBadge).toHaveTextContent("وضع الأدمن · مسح الكود");
+
+    fireEvent.keyDown(window, { key: "L", ctrlKey: true, shiftKey: true });
+    const quickModal = await screen.findByTestId("quick-license-modal");
+    expect(quickModal).toBeInTheDocument();
+
+    const quickInput = screen.getByLabelText("كود التفعيل (8 رموز) أو كود الأدمن الخاص") as HTMLInputElement;
+    fireEvent.change(quickInput, { target: { value: "AdmTest/9988!?" } });
+    expect(quickInput.value).toBe("AdmTest/9988!?");
+
+    const quickClearBtn = screen.getByTestId("quick-clear-admin-btn");
+    expect(quickClearBtn).toHaveTextContent("مسح كود الأدمن الآن");
+    fireEvent.click(quickClearBtn);
+
+    await waitFor(() => {
+      expect(clearedCalled).toBe(true);
+      expect(screen.queryByTestId("quick-license-modal")).not.toBeInTheDocument();
+      expect(screen.getByText(/تفعيل نسخة Soony/)).toBeInTheDocument();
+    });
   });
 });

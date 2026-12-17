@@ -48,7 +48,7 @@ import psutil
 
 from agent.github_skills import execute_github_mega_skill
 from agent.safety import is_path_allowed
-from config import SoonySettings, get_outputs_dir, get_repo_root
+from config import SoonySettings, get_app_version, get_outputs_dir, get_repo_root
 
 _SAFE_MATH_OPS: dict[type[ast.operator], Callable[[float, float], float]] = {
     ast.Add: operator.add,
@@ -493,7 +493,7 @@ class SkillRegistry:
             # Verified Islamic Knowledge Base & License Enforcement Status (3)
             SkillSpec("religion.ask", "tools", "الإجابة الدينية الموثقة من القرآن والسنة والفقه", "يبحث في قاعدة المعرفة الإسلامية الموثقة (القرآن، الأحاديث الصحيحة، الفقه، السيرة، الآداب)", ("ما فضل آية الكرسي", "حديث عن بر الوالدين", "شروط الوضوء", "religion ask"), args_hint="السؤال أو الموضوع الديني"),
             SkillSpec("religion.azkar", "tools", "أذكار الصباح والمساء والنوم والصلاة", "يعرض الأذكار والأدعية الصحيحة المأثورة كاملة ومنظمة", ("اذكار الصباح", "اذكار المساء", "اذكار النوم", "اذكار بعد الصلاة"), args_hint="الصباح | المساء | النوم | الصلاة"),
-            SkillSpec("license.status", "system", "حالة تفعيل وترخيص النسخة", "يعرض حالة كود التفعيل، الـ IP المرتبط، وعدد الأكواد المتاحة بالنظام", ("حالة التفعيل", "license status")),
+            SkillSpec("license.status", "system", "حالة تفعيل وترخيص النسخة", "يعرض حالة كود التفعيل، وضع الأدمن المؤقت، الـ IP المرتبط، وعدد الأكواد المتاحة بالنظام (100 كود)", ("حالة التفعيل", "license status")),
         )
         self._by_id = {s.id: s for s in self._specs}
 
@@ -2445,16 +2445,35 @@ class SkillRegistry:
             db_l, should_c = _open_db(settings)
             try:
                 if skill_id == "license.status":
-                    st_lic = db_l.get_license_status()
-                    act_txt = "مفعّل ✓" if st_lic.get("activated") else ("مقفل ⚠" if st_lic.get("app_locked") else "غير مفعّل")
+                    if hasattr(db_l, "ensure_license_codes_seeded"):
+                        db_l.ensure_license_codes_seeded(100)
+                    try:
+                        st_lic = db_l.get_license_status(current_version=get_app_version())
+                    except TypeError:
+                        st_lic = db_l.get_license_status()
+                    if st_lic.get("admin_active"):
+                        rem_sec = max(0, int(st_lic.get("admin_remaining_sec") or 0))
+                        rem_min = max(1, (rem_sec + 59) // 60) if rem_sec > 0 else 0
+                        act_txt = f"وضع الأدمن المؤقت ✓ (متبقي {rem_min} دقيقة على المسح التلقائي عند الخمول)"
+                        bound_txt = "وضع الأدمن (بدون ربط IP)"
+                    else:
+                        act_txt = (
+                            "مفعّل ✓"
+                            if st_lic.get("activated")
+                            else ("مقفل ⚠" if st_lic.get("app_locked") else "غير مفعّل")
+                        )
+                        bound_txt = st_lic.get("bound_ip") or "غير مربوط بعد"
+                    total_codes = int(st_lic.get("total_codes") or 100)
+                    std_codes = int(st_lic.get("standard_codes") or 50)
+                    online_codes = int(st_lic.get("online_codes") or 50)
                     return {
                         "ok": True,
                         "skill_id": skill_id,
                         "license": st_lic,
                         "text": (
                             f"حالة الترخيص: {act_txt} · الإصدار: {st_lic.get('version')}\n"
-                            f"IP الحالي: {st_lic.get('current_ip')} · IP المربوط: {st_lic.get('bound_ip') or 'غير مربوط بعد'}\n"
-                            f"الأكواد المسجلة بالنظام: {st_lic.get('total_codes', 0)} كود · محاولات التجاوز: {st_lic.get('mismatch_attempts', 0)}"
+                            f"IP الحالي: {st_lic.get('current_ip')} · IP المربوط: {bound_txt}\n"
+                            f"الأكواد المسجلة بالنظام: {total_codes} كود ({std_codes} عادي + {online_codes} سحابي) · محاولات التجاوز: {st_lic.get('mismatch_attempts', 0)}"
                         ),
                     }
                 if skill_id == "learning.status":

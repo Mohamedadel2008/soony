@@ -537,10 +537,33 @@ def _extract_auth_token(headers: Headers, query_params: QueryParams) -> str:
 
 def _export_license_codes_to_file(codes: list[dict[str, Any]] | None = None) -> Path | None:
     try:
-        items = codes if codes is not None else (db.list_license_codes(include_codes=True) if hasattr(db, "list_license_codes") else [])
+        for stale_name in ("license_codes_50.txt", "license_codes_150.txt"):
+            try:
+                (settings_mgr.data_dir / stale_name).unlink(missing_ok=True)
+            except Exception as exc:
+                _log.debug("Could not remove stale %s: %s", stale_name, exc)
+
+        raw_items = codes if codes is not None else (db.list_license_codes(include_codes=True) if hasattr(db, "list_license_codes") else [])
+        items: list[dict[str, Any]] = []
+        for row in raw_items or []:
+            if not isinstance(row, dict):
+                continue
+            code_val = str(row.get("code") or "").strip()
+            tier_val = str(row.get("tier") or "").strip().lower()
+            if not code_val or tier_val == "admin" or code_val.upper() == "ADMIN":
+                continue
+            if hasattr(db, "is_admin_license_code"):
+                try:
+                    if db.is_admin_license_code(code_val):
+                        continue
+                except Exception:
+                    pass
+            items.append(row)
         if not items:
             return None
-        out_file = settings_mgr.data_dir / "license_codes_50.txt"
+
+        settings_mgr.data_dir.mkdir(parents=True, exist_ok=True)
+        out_file = settings_mgr.data_dir / "license_codes_100.txt"
         lines = [
             f"# Soony Activation Codes (Total={len(items)}, 1 IP per code)",
             "# Generated locally outside Git — keep private for authorized distribution.",
@@ -550,8 +573,10 @@ def _export_license_codes_to_file(codes: list[dict[str, Any]] | None = None) -> 
             code_val = str(row.get("code") or "").strip()
             st = str(row.get("status") or "unused").strip()
             bip = str(row.get("bound_ip") or "").strip()
+            tier = str(row.get("tier") or "").strip()
+            tier_tag = f" ({tier})" if tier else ""
             suffix = f" [{st}{f' @ {bip}' if bip else ''}]"
-            lines.append(f"{idx:02d}. {code_val}{suffix}")
+            lines.append(f"{idx:03d}. {code_val}{tier_tag}{suffix}")
         out_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return out_file
     except Exception as exc:
@@ -562,7 +587,7 @@ def _export_license_codes_to_file(codes: list[dict[str, Any]] | None = None) -> 
 def _seed_startup_data_sync() -> None:
     try:
         if hasattr(db, "ensure_license_codes_seeded"):
-            db.ensure_license_codes_seeded(50)
+            db.ensure_license_codes_seeded(100)
             _export_license_codes_to_file()
     except Exception as exc:
         _log.warning("License seeding startup warning: %s", exc)
@@ -645,6 +670,148 @@ def _resolve_client_ip(raw_request: Request | None, explicit_ip: str = "") -> st
     return "127.0.0.1"
 
 
+_INLINE_ADMIN_CLEAR_COMMANDS = frozenset(
+    {
+        "/clear-admin",
+        "clear-admin",
+        "امسح كود الادمن",
+        "امسح كودي",
+        "مسح كود الادمن",
+        "clear admin code",
+    }
+)
+
+
+def _normalize_inline_admin_clear_text(raw: str) -> str:
+    txt = (raw or "").strip().lower()
+    txt = txt.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+    return " ".join(txt.split())
+
+
+def _record_user_order_activity() -> bool:
+    if hasattr(db, "touch_admin_order_activity"):
+        try:
+            return bool(db.touch_admin_order_activity())
+        except Exception as exc:
+            _log.debug("touch_admin_order_activity skipped: %s", exc)
+    return False
+
+
+def _clear_admin_session_and_broadcast(
+    raw_request: Request | None = None,
+    *,
+    client_ip: str = "",
+    reason: str = "manual",
+) -> dict[str, Any]:
+    if hasattr(db, "clear_admin_session"):
+        try:
+            db.clear_admin_session(reason=reason)
+        except TypeError:
+            db.clear_admin_session(reason)
+    ip = (client_ip or "").strip() or _resolve_client_ip(raw_request)
+    if hasattr(db, "get_license_status"):
+        try:
+            st = db.get_license_status(current_version=SOONY_APP_VERSION, client_ip=ip)
+        except TypeError:
+            st = db.get_license_status()
+    else:
+        st = {"activated": False, "needs_activation": True, "admin_active": False}
+    out = dict(st or {})
+    out.setdefault("ok", True)
+    hub.broadcast("license_updated", out)
+    if reason == "manual":
+        hub.log("system", "license", "تم مسح كود الأدمن من هذا الجهاز يدوياً ✓")
+    return out
+
+
+def _maybe_handle_inline_admin_command(text: str, client_ip: str = "") -> dict[str, Any] | None:
+    raw = (text or "").strip()
+    if not raw:
+        return None
+
+    candidates: list[str] = [raw]
+    m_slash = re.match(r"^/admin\s+(.+)$", raw, flags=re.IGNORECASE)
+    if m_slash:
+        cand_s = m_slash.group(1).strip()
+        if cand_s:
+            candidates.append(cand_s)
+    m_colon = re.match(r"^admin:\s*(.+)$", raw, flags=re.IGNORECASE)
+    if m_colon:
+        cand_c = m_colon.group(1).strip()
+        if cand_c:
+            candidates.append(cand_c)
+
+    if hasattr(db, "is_admin_license_code"):
+        for cand in candidates:
+            try:
+                is_admin = bool(db.is_admin_license_code(cand))
+            except Exception:
+                is_admin = False
+            if is_admin:
+                ip = (client_ip or "").strip() or _resolve_client_ip(None)
+                res = (
+                    db.activate_license_code(cand, client_ip=ip, current_version=SOONY_APP_VERSION)
+                    if hasattr(db, "activate_license_code")
+                    else {"ok": True, "activated": True, "admin_active": True}
+                )
+                hub.broadcast("license_updated", res)
+                hub.log("system", "license", "تم تفعيل وضع الأدمن المؤقت على هذا الجهاز (صالح لمدة ساعة بدون أوامر) ✓")
+                reply_txt = "تم تفعيل وضع الأدمن المؤقت على هذا الجهاز بنجاح (صالح لمدة ساعة من آخر أمر، ويمكنك مسحه في أي وقت)."
+                return {
+                    "ok": bool(res.get("ok", True)) if isinstance(res, dict) else True,
+                    "action": "activate",
+                    "admin_active": True,
+                    "provider": "soony-system",
+                    "model_used": "admin-session",
+                    "text": reply_txt,
+                    "message": reply_txt,
+                    "license": res,
+                }
+
+    if _normalize_inline_admin_clear_text(raw) in _INLINE_ADMIN_CLEAR_COMMANDS:
+        st = _clear_admin_session_and_broadcast(None, client_ip=client_ip, reason="manual")
+        reply_txt = "تم مسح كود الأدمن من هذا الجهاز يدوياً ✓"
+        return {
+            "ok": True,
+            "action": "clear",
+            "admin_active": False,
+            "provider": "soony-system",
+            "model_used": "admin-session",
+            "text": reply_txt,
+            "message": reply_txt,
+            "license": st,
+        }
+
+    return None
+
+
+async def _admin_idle_reaper() -> None:
+    while True:
+        await asyncio.sleep(20.0)
+        try:
+            if hasattr(db, "enforce_admin_idle_expiry") and db.enforce_admin_idle_expiry():
+                if hasattr(db, "get_license_status"):
+                    try:
+                        st = db.get_license_status(current_version=SOONY_APP_VERSION)
+                    except TypeError:
+                        st = db.get_license_status()
+                else:
+                    st = {"activated": False, "needs_activation": True, "admin_active": False, "admin_expired_reason": "idle_1h"}
+                hub.broadcast("license_updated", st)
+                hub.broadcast(
+                    "toast",
+                    {
+                        "kind": "warn",
+                        "text": "انتهت ساعة خمول الأدمن وتم مسح الكود تلقائياً",
+                    },
+                )
+                hub.log("warn", "license", "انتهت ساعة خمول الأدمن وتم مسح الكود تلقائياً")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _log.debug("Admin idle reaper check skipped: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     loop = asyncio.get_running_loop()
@@ -656,9 +823,15 @@ async def lifespan(app: FastAPI):
     warm_task = asyncio.create_task(_warm_router_clients())
     app_scan_task = asyncio.create_task(_background_app_catalog_warmup())
     seed_task = asyncio.create_task(_background_seed_startup())
+    reaper_task = asyncio.create_task(_admin_idle_reaper())
     try:
         yield
     finally:
+        reaper_task.cancel()
+        try:
+            await reaper_task
+        except (asyncio.CancelledError, Exception):
+            pass
         seed_task.cancel()
         app_scan_task.cancel()
         warm_task.cancel()
@@ -1373,7 +1546,46 @@ def _chunk_text_for_stream(text: str, chunk_size: int = 24) -> list[str]:
 
 @app.post("/chat")
 async def post_chat(req: ChatRequest, raw_request: Request) -> Any:
+    admin_cmd = _maybe_handle_inline_admin_command(req.prompt, client_ip=_resolve_client_ip(raw_request))
+    if admin_cmd is not None:
+        sid = (req.session_id or "").strip() or "incognito-session"
+        ai_msg = {
+            "id": f"admin-{int(time.time() * 1000)}",
+            "session_id": sid,
+            "role": "assistant",
+            "content": admin_cmd["text"],
+            "provider": admin_cmd["provider"],
+            "model_used": admin_cmd["model_used"],
+            "speed_tier": "fast",
+            "latency_ms": 1.0,
+            "has_screen": False,
+        }
+        hub.broadcast("chat_message", ai_msg)
+        hub.set_phase("standby")
+        payload_out = {
+            "session_id": sid,
+            "message": ai_msg,
+            "privacy_note": "",
+            "attachments": [],
+            "output_files": [],
+            "admin_command": True,
+            "license_updated": True,
+            "action": admin_cmd["action"],
+            "license": admin_cmd["license"],
+        }
+        accept_hdr = (raw_request.headers.get("accept") or "").lower()
+        if req.stream or "text/event-stream" in accept_hdr:
+            display_text = ai_msg["content"]
+
+            async def _admin_sse_gen():
+                yield f"data: {json.dumps({'type': 'delta', 'text': display_text}, ensure_ascii=False)}\n\n"
+                yield f"data: {json.dumps({'type': 'done', **payload_out}, ensure_ascii=False)}\n\n"
+
+            return StreamingResponse(_admin_sse_gen(), media_type="text/event-stream")
+        return payload_out
+
     _raise_if_app_locked()
+    _record_user_order_activity()
     validated_b64 = _validate_attachment_b64_size(req.attachment_base64)
     cfg = settings_mgr.current
     session_id = req.session_id
@@ -1426,7 +1638,50 @@ async def post_chat(req: ChatRequest, raw_request: Request) -> Any:
 
 @app.post("/chat/stream")
 async def post_chat_stream(req: ChatRequest, raw_request: Request) -> StreamingResponse:
+    admin_cmd = _maybe_handle_inline_admin_command(req.prompt, client_ip=_resolve_client_ip(raw_request))
+    if admin_cmd is not None:
+        sid = (req.session_id or "").strip() or "incognito-session"
+        stream_id = (req.stream_id or "").strip() or str(uuid.uuid4())
+        ai_msg = {
+            "id": f"admin-{int(time.time() * 1000)}",
+            "session_id": sid,
+            "role": "assistant",
+            "content": admin_cmd["text"],
+            "provider": admin_cmd["provider"],
+            "model_used": admin_cmd["model_used"],
+            "speed_tier": "fast",
+            "latency_ms": 1.0,
+            "has_screen": False,
+        }
+        payload_out = {
+            "session_id": sid,
+            "message": ai_msg,
+            "privacy_note": "",
+            "attachments": [],
+            "output_files": [],
+            "admin_command": True,
+            "license_updated": True,
+            "action": admin_cmd["action"],
+            "license": admin_cmd["license"],
+        }
+
+        async def _admin_stream_gen():
+            yield f"data: {json.dumps({'type': 'meta', 'stream_id': stream_id, 'session_id': sid}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'delta', 'text': ai_msg['content']}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'stream_id': stream_id, **payload_out}, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            _admin_stream_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                "X-Stream-Id": stream_id,
+            },
+        )
+
     _raise_if_app_locked()
+    _record_user_order_activity()
     validated_b64 = _validate_attachment_b64_size(req.attachment_base64)
     cfg = settings_mgr.current
     session_id = req.session_id
@@ -1760,11 +2015,25 @@ async def _speak_and_reset(text: str) -> None:
 
 # ---------------- Live Computer Use Agent & Safety Gate ----------------
 @app.post("/agent/run")
-async def run_agent(payload: dict[str, Any]) -> dict[str, Any]:
-    _raise_if_app_locked()
+async def run_agent(payload: dict[str, Any], raw_request: Request) -> dict[str, Any]:
     goal = str(payload.get("goal", "")).strip()
+    admin_cmd = _maybe_handle_inline_admin_command(goal, client_ip=_resolve_client_ip(raw_request))
+    if admin_cmd is not None:
+        return {
+            "ok": True,
+            "started": False,
+            "admin_command": True,
+            "license_updated": True,
+            "action": admin_cmd["action"],
+            "provider": admin_cmd["provider"],
+            "model_used": admin_cmd["model_used"],
+            "message": admin_cmd["text"],
+            "license": admin_cmd["license"],
+        }
+    _raise_if_app_locked()
     if not goal:
         return {"ok": False, "message": "اكتب المهمة المطلوب تنفيذها أولاً"}
+    _record_user_order_activity()
     if is_app_quit_command(goal):
         schedule_full_app_quit(f"أمر بإغلاق سوني: {goal[:60]}", delay_sec=1.2)
         return {
@@ -1854,6 +2123,7 @@ async def search_web_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
     fact_check = bool(payload.get("fact_check", False))
     if not query:
         return {"answer": "", "sources": []}
+    _record_user_order_activity()
     return await web_search_and_fact_check(
         query=query,
         settings=settings_mgr.current,
@@ -1866,6 +2136,7 @@ async def search_web_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
 # ---------------- Region Crop & Cursor Hover Vision ----------------
 @app.post("/vision/ask-region")
 async def ask_screen_region(payload: dict[str, Any]) -> dict[str, Any]:
+    _record_user_order_activity()
     cfg = settings_mgr.current
     privacy = check_screen_privacy(cfg, force_screen=True)
     if not privacy.allowed:
@@ -1893,6 +2164,7 @@ async def ask_screen_region(payload: dict[str, Any]) -> dict[str, Any]:
 
 @app.post("/vision/ask-cursor")
 async def ask_cursor_region(payload: dict[str, Any]) -> dict[str, Any]:
+    _record_user_order_activity()
     cfg = settings_mgr.current
     privacy = check_screen_privacy(cfg, force_screen=True)
     if not privacy.allowed:
@@ -2122,6 +2394,7 @@ async def list_skills(family: str = "all", q: str = "") -> dict[str, Any]:
 
 @app.post("/skills/run")
 async def run_skill_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
+    _record_user_order_activity()
     skill_id = str(payload.get("skill_id") or "").strip()
     args = payload.get("args")
     if isinstance(args, str):
@@ -2176,6 +2449,7 @@ async def run_adhoc_workflow(payload: dict[str, Any]) -> dict[str, Any]:
     name = str(payload.get("name") or "سلسلة مهارات سريعة")
     if not isinstance(steps, list) or not steps:
         return {"ok": False, "error": "أضف خطوة واحدة على الأقل."}
+    _record_user_order_activity()
     return await _execute_workflow_steps(steps, name=name)
 
 
@@ -2197,6 +2471,7 @@ async def run_saved_workflow(workflow_id: str) -> dict[str, Any]:
     wf = db.get_workflow(workflow_id)
     if not wf:
         return {"ok": False, "error": "السلسلة غير موجودة"}
+    _record_user_order_activity()
     res = await _execute_workflow_steps(wf.get("steps", []), name=wf["name"])
     db.mark_workflow_run(workflow_id)
     return {**res, "workflow": db.get_workflow(workflow_id)}
@@ -2328,6 +2603,7 @@ async def list_outputs(kind: str = "all", q: str = "") -> list[dict[str, Any]]:
 
 @app.post("/outputs")
 async def create_output(payload: dict[str, Any]) -> dict[str, Any]:
+    _record_user_order_activity()
     title = payload.get("title", "مستند سوني")
     kind = payload.get("kind", "note")
     content = payload.get("content", "")
@@ -2469,6 +2745,7 @@ async def list_output_documents(ext: str = "all", q: str = "", limit: int = 30) 
 @app.post("/outputs/continue")
 async def continue_output_document(payload: dict[str, Any]) -> dict[str, Any]:
     _raise_if_app_locked()
+    _record_user_order_activity()
     raw_path = str(payload.get("path") or "").strip()
     instruction = str(payload.get("instruction") or payload.get("prompt") or "").strip()
     session_id = str(payload.get("session_id") or "").strip()
@@ -2753,6 +3030,7 @@ async def capture_camera_endpoint(payload: dict[str, Any] | None = None) -> dict
 
 @app.post("/camera/ask")
 async def ask_camera_endpoint(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    _record_user_order_activity()
     cfg = settings_mgr.current
     if cfg.incognito:
         return {"ok": False, "answer": "الوضع الخفي شغال — الكاميرا محجوبة لحماية خصوصيتك."}
@@ -2790,6 +3068,7 @@ async def execute_powershell_endpoint(payload: dict[str, Any]) -> dict[str, Any]
     cwd = str(payload.get("cwd") or "").strip() or None
     if not cmd and not visible:
         return {"ok": False, "output": "اكتب أمر PowerShell أولاً."}
+    _record_user_order_activity()
 
     approved = await safety_gate.request_confirmation(
         action_type="run_powershell",
@@ -2866,6 +3145,7 @@ async def generate_video_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
     prompt = str(payload.get("prompt") or "").strip()
     if not prompt:
         return {"ok": False, "text": "حددي وصف الفيديو المطلوب إنشاؤه."}
+    _record_user_order_activity()
     try:
         duration_sec = max(3, min(30, int(payload.get("duration_sec") or 8)))
     except Exception:
@@ -3291,7 +3571,7 @@ async def run_git_sync(payload: dict[str, Any] | None = None) -> dict[str, Any]:
 async def get_license_status_endpoint(raw_request: Request, client_ip: str = "") -> dict[str, Any]:
     if hasattr(db, "ensure_license_codes_seeded"):
         try:
-            db.ensure_license_codes_seeded(50)
+            db.ensure_license_codes_seeded(100)
         except Exception as exc:
             _log.warning("License seeding skipped in status endpoint: %s", exc)
     ip = _resolve_client_ip(raw_request, client_ip)
@@ -3315,15 +3595,16 @@ async def get_license_status_endpoint(raw_request: Request, client_ip: str = "")
 
 @app.post("/license/activate")
 async def activate_license_endpoint(payload: dict[str, Any], raw_request: Request) -> dict[str, Any]:
-    code = str(payload.get("code") or "").strip().upper()
+    raw_code = str(payload.get("code") or "").strip()
     ip = _resolve_client_ip(raw_request, str(payload.get("client_ip") or ""))
     if hasattr(db, "ensure_license_codes_seeded"):
         try:
-            db.ensure_license_codes_seeded(50)
+            db.ensure_license_codes_seeded(100)
         except Exception as exc:
             _log.warning("License seeding skipped in activate endpoint: %s", exc)
-    # Pull remote central license bindings first when online sync is configured
-    mgr = _get_cloud_sync_instance()
+    is_admin_input = bool(hasattr(db, "is_admin_license_code") and db.is_admin_license_code(raw_code))
+    # Pull remote central license bindings first when online sync is configured (client codes only)
+    mgr = None if is_admin_input else _get_cloud_sync_instance()
     if mgr is not None and hasattr(mgr, "sync_pending"):
         try:
             st = mgr.sync_pending()
@@ -3333,9 +3614,11 @@ async def activate_license_endpoint(payload: dict[str, Any], raw_request: Reques
             _log.debug("Pre-activation cloud sync skipped: %s", exc)
     if not hasattr(db, "activate_license_code"):
         return {"ok": False, "activated": False, "message": "نظام الأكواد غير مفعّل في قاعدة البيانات."}
-    res = db.activate_license_code(code, client_ip=ip, current_version=SOONY_APP_VERSION)
+    res = db.activate_license_code(raw_code, client_ip=ip, current_version=SOONY_APP_VERSION)
     if isinstance(res, dict):
-        if res.get("locked") or res.get("app_locked"):
+        if res.get("admin_active"):
+            hub.log("system", "license", "تم تفعيل وضع الأدمن المؤقت على هذا الجهاز (صالح لمدة ساعة بدون أوامر) ✓")
+        elif res.get("locked") or res.get("app_locked"):
             res.setdefault("locked", True)
             res.setdefault("app_locked", True)
             res.setdefault("whatsapp", "@mo7amed3dl")
@@ -3359,11 +3642,21 @@ async def activate_license_endpoint(payload: dict[str, Any], raw_request: Reques
     return res
 
 
+@app.post("/license/admin/clear")
+async def clear_admin_license_post(raw_request: Request) -> dict[str, Any]:
+    return _clear_admin_session_and_broadcast(raw_request, reason="manual")
+
+
+@app.delete("/license/admin")
+async def clear_admin_license_delete(raw_request: Request) -> dict[str, Any]:
+    return _clear_admin_session_and_broadcast(raw_request, reason="manual")
+
+
 @app.get("/license/codes")
 async def list_license_codes_endpoint(export: bool = True) -> dict[str, Any]:
     if hasattr(db, "ensure_license_codes_seeded"):
         try:
-            db.ensure_license_codes_seeded(50)
+            db.ensure_license_codes_seeded(100)
         except Exception as exc:
             _log.warning("License seeding skipped in codes endpoint: %s", exc)
     codes = db.list_license_codes(include_codes=True) if hasattr(db, "list_license_codes") else []
@@ -3396,6 +3689,7 @@ async def ask_religious_knowledge_endpoint(payload: dict[str, Any]) -> dict[str,
     ).strip()
     if not query:
         return {"ok": False, "matched": False, "items": [], "answer": "اكتبي سؤالك الديني أو موضوع الذكر المطلوب."}
+    _record_user_order_activity()
     ref = _lookup_religion(query, max_items=5)
     answer = str(ref.get("formatted_context") or "").strip()
     use_llm = bool(payload.get("use_llm", False))
@@ -3881,6 +4175,7 @@ async def transform_text(body: dict[str, Any]) -> dict[str, Any]:
         from fastapi import HTTPException
 
         raise HTTPException(status_code=422, detail="text is required")
+    _record_user_order_activity()
     prefix = _TRANSFORM_PROMPTS.get(action, "حوّل النص التالي:\n\n")
     prompt = prefix + text
     cfg = settings_mgr.current

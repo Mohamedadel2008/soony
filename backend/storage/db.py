@@ -3,12 +3,14 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import platform
 import re
 import socket
 import sqlite3
 import sys
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,13 +26,58 @@ def _today_str() -> str:
 
 
 _LICENSE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-_LICENSE_SALT = b"soony-v1.4.7-license-batch-master"
-LICENSE_STANDARD_CODES = 100
+_LICENSE_SALT = b"soony-v1.4.18-license-cohort-v2-clean"
+LICENSE_COHORT_VERSION = "v2-1.4.18"
+LICENSE_STANDARD_CODES = 50
 LICENSE_ONLINE_CODES = 50
-LICENSE_TOTAL_CODES = LICENSE_STANDARD_CODES + LICENSE_ONLINE_CODES
+LICENSE_TOTAL_CODES = 100
+_ADMIN_CODE_SALT = b"soony-admin-session-v2:"
+_ADMIN_CODE_DIGEST = "448ebc00379379b3c1e24e4d9e032c070c007aa5be20e85135a495ca79816e43"
+ADMIN_IDLE_TIMEOUT_SEC = 3600
 _LICENSE_LOCK_MSG = "تم قفل وإيقاف تطبيق سوني نهائياً على هذا الجهاز نظراً لمخالفة شروط الاستخدام ومحاولة تفعيل كود مربوط بجهاز آخر. للتواصل: @mo7amed3dl"
 _LICENSE_MSG_1 = "الكود ده مربوط بـ IP تاني حالياً ومينفعش يشتغل على أكتر من جهاز."
 _LICENSE_MSG_2 = "لو أنت مختبر مصرح بيه من باشمهندس محمد عادل تقدر تبعت ليه سكرين شوت للشاشة وهو يتصرف معاك، وده حسابه على الواتساب: @mo7amed3dl"
+
+
+def _generate_cohort_codes(count: int = LICENSE_TOTAL_CODES) -> list[str]:
+    """Deterministically generate the active cohort of unique 8-char license codes."""
+    target = max(LICENSE_TOTAL_CODES, min(100, int(count)))
+    codes: list[str] = []
+    seen: set[str] = set()
+    for idx in range(1, target + 1):
+        nonce = 0
+        while True:
+            digest = hmac.new(
+                _LICENSE_SALT,
+                f"soony-batch-{idx}-{nonce}".encode("utf-8"),
+                hashlib.sha256,
+            ).digest()
+            cand = "".join(_LICENSE_ALPHABET[b % len(_LICENSE_ALPHABET)] for b in digest[:8])
+            if cand not in seen:
+                break
+            nonce += 1
+        seen.add(cand)
+        codes.append(cand)
+    return codes
+
+
+_NEW_COHORT_CODES: tuple[str, ...] = tuple(_generate_cohort_codes(LICENSE_TOTAL_CODES))
+_NEW_COHORT_SET: frozenset[str] = frozenset(_NEW_COHORT_CODES)
+
+
+def is_valid_cohort_license_code(code: str) -> bool:
+    """Return True iff normalized code belongs to the active v2 100-code cohort."""
+    norm = re.sub(r"[^A-Z0-9]", "", (code or "").strip().upper())
+    return norm in _NEW_COHORT_SET
+
+
+def is_admin_license_code(code: str) -> bool:
+    """Constant-time salted SHA-256 verification of the master admin code."""
+    candidate = (code or "").strip() if isinstance(code, str) else str(code or "").strip()
+    if not candidate:
+        return False
+    digest = hashlib.sha256(_ADMIN_CODE_SALT + candidate.encode("utf-8")).hexdigest()
+    return hmac.compare_digest(digest, _ADMIN_CODE_DIGEST)
 
 
 def license_code_hash(code: str) -> str:
@@ -3305,45 +3352,23 @@ class SoonyDB:
                     if not isinstance(lc, dict):
                         continue
                     code_s = re.sub(r"[^A-Z0-9]", "", str(lc.get("code") or "").upper())
-                    if len(code_s) != 8:
+                    if len(code_s) != 8 or code_s not in _NEW_COHORT_SET:
                         continue
                     rem_status = str(lc.get("status") or "unused").strip().lower()
                     rem_ip = str(lc.get("bound_ip") or "").strip()
                     rem_dev = str(lc.get("bound_device_id") or "").strip()
                     if rem_status == "unused" and not rem_ip:
                         continue
-                    b_idx = int(lc.get("batch_index") or 0)
-                    rem_tier = str(lc.get("tier") or self.license_tier_for_index(b_idx)).strip() or "standard"
-                    c_hash = license_code_hash(code_s)
                     cur_row = self._conn.execute(
-                        "SELECT status, bound_ip FROM license_codes WHERE code = ?",
+                        "SELECT batch_index, tier, status, bound_ip FROM license_codes WHERE code = ?",
                         (code_s,),
                     ).fetchone()
                     if not cur_row:
-                        self._conn.execute(
-                            """
-                            INSERT INTO license_codes (
-                                code, batch_index, tier, code_hash, status, bound_ip, bound_device_id,
-                                failed_attempts, last_failed_ip, activated_at, locked_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                code_s,
-                                b_idx,
-                                rem_tier,
-                                c_hash,
-                                rem_status,
-                                rem_ip,
-                                rem_dev,
-                                int(lc.get("failed_attempts") or 0),
-                                str(lc.get("last_failed_ip") or ""),
-                                str(lc.get("activated_at") or ""),
-                                str(lc.get("locked_at") or ""),
-                                str(lc.get("updated_at") or now),
-                            ),
-                        )
-                        applied += 1
-                    elif str(cur_row["status"] or "unused") == "unused" or (not cur_row["bound_ip"] and rem_ip):
+                        continue
+                    b_idx = int(cur_row["batch_index"] or lc.get("batch_index") or 0)
+                    rem_tier = str(cur_row["tier"] or self.license_tier_for_index(b_idx)).strip() or "standard"
+                    c_hash = license_code_hash(code_s)
+                    if str(cur_row["status"] or "unused") == "unused" or (not cur_row["bound_ip"] and rem_ip):
                         self._conn.execute(
                             """
                             UPDATE license_codes
@@ -3376,7 +3401,7 @@ class SoonyDB:
 
         return {"applied": applied}
 
-    # ---------------- App Meta, License Enforcement (150 Codes / 1-IP Lock) & Religious Seeding ----------------
+    # ---------------- App Meta, License Enforcement (100 Codes / 1-IP Lock + Admin Session) & Religious Seeding ----------------
     def _get_app_meta(self, key: str, default: str = "") -> str:
         with self._lock:
             row = self._conn.execute(
@@ -3397,47 +3422,130 @@ class SoonyDB:
     def get_local_primary_ip(self) -> str:
         return get_local_primary_ip()
 
+    def is_license_cloud_purge_pending(self) -> bool:
+        return self._get_app_meta("license_cloud_purge_pending", "false").strip().lower() in {"1", "true", "yes"}
+
+    def clear_license_cloud_purge_pending(self) -> None:
+        self._set_app_meta("license_cloud_purge_pending", "false")
+
     def ensure_license_codes_seeded(self, count: int = LICENSE_TOTAL_CODES) -> int:
-        target = max(max(1, min(500, int(count))), LICENSE_TOTAL_CODES)
+        target = max(LICENSE_TOTAL_CODES, min(100, int(count)))
+        now = _now_iso()
         with self._lock:
+            ver_row = self._conn.execute(
+                "SELECT meta_value FROM app_meta WHERE meta_key = 'license_cohort_version' LIMIT 1"
+            ).fetchone()
+            cur_cohort_ver = str(ver_row["meta_value"] or "").strip() if ver_row else ""
             existing_rows = self._conn.execute(
                 "SELECT code, batch_index, tier, code_hash FROM license_codes"
             ).fetchall()
-            existing_codes: set[str] = set()
+            existing_codes = {str(r["code"] or "").strip().upper() for r in existing_rows}
+            has_legacy_or_foreign = bool(existing_codes - _NEW_COHORT_SET)
+            cohort_mismatch = cur_cohort_ver != LICENSE_COHORT_VERSION
+
+            if cohort_mismatch or has_legacy_or_foreign:
+                self._conn.execute("DELETE FROM license_codes")
+
+                act_row = self._conn.execute(
+                    "SELECT meta_value FROM app_meta WHERE meta_key = 'license_activated_code' LIMIT 1"
+                ).fetchone()
+                raw_act = str(act_row["meta_value"] or "").strip() if act_row else ""
+                norm_act = re.sub(r"[^A-Z0-9]", "", raw_act.upper())
+                if raw_act and norm_act not in _NEW_COHORT_SET:
+                    for mk in (
+                        "license_activated_code",
+                        "license_bound_ip",
+                        "license_device_fingerprint",
+                        "license_activated_version",
+                    ):
+                        self._conn.execute(
+                            "INSERT OR REPLACE INTO app_meta (meta_key, meta_value, updated_at) VALUES (?, '', ?)",
+                            (mk, now),
+                        )
+
+                outbox_rows = self._conn.execute(
+                    "SELECT id, entity_type, entity_id, payload_json FROM sync_outbox "
+                    "WHERE entity_type IN ('license_code', 'license_violation') AND status IN ('pending', 'error')"
+                ).fetchall()
+                stale_outbox_ids: list[str] = []
+                for ob in outbox_rows:
+                    ob_code = ""
+                    try:
+                        pl = json.loads(ob["payload_json"] or "{}")
+                        if isinstance(pl, dict):
+                            ob_code = str(pl.get("code") or "").strip().upper()
+                    except Exception:
+                        ob_code = ""
+                    if not ob_code and str(ob["entity_type"]) == "license_code":
+                        ob_code = str(ob["entity_id"] or "").strip().upper()
+                    ob_norm = re.sub(r"[^A-Z0-9]", "", ob_code)
+                    if ob_norm not in _NEW_COHORT_SET:
+                        stale_outbox_ids.append(str(ob["id"]))
+                for i in range(0, len(stale_outbox_ids), 400):
+                    chunk = stale_outbox_ids[i : i + 400]
+                    ph = ",".join("?" for _ in chunk)
+                    self._conn.execute(f"DELETE FROM sync_outbox WHERE id IN ({ph})", chunk)
+
+                for mk, mv in (
+                    ("license_cloud_purge_pending", "true"),
+                    ("license_cohort_version", LICENSE_COHORT_VERSION),
+                ):
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO app_meta (meta_key, meta_value, updated_at) VALUES (?, ?, ?)",
+                        (mk, mv, now),
+                    )
+                existing_rows = []
+                existing_codes = set()
+            else:
+                act_row = self._conn.execute(
+                    "SELECT meta_value FROM app_meta WHERE meta_key = 'license_activated_code' LIMIT 1"
+                ).fetchone()
+                raw_act = str(act_row["meta_value"] or "").strip() if act_row else ""
+                norm_act = re.sub(r"[^A-Z0-9]", "", raw_act.upper())
+                if raw_act and norm_act not in _NEW_COHORT_SET:
+                    for mk in (
+                        "license_activated_code",
+                        "license_bound_ip",
+                        "license_device_fingerprint",
+                        "license_activated_version",
+                    ):
+                        self._conn.execute(
+                            "INSERT OR REPLACE INTO app_meta (meta_key, meta_value, updated_at) VALUES (?, '', ?)",
+                            (mk, now),
+                        )
+
             existing_idx: set[int] = set()
-            missing_meta: list[tuple[str, str, str]] = []
+            missing_meta: list[tuple[int, str, str, str]] = []
+            code_to_idx = {c: i for i, c in enumerate(_NEW_COHORT_CODES, start=1)}
             for r in existing_rows:
                 c_val = str(r["code"])
                 b_val = r["batch_index"]
-                existing_codes.add(c_val)
-                if b_val is not None:
-                    existing_idx.add(int(b_val))
-                want_tier = self.license_tier_for_index(b_val)
+                want_idx = code_to_idx.get(c_val, int(b_val or 0))
+                if want_idx:
+                    existing_idx.add(want_idx)
+                want_tier = self.license_tier_for_index(want_idx)
                 want_hash = license_code_hash(c_val)
-                if str(r["tier"] or "") != want_tier or not str(r["code_hash"] or ""):
-                    missing_meta.append((want_tier, want_hash, c_val))
-            for want_tier, want_hash, c_val in missing_meta:
+                if (
+                    int(b_val or 0) != want_idx
+                    or str(r["tier"] or "") != want_tier
+                    or not str(r["code_hash"] or "")
+                ):
+                    missing_meta.append((want_idx, want_tier, want_hash, c_val))
+            for want_idx, want_tier, want_hash, c_val in missing_meta:
                 self._conn.execute(
-                    "UPDATE license_codes SET tier = ?, code_hash = ? WHERE code = ?",
-                    (want_tier, want_hash, c_val),
+                    "UPDATE license_codes SET batch_index = ?, tier = ?, code_hash = ? WHERE code = ?",
+                    (want_idx, want_tier, want_hash, c_val),
                 )
-            if len(existing_codes) >= target:
+            if len(existing_codes) >= target and not cohort_mismatch and not has_legacy_or_foreign:
                 if missing_meta:
                     self._conn.commit()
                 return 0
-            now = _now_iso()
+
+            cohort_codes = _NEW_COHORT_CODES if target == len(_NEW_COHORT_CODES) else _generate_cohort_codes(target)
             inserted = 0
-            for idx in range(1, target + 1):
-                if idx in existing_idx:
+            for idx, cand in enumerate(cohort_codes, start=1):
+                if cand in existing_codes or idx in existing_idx:
                     continue
-                nonce = 0
-                while True:
-                    digest = hmac.new(_LICENSE_SALT, f"soony-batch-{idx}-{nonce}".encode("utf-8"), hashlib.sha256).digest()
-                    cand = "".join(_LICENSE_ALPHABET[b % len(_LICENSE_ALPHABET)] for b in digest[:8])
-                    if cand not in existing_codes:
-                        break
-                    nonce += 1
-                existing_codes.add(cand)
                 tier = self.license_tier_for_index(idx)
                 c_hash = license_code_hash(cand)
                 cur = self._conn.execute(
@@ -3458,6 +3566,84 @@ class SoonyDB:
     def license_tier_for_index(batch_index: int | None) -> str:
         return "cloud_online" if int(batch_index or 0) > LICENSE_STANDARD_CODES else "standard"
 
+    @staticmethod
+    def is_admin_license_code(code: str) -> bool:
+        return is_admin_license_code(code)
+
+    def _clear_admin_session_locked(self, reason: str = "manual") -> None:
+        now = _now_iso()
+        clean_reason = (reason or "manual").strip()[:64] or "manual"
+        for mk, mv in (
+            ("license_admin_active", "false"),
+            ("license_admin_last_order_ts", ""),
+            ("license_admin_started_at", ""),
+            ("license_admin_expired_reason", clean_reason),
+        ):
+            self._conn.execute(
+                "INSERT OR REPLACE INTO app_meta (meta_key, meta_value, updated_at) VALUES (?, ?, ?)",
+                (mk, mv, now),
+            )
+        self._conn.commit()
+
+    def enforce_admin_idle_expiry(
+        self, now_ts: float | None = None, timeout_sec: int = ADMIN_IDLE_TIMEOUT_SEC
+    ) -> bool:
+        """Clear active admin session when idle >= timeout_sec without real user orders."""
+        cur_ts = float(time.time() if now_ts is None else now_ts)
+        timeout = max(0, int(timeout_sec))
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT meta_value FROM app_meta WHERE meta_key = 'license_admin_active' LIMIT 1"
+            ).fetchone()
+            is_active = bool(row and str(row["meta_value"] or "").strip().lower() in {"1", "true", "yes"})
+            if not is_active:
+                return False
+            ts_row = self._conn.execute(
+                "SELECT meta_value FROM app_meta WHERE meta_key = 'license_admin_last_order_ts' LIMIT 1"
+            ).fetchone()
+            raw_ts = str(ts_row["meta_value"] or "").strip() if ts_row else ""
+            try:
+                last_ts = float(raw_ts)
+                if not math.isfinite(last_ts):
+                    raise ValueError("non-finite")
+            except (TypeError, ValueError):
+                self._clear_admin_session_locked(reason="idle_1h")
+                return True
+            if (cur_ts - last_ts) >= timeout:
+                self._clear_admin_session_locked(reason="idle_1h")
+                return True
+            return False
+
+    def is_admin_session_active(self, now_ts: float | None = None) -> bool:
+        self.enforce_admin_idle_expiry(now_ts=now_ts)
+        return self._get_app_meta("license_admin_active", "false").strip().lower() in {"1", "true", "yes"}
+
+    def touch_admin_order_activity(self, now_ts: float | None = None) -> bool:
+        """Update last user-command timestamp for active admin sessions (never on status checks)."""
+        cur_ts = float(time.time() if now_ts is None else now_ts)
+        with self._lock:
+            if self.enforce_admin_idle_expiry(now_ts=cur_ts):
+                return False
+            row = self._conn.execute(
+                "SELECT meta_value FROM app_meta WHERE meta_key = 'license_admin_active' LIMIT 1"
+            ).fetchone()
+            if not (row and str(row["meta_value"] or "").strip().lower() in {"1", "true", "yes"}):
+                return False
+            now = _now_iso()
+            self._conn.execute(
+                "INSERT OR REPLACE INTO app_meta (meta_key, meta_value, updated_at) "
+                "VALUES ('license_admin_last_order_ts', ?, ?)",
+                (f"{cur_ts:.6f}", now),
+            )
+            self._conn.commit()
+            return True
+
+    def clear_admin_session(self, reason: str = "manual") -> dict[str, Any]:
+        """Clear admin session while preserving prior client activation/lock state."""
+        with self._lock:
+            self._clear_admin_session_locked(reason=reason)
+        return self.get_license_status()
+
     def list_license_codes(self, include_codes: bool = True) -> list[dict[str, Any]]:
         self.ensure_license_codes_seeded()
         with self._lock:
@@ -3475,39 +3661,90 @@ class SoonyDB:
                 out.append(d)
             return out
 
-    def is_app_locked(self) -> bool:
+    def is_app_locked(self, now_ts: float | None = None) -> bool:
+        self.enforce_admin_idle_expiry(now_ts=now_ts)
+        if self.is_admin_session_active(now_ts=now_ts):
+            return False
         return self._get_app_meta("license_app_locked", "false").strip().lower() in {"1", "true", "yes"}
 
     def get_license_status(
-        self, current_version: str = "1.4.7", client_ip: str | None = None
+        self,
+        current_version: str = "1.4.18",
+        client_ip: str | None = None,
+        now_ts: float | None = None,
     ) -> dict[str, Any]:
         self.ensure_license_codes_seeded()
+        cur_ts = float(time.time() if now_ts is None else now_ts)
+        self.enforce_admin_idle_expiry(now_ts=cur_ts)
+        admin_active = self.is_admin_session_active(now_ts=cur_ts)
         cur_ip = (client_ip or "").strip() or self.get_local_primary_ip()
         cur_fp = get_device_fingerprint()
         activated_code = self._get_app_meta("license_activated_code", "").strip()
         bound_ip = self._get_app_meta("license_bound_ip", "").strip()
         stored_fp = self._get_app_meta("license_device_fingerprint", "").strip()
         activated_version = self._get_app_meta("license_activated_version", "").strip()
-        app_locked = self.is_app_locked()
+        admin_expired_reason = self._get_app_meta("license_admin_expired_reason", "").strip()
+        admin_started_at = self._get_app_meta("license_admin_started_at", "").strip()
+        raw_last_order_ts = self._get_app_meta("license_admin_last_order_ts", "").strip()
+        raw_app_locked = self._get_app_meta("license_app_locked", "false").strip().lower() in {"1", "true", "yes"}
         try:
             mismatch_attempts = int(self._get_app_meta("license_mismatch_attempts", "0") or 0)
         except Exception:
             mismatch_attempts = 0
-        activated_tier = ""
+
         with self._lock:
             total_codes = int(self._conn.execute("SELECT COUNT(*) FROM license_codes").fetchone()[0])
+
+        if admin_active:
+            try:
+                last_order_ts = float(raw_last_order_ts)
+                elapsed = max(0.0, cur_ts - last_order_ts)
+                admin_remaining_sec = min(
+                    ADMIN_IDLE_TIMEOUT_SEC,
+                    max(0, int(math.ceil(ADMIN_IDLE_TIMEOUT_SEC - elapsed))),
+                )
+            except (TypeError, ValueError):
+                admin_remaining_sec = ADMIN_IDLE_TIMEOUT_SEC
+            return {
+                "total_codes": total_codes,
+                "standard_codes": LICENSE_STANDARD_CODES,
+                "online_codes": LICENSE_ONLINE_CODES,
+                "cohort_version": LICENSE_COHORT_VERSION,
+                "activated": True,
+                "activated_code": "ADMIN",
+                "activated_tier": "admin",
+                "bound_ip": "",
+                "current_ip": cur_ip,
+                "device_fingerprint": cur_fp,
+                "needs_activation": False,
+                "app_locked": False,
+                "mismatch_attempts": mismatch_attempts,
+                "activated_version": str(current_version),
+                "version": str(current_version),
+                "admin_active": True,
+                "admin_remaining_sec": admin_remaining_sec,
+                "admin_idle_timeout_sec": ADMIN_IDLE_TIMEOUT_SEC,
+                "admin_started_at": admin_started_at,
+                "admin_expired_reason": "",
+            }
+
+        activated_tier = ""
+        code_exists = False
+        with self._lock:
             if activated_code:
                 row = self._conn.execute(
                     "SELECT batch_index, tier FROM license_codes WHERE code = ? LIMIT 1",
                     (activated_code,),
                 ).fetchone()
                 if row:
+                    code_exists = True
                     activated_tier = str(row["tier"] or self.license_tier_for_index(row["batch_index"]))
 
         fp_matches = stored_fp == "" or stored_fp == cur_fp
         activated = (
             bool(activated_code)
-            and (not app_locked)
+            and code_exists
+            and (not raw_app_locked)
             and (bound_ip == "" or bound_ip == cur_ip)
             and fp_matches
         )
@@ -3521,17 +3758,23 @@ class SoonyDB:
             "total_codes": total_codes,
             "standard_codes": LICENSE_STANDARD_CODES,
             "online_codes": LICENSE_ONLINE_CODES,
+            "cohort_version": LICENSE_COHORT_VERSION,
             "activated": activated,
-            "activated_code": activated_code,
+            "activated_code": activated_code if code_exists else "",
             "activated_tier": activated_tier,
-            "bound_ip": bound_ip,
+            "bound_ip": bound_ip if code_exists else "",
             "current_ip": cur_ip,
             "device_fingerprint": cur_fp,
-            "needs_activation": (not activated) or app_locked,
-            "app_locked": app_locked,
+            "needs_activation": (not activated) or raw_app_locked,
+            "app_locked": raw_app_locked,
             "mismatch_attempts": mismatch_attempts,
             "activated_version": activated_version,
             "version": str(current_version),
+            "admin_active": False,
+            "admin_remaining_sec": 0,
+            "admin_idle_timeout_sec": ADMIN_IDLE_TIMEOUT_SEC,
+            "admin_started_at": "",
+            "admin_expired_reason": admin_expired_reason,
         }
 
     def reset_license_test_state(self, *, clear_all_bindings: bool = False) -> dict[str, Any]:
@@ -3544,6 +3787,10 @@ class SoonyDB:
                 ("license_activated_version", ""),
                 ("license_app_locked", "false"),
                 ("license_mismatch_attempts", "0"),
+                ("license_admin_active", "false"),
+                ("license_admin_last_order_ts", ""),
+                ("license_admin_started_at", ""),
+                ("license_admin_expired_reason", ""),
             ):
                 self._conn.execute(
                     "INSERT OR REPLACE INTO app_meta (meta_key, meta_value, updated_at) VALUES (?, ?, ?)",
@@ -3566,10 +3813,44 @@ class SoonyDB:
         self,
         code: str,
         client_ip: str | None = None,
-        current_version: str = "1.4.7",
+        current_version: str = "1.4.18",
+        *,
+        now_ts: float | None = None,
     ) -> dict[str, Any]:
         self.ensure_license_codes_seeded()
-        norm_code = re.sub(r"[^A-Z0-9]", "", (code or "").strip().upper())
+        raw_code = (code or "").strip() if isinstance(code, str) else str(code or "").strip()
+        if is_admin_license_code(raw_code):
+            cur_ts = float(time.time() if now_ts is None else now_ts)
+            now_iso = _now_iso()
+            with self._lock:
+                for mk, mv in (
+                    ("license_admin_active", "true"),
+                    ("license_admin_last_order_ts", f"{cur_ts:.6f}"),
+                    ("license_admin_started_at", now_iso),
+                    ("license_admin_expired_reason", ""),
+                ):
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO app_meta (meta_key, meta_value, updated_at) VALUES (?, ?, ?)",
+                        (mk, mv, now_iso),
+                    )
+                self._conn.commit()
+            return {
+                "ok": True,
+                "activated": True,
+                "admin_active": True,
+                "admin_idle_timeout_sec": ADMIN_IDLE_TIMEOUT_SEC,
+                "admin_remaining_sec": ADMIN_IDLE_TIMEOUT_SEC,
+                "tier": "admin",
+                "activated_tier": "admin",
+                "code": "ADMIN",
+                "locked": False,
+                "app_locked": False,
+                "attempt": 0,
+                "version": str(current_version),
+                "message": "تم تفعيل وضع الأدمن المؤقت بنجاح (يُمسح تلقائياً بعد ساعة خمول بدون أوامر).",
+            }
+
+        norm_code = re.sub(r"[^A-Z0-9]", "", raw_code.upper())
         cur_ip = (client_ip or "").strip() or self.get_local_primary_ip()
         dev_id = self.get_device_id()
         cur_fp = get_device_fingerprint()
@@ -3614,7 +3895,7 @@ class SoonyDB:
                     "app_locked": False,
                     "attempt": cur_attempts,
                     "error_code": "unknown_code",
-                    "message": "كود التفعيل غير مسجل في قائمة الـ 150 كود المصرح بها.",
+                    "message": "كود التفعيل غير مسجل في قائمة الـ 100 كود المصرح بها.",
                 }
             rec_pre = dict(row)
             tier_pre = self.license_tier_for_index(rec_pre.get("batch_index"))
@@ -3643,7 +3924,7 @@ class SoonyDB:
                     "app_locked": False,
                     "attempt": cur_attempts,
                     "error_code": "unknown_code",
-                    "message": "كود التفعيل غير مسجل في قائمة الـ 150 كود المصرح بها.",
+                    "message": "كود التفعيل غير مسجل في قائمة الـ 100 كود المصرح بها.",
                 }
 
             rec = dict(row)

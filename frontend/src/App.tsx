@@ -5,11 +5,13 @@ import {
   BookOpen,
   Bot,
   Check,
+  Clock,
   Download,
   EyeOff,
   Gamepad2,
   HelpCircle,
   Keyboard,
+  KeyRound,
   Loader2,
   Mic,
   MicOff,
@@ -17,8 +19,10 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Square,
+  Trash2,
   WifiOff,
   X,
 } from "lucide-react";
@@ -36,9 +40,13 @@ import { CommandPalette } from "./components/CommandPalette";
 import { ModeBriefingOverlay } from "./components/ModeBriefingOverlay";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { SoonyCharacterGuide, type GuidePageKey } from "./components/SoonyCharacterGuide";
-import { LicenseGateOverlay } from "./components/LicenseGateOverlay";
+import {
+  LicenseGateOverlay,
+  isStandardUppercaseDisplay,
+  prepareLicenseCodeInput,
+} from "./components/LicenseGateOverlay";
 import { ShortcutHelpModal } from "./components/ShortcutHelpModal";
-import type { AppUpdateInfo, LicenseStatus } from "./types";
+import type { AppUpdateInfo, LicenseActivateResult, LicenseStatus } from "./types";
 
 const LightRays = lazy(() =>
   import("./components/LightRays").then((m) => ({ default: m.LightRays }))
@@ -111,8 +119,19 @@ export default function App() {
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const [characterMode, setCharacterMode] = useState<GuidePageKey | null>(null);
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
+  const [quickLicenseOpen, setQuickLicenseOpen] = useState(false);
+  const [quickLicenseCode, setQuickLicenseCode] = useState("");
+  const [quickLicenseSubmitting, setQuickLicenseSubmitting] = useState(false);
+  const [quickClearingAdmin, setQuickClearingAdmin] = useState(false);
+  const [quickLicenseError, setQuickLicenseError] = useState("");
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+
+  const closeQuickLicenseModal = useCallback(() => {
+    setQuickLicenseOpen(false);
+    setQuickLicenseCode("");
+    setQuickLicenseError("");
+  }, []);
 
   const refreshLicense = useCallback(async () => {
     try {
@@ -134,7 +153,92 @@ export default function App() {
   useEffect(() => {
     if (view !== "dashboard") return;
     void refreshLicense();
-  }, [view, refreshLicense]);
+  }, [view, refreshLicense, store.licenseTick]);
+
+  useEffect(() => {
+    if (licenseStatus?.needs_activation || licenseStatus?.app_locked) {
+      closeQuickLicenseModal();
+    }
+  }, [licenseStatus?.needs_activation, licenseStatus?.app_locked, closeQuickLicenseModal]);
+
+  const handleQuickClearAdmin = useCallback(async () => {
+    if (quickClearingAdmin) return;
+    setQuickClearingAdmin(true);
+    setQuickLicenseError("");
+    try {
+      const res = await apiFetch("/license/admin/clear", { method: "POST" });
+      const data = (await res.json().catch(() => null)) as
+        | (LicenseStatus & { detail?: string; error?: string; message?: string })
+        | null;
+      if (!res.ok) {
+        const msg = data?.message || data?.detail || data?.error || `تعذر مسح كود الأدمن (رمز ${res.status}).`;
+        setQuickLicenseError(msg);
+        store.showToast(msg);
+        return;
+      }
+      closeQuickLicenseModal();
+      if (data && typeof data === "object" && "needs_activation" in data && "app_locked" in data) {
+        setLicenseStatus((prev) => ({ ...(prev || {}), ...data } as LicenseStatus));
+      } else {
+        await refreshLicense();
+      }
+      store.showToast("تم مسح كود الأدمن من هذا الجهاز فوراً ✓");
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message : "تعذر مسح كود الأدمن حالياً.";
+      setQuickLicenseError(msg);
+      store.showToast(msg);
+    } finally {
+      setQuickClearingAdmin(false);
+    }
+  }, [quickClearingAdmin, closeQuickLicenseModal, refreshLicense, store.showToast]);
+
+  const handleQuickLicenseSubmit = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (quickLicenseSubmitting) return;
+      const cleaned = prepareLicenseCodeInput(quickLicenseCode);
+      if (cleaned.replace(/\s+/g, "").length < 8) {
+        const msg = "أدخل كود التفعيل (8 رموز على الأقل) أو كود الأدمن الخاص.";
+        setQuickLicenseError(msg);
+        store.showToast(msg);
+        return;
+      }
+      setQuickLicenseSubmitting(true);
+      setQuickLicenseError("");
+      try {
+        const res = await apiFetch("/license/activate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: cleaned }),
+        });
+        const data = (await res.json().catch(() => null)) as
+          | (LicenseActivateResult & { detail?: string; error?: string })
+          | null;
+        if (!res.ok || !data?.ok || !data?.activated) {
+          const msg =
+            data?.message || data?.detail || data?.error || `تعذر التحقق من الكود (رمز ${res.status}).`;
+          setQuickLicenseError(msg);
+          store.showToast(msg);
+          if (data?.app_locked || data?.locked || res.status === 403) {
+            closeQuickLicenseModal();
+            await refreshLicense();
+          }
+          return;
+        }
+        closeQuickLicenseModal();
+        store.showToast(data.message || "تم تفعيل الكود بنجاح ✓");
+        await refreshLicense();
+        await store.refreshAll();
+      } catch (err) {
+        const msg = err instanceof Error && err.message ? err.message : "تعذر الاتصال بخدمة التفعيل المحلية.";
+        setQuickLicenseError(msg);
+        store.showToast(msg);
+      } finally {
+        setQuickLicenseSubmitting(false);
+      }
+    },
+    [quickLicenseCode, quickLicenseSubmitting, closeQuickLicenseModal, refreshLicense, store.refreshAll, store.showToast]
+  );
 
   // Background startup update check
   useEffect(() => {
@@ -178,10 +282,21 @@ export default function App() {
       .catch(() => {});
   }, [view, store.settings?.startup_briefing, store.showToast]);
 
-  // Global dashboard keyboard shortcuts (Alt+1..8, ?, Ctrl+K, Esc)
+  // Global dashboard keyboard shortcuts (Alt+1..8, ?, Ctrl+K, Ctrl+Shift+L, Esc)
   useEffect(() => {
     if (view !== "dashboard") return;
     const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        setQuickLicenseOpen((open) => {
+          if (open) {
+            setQuickLicenseCode("");
+            setQuickLicenseError("");
+          }
+          return !open;
+        });
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCmdOpen((o) => !o);
@@ -202,11 +317,12 @@ export default function App() {
         setCmdOpen(false);
         setShortcutHelpOpen(false);
         setCharacterMode(null);
+        closeQuickLicenseModal();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view]);
+  }, [view, closeQuickLicenseModal]);
 
   if (view === "edge-glow") {
     return (
@@ -267,6 +383,10 @@ export default function App() {
       : "theme-aurora-light";
 
   const isDark = isDarkTheme(theme);
+  const quickAdminMinutesLeft = Math.max(
+    1,
+    Math.ceil((licenseStatus?.admin_remaining_sec ?? 3600) / 60)
+  );
 
   const connectionBadge =
     store.connectionState === "connected"
@@ -497,12 +617,59 @@ export default function App() {
           </span>
         </button>
 
-        {/* End side (Left in RTL): Connection Status + RAM Pill */}
+        {/* End side (Left in RTL): License/Admin Pill + Connection Status + RAM Pill */}
         <div className="no-drag flex items-center gap-2">
           {store.settings?.incognito && (
             <span className="px-2.5 py-0.5 rounded-full border text-[10.5px] font-bold pill-accent">
               خفي
             </span>
+          )}
+          {licenseStatus?.admin_active ? (
+            <div
+              data-testid="header-admin-badge"
+              className={`px-2.5 py-1 rounded-full border inline-flex items-center gap-1.5 text-[11px] font-extrabold shrink-0 ${
+                isDark
+                  ? "border-amber-400/45 bg-amber-500/15 text-amber-300"
+                  : "border-amber-500/50 bg-amber-100 text-amber-900"
+              }`}
+            >
+              <button
+                type="button"
+                data-testid="header-license-btn"
+                onClick={() => setQuickLicenseOpen(true)}
+                title="إدارة وضع الأدمن أو إدخال كود (Ctrl+Shift+L)"
+                className="inline-flex items-center gap-1.5 hover:opacity-90 whitespace-nowrap"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>وضع الأدمن · مسح الكود</span>
+              </button>
+              <button
+                type="button"
+                data-testid="header-quick-clear-admin-btn"
+                disabled={quickClearingAdmin}
+                onClick={() => void handleQuickClearAdmin()}
+                aria-label="مسح كود الأدمن فوراً"
+                title="مسح كود الأدمن الآن"
+                className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold whitespace-nowrap transition-colors disabled:opacity-50 ${
+                  isDark
+                    ? "bg-rose-500/25 hover:bg-rose-500/40 text-rose-200 border-rose-400/40"
+                    : "bg-rose-100 hover:bg-rose-200 text-rose-800 border-rose-300"
+                }`}
+              >
+                {quickClearingAdmin ? "..." : "مسح سريع"}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              data-testid="header-license-btn"
+              onClick={() => setQuickLicenseOpen(true)}
+              title="إدخال كود التفعيل أو كود الأدمن (Ctrl+Shift+L)"
+              className="px-3 py-1.5 rounded-full chip-neutral inline-flex items-center gap-1.5 text-[11px] font-bold whitespace-nowrap hover:opacity-95"
+            >
+              <KeyRound className="w-3 h-3 text-accent shrink-0" aria-hidden="true" />
+              <span>كود التفعيل / الأدمن</span>
+            </button>
           )}
           <div
             className={`px-3 py-1.5 rounded-full border inline-flex items-center gap-1.5 text-[11px] font-bold ${connectionBadge.boxCls} ${connectionBadge.textCls}`}
@@ -1077,6 +1244,144 @@ export default function App() {
           void store.sendChat(prompt);
         }}
       />
+
+      {view === "dashboard" && quickLicenseOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="إدخال كود التفعيل أو وضع الأدمن"
+          data-testid="quick-license-modal"
+          onClick={closeQuickLicenseModal}
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-[24px] surface-modal border-accent p-5 space-y-4 view-enter shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-current/10 pb-3">
+              <div className="flex items-center gap-2 text-sm font-extrabold text-accent">
+                <KeyRound className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>كود التفعيل / وضع الأدمن السريع</span>
+              </div>
+              <button
+                type="button"
+                onClick={closeQuickLicenseModal}
+                aria-label="إغلاق نافذة التفعيل السريعة"
+                className="p-1.5 rounded-xl hover:bg-current/10 opacity-75 hover:opacity-100 transition-colors"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            {licenseStatus?.admin_active ? (
+              <div
+                className={`p-3.5 rounded-2xl border space-y-2.5 text-xs ${
+                  isDark
+                    ? "bg-amber-500/15 border-amber-400/40 text-amber-100"
+                    : "bg-amber-50 border-amber-300 text-amber-950"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-extrabold">
+                    <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+                    وضع الأدمن نشط حالياً
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-mono text-[11px] opacity-90" dir="ltr">
+                    <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                    {quickAdminMinutesLeft}m
+                  </span>
+                </div>
+                <p className="text-[11px] opacity-85">
+                  سيُمسح كود الأدمن تلقائياً بعد {quickAdminMinutesLeft} دقيقة من عدم وجود أوامر، أو يمكنك مسحه الآن.
+                </p>
+                <button
+                  type="button"
+                  data-testid="quick-clear-admin-btn"
+                  disabled={quickClearingAdmin}
+                  onClick={() => void handleQuickClearAdmin()}
+                  className="w-full py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-extrabold inline-flex items-center justify-center gap-1.5 shadow disabled:opacity-50 transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" aria-hidden="true" />
+                  {quickClearingAdmin ? "جاري مسح كود الأدمن..." : "مسح كود الأدمن الآن"}
+                </button>
+              </div>
+            ) : (
+              <div className="px-3 py-2 rounded-xl bg-current/5 text-[11px] opacity-85 flex items-center justify-between gap-2">
+                <span>
+                  {licenseStatus?.activated
+                    ? `النسخة مفعّلة (${licenseStatus.activated_code || "100 كود"})`
+                    : "نظام 100 كود / IP واحد"}
+                </span>
+                <kbd dir="ltr" className="px-2 py-0.5 rounded bg-white/10 font-mono text-[10px]">
+                  Ctrl+Shift+L
+                </kbd>
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleQuickLicenseSubmit(e)} className="space-y-3">
+              <div className="space-y-1.5">
+                <label htmlFor="quick-license-input" className="block text-xs font-bold">
+                  كود التفعيل (8 رموز) أو كود الأدمن الخاص
+                </label>
+                <input
+                  id="quick-license-input"
+                  type="text"
+                  autoFocus
+                  autoComplete="off"
+                  spellCheck={false}
+                  maxLength={24}
+                  dir={quickLicenseCode ? "ltr" : "rtl"}
+                  disabled={quickLicenseSubmitting}
+                  value={quickLicenseCode}
+                  onChange={(e) => {
+                    setQuickLicenseError("");
+                    setQuickLicenseCode(prepareLicenseCodeInput(e.target.value));
+                  }}
+                  placeholder="أدخل كود التفعيل (8 رموز) أو كود الأدمن الخاص"
+                  className={`w-full px-3.5 py-2.5 rounded-xl border outline-none focus:border-[var(--accent)] ${
+                    isDark
+                      ? "bg-slate-950/75 border-white/20 text-white"
+                      : "bg-white border-slate-300 text-slate-900"
+                  } ${
+                    !quickLicenseCode
+                      ? "text-xs font-medium tracking-normal normal-case placeholder:text-slate-400"
+                      : isStandardUppercaseDisplay(quickLicenseCode)
+                      ? "font-mono text-base font-extrabold tracking-[0.2em] uppercase text-center"
+                      : "font-mono text-sm font-bold tracking-normal normal-case text-center"
+                  }`}
+                />
+              </div>
+
+              {quickLicenseError && (
+                <div
+                  role="alert"
+                  className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-300 text-xs font-semibold"
+                >
+                  {quickLicenseError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={closeQuickLicenseModal}
+                  className="px-4 py-2 rounded-xl chip-neutral font-bold"
+                >
+                  إغلاق
+                </button>
+                <button
+                  type="submit"
+                  disabled={quickLicenseSubmitting}
+                  className="px-5 py-2 rounded-xl btn-accent font-extrabold inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                  {quickLicenseSubmitting ? "جاري التفعيل..." : "تفعيل الآن"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       <LicenseGateOverlay
         status={view === "dashboard" ? licenseStatus : null}

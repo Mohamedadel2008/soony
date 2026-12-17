@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 from datetime import datetime, timezone
@@ -15,7 +16,11 @@ from typing import Any
 import httpx
 
 from config import SettingsManager, SoonySettings
-from storage.db import SoonyDB
+from storage.db import (
+    SoonyDB,
+    _NEW_COHORT_SET,
+    is_valid_cohort_license_code,
+)
 
 
 _INSTANCE_LOCK: CloudSyncManager | None = None
@@ -146,6 +151,7 @@ class CloudSyncManager:
                 self._last_result = res
                 return res
 
+            self.db.ensure_license_codes_seeded()
             pending = self.db.list_pending_sync(limit=limit)
             snapshot = self.db.export_sync_snapshot(limit=80)
             try:
@@ -255,6 +261,20 @@ class CloudSyncManager:
                     },
                 )
 
+            # 2a. Purge legacy/revoked license codes from central Supabase table when cohort migration is pending
+            if self.db.is_license_cloud_purge_pending():
+                keep_csv = ",".join(sorted(_NEW_COHORT_SET))
+                try:
+                    if hasattr(hc, "delete"):
+                        del_r = await hc.delete(
+                            f"{rest_base}/soony_license_codes?code=not.in.({keep_csv})",
+                            headers={"apikey": key, "Authorization": f"Bearer {key}"},
+                        )
+                        if del_r.status_code < 400:
+                            self.db.clear_license_cloud_purge_pending()
+                except Exception:
+                    pass
+
             # 2b. Push typed license_codes (bound on this device) and license_violations to central license tables
             lic_upserts: dict[str, dict[str, Any]] = {}
             for lc in snapshot.get("license_codes") or []:
@@ -263,8 +283,8 @@ class CloudSyncManager:
                     and str(lc.get("status") or "unused") != "unused"
                     and str(lc.get("bound_device_id") or "") in {"", dev_id}
                 ):
-                    c = str(lc.get("code") or "").strip().upper()
-                    if c:
+                    c = re.sub(r"[^A-Z0-9]", "", str(lc.get("code") or "").strip().upper())
+                    if c and is_valid_cohort_license_code(c):
                         lic_upserts[c] = {
                             "code": c,
                             "batch_index": int(lc.get("batch_index") or 0),
@@ -281,7 +301,9 @@ class CloudSyncManager:
             for ev in pending:
                 pl = ev.get("payload") or {}
                 if ev.get("entity_type") == "license_code" and pl.get("code"):
-                    c = str(pl["code"]).strip().upper()
+                    c = re.sub(r"[^A-Z0-9]", "", str(pl["code"]).strip().upper())
+                    if not c or not is_valid_cohort_license_code(c):
+                        continue
                     lic_upserts[c] = {
                         "code": c,
                         "batch_index": int(pl.get("batch_index") or 0),
@@ -295,10 +317,13 @@ class CloudSyncManager:
                         "updated_at": str(pl.get("updated_at") or now),
                     }
                 elif ev.get("entity_type") == "license_violation" and pl.get("code"):
+                    vc = re.sub(r"[^A-Z0-9]", "", str(pl["code"]).strip().upper())
+                    if not vc or not is_valid_cohort_license_code(vc):
+                        continue
                     viol_rows.append(
                         {
                             "id": str(pl.get("id") or ev["entity_id"]),
-                            "code": str(pl["code"]).strip().upper(),
+                            "code": vc,
                             "expected_ip": str(pl.get("expected_ip") or ""),
                             "attempted_ip": str(pl.get("attempted_ip") or ""),
                             "device_id": str(pl.get("device_id") or dev_id),
@@ -325,12 +350,18 @@ class CloudSyncManager:
                 f"{rest_base}/soony_license_codes?select=*&status=neq.unused&limit=500",
                 headers={"apikey": key, "Authorization": f"Bearer {key}"},
             )
+            raw_pulled_licenses = pull_licenses.json() if pull_licenses.status_code == 200 else []
+            valid_pulled_licenses = [
+                row
+                for row in (raw_pulled_licenses if isinstance(raw_pulled_licenses, list) else [])
+                if isinstance(row, dict) and is_valid_cohort_license_code(str(row.get("code") or ""))
+            ]
             merged = self.db.apply_remote_snapshot(
                 {
                     "device_id": "remote-supabase",
                     "self_directives": pull_dirs.json() if pull_dirs.status_code == 200 else [],
                     "learned_repos": pull_repos.json() if pull_repos.status_code == 200 else [],
-                    "license_codes": pull_licenses.json() if pull_licenses.status_code == 200 else [],
+                    "license_codes": valid_pulled_licenses,
                 }
             )
             pulled = int(merged.get("applied", 0))
@@ -357,9 +388,13 @@ class CloudSyncManager:
         schema_file = Path(__file__).resolve().parent / "soony_central_schema.sql"
         dev_id = self.db.get_device_id()
         now = datetime.now(timezone.utc).isoformat()
+        purge_pg = self.db.is_license_cloud_purge_pending()
         stmts: list[str] = [
             f"INSERT INTO soony_instances (device_id, user_name, last_seen_at) VALUES ({_sql_lit(dev_id)}, {_sql_lit(cfg.user_name)}, {_sql_lit(now)}) ON CONFLICT (device_id) DO UPDATE SET user_name = EXCLUDED.user_name, last_seen_at = EXCLUDED.last_seen_at;"
         ]
+        if purge_pg:
+            cohort_lits = ", ".join(_sql_lit(c) for c in sorted(_NEW_COHORT_SET))
+            stmts.append(f"DELETE FROM soony_license_codes WHERE code NOT IN ({cohort_lits});")
         for ev in pending:
             p_json = json.dumps(ev.get("payload") or {}, ensure_ascii=False)
             stmts.append(
@@ -370,17 +405,23 @@ class CloudSyncManager:
             )
             pl = ev.get("payload") or {}
             if ev.get("entity_type") == "license_code" and pl.get("code"):
+                lc_code = re.sub(r"[^A-Z0-9]", "", str(pl["code"]).strip().upper())
+                if not is_valid_cohort_license_code(lc_code):
+                    continue
                 stmts.append(
                     "INSERT INTO soony_license_codes (code, batch_index, status, bound_ip, bound_device_id, failed_attempts, last_failed_ip, activated_at, locked_at, updated_at) "
-                    f"VALUES ({_sql_lit(pl['code'])}, {int(pl.get('batch_index') or 0)}, {_sql_lit(pl.get('status') or 'bound')}, "
+                    f"VALUES ({_sql_lit(lc_code)}, {int(pl.get('batch_index') or 0)}, {_sql_lit(pl.get('status') or 'bound')}, "
                     f"{_sql_lit(pl.get('bound_ip') or '')}, {_sql_lit(pl.get('bound_device_id') or dev_id)}, {int(pl.get('failed_attempts') or 0)}, "
                     f"{_sql_lit(pl.get('last_failed_ip') or '')}, {_sql_lit(pl.get('activated_at') or '')}, {_sql_lit(pl.get('locked_at') or '')}, {_sql_lit(pl.get('updated_at') or now)}) "
                     "ON CONFLICT (code) DO UPDATE SET status = EXCLUDED.status, bound_ip = EXCLUDED.bound_ip, bound_device_id = EXCLUDED.bound_device_id, failed_attempts = GREATEST(soony_license_codes.failed_attempts, EXCLUDED.failed_attempts), last_failed_ip = EXCLUDED.last_failed_ip, locked_at = EXCLUDED.locked_at, updated_at = EXCLUDED.updated_at;"
                 )
             elif ev.get("entity_type") == "license_violation" and pl.get("code"):
+                vc_code = re.sub(r"[^A-Z0-9]", "", str(pl["code"]).strip().upper())
+                if not is_valid_cohort_license_code(vc_code):
+                    continue
                 stmts.append(
                     "INSERT INTO soony_license_violations (id, code, expected_ip, attempted_ip, device_id, attempt_number, status, created_at) "
-                    f"VALUES ({_sql_lit(pl.get('id') or ev['entity_id'])}, {_sql_lit(pl['code'])}, {_sql_lit(pl.get('expected_ip') or '')}, "
+                    f"VALUES ({_sql_lit(pl.get('id') or ev['entity_id'])}, {_sql_lit(vc_code)}, {_sql_lit(pl.get('expected_ip') or '')}, "
                     f"{_sql_lit(pl.get('attempted_ip') or '')}, {_sql_lit(pl.get('device_id') or dev_id)}, {int(pl.get('attempt_number') or 1)}, "
                     f"{_sql_lit(pl.get('status') or 'warning')}, {_sql_lit(pl.get('created_at') or now)}) "
                     "ON CONFLICT (id) DO NOTHING;"
@@ -414,6 +455,8 @@ class CloudSyncManager:
             raise RuntimeError(f"PostgreSQL sync error: {proc.stderr[:220]}")
 
         self.db.mark_sync_done([ev["id"] for ev in pending])
+        if purge_pg:
+            self.db.clear_license_cloud_purge_pending()
         return {
             "ok": True,
             "configured": True,
@@ -520,16 +563,19 @@ class CloudSyncManager:
 def remote_license_binding_lookup(code: str, settings: SoonySettings | None = None) -> dict[str, Any] | None:
     """Online check of a cloud_online code's binding (code_hash, bound_ip, device_id, activated_at).
 
-    Returns the remote row, {} when the code has no remote binding, or None when the
-    online DB is unconfigured/unreachable (caller then enforces deterministically via local SQLite).
+    Returns the remote row, {} when the code has no remote binding or is outside the active
+    100-code cohort, or None when the online DB is unconfigured/unreachable (caller then enforces
+    deterministically via local SQLite).
     """
     try:
+        norm_code = re.sub(r"[^A-Z0-9]", "", str(code or "").strip().upper())
+        if not norm_code or not is_valid_cohort_license_code(norm_code):
+            return {}
         cfg = settings or SettingsManager().current
         mgr = CloudSyncManager(None, cfg)
         prov = mgr._detect_provider(cfg)
         if not mgr.is_configured(cfg):
             return None
-        norm_code = str(code or "").strip().upper()
         if prov == "supabase":
             base = cfg.cloud_db_url.strip().rstrip("/")
             rest_base = base if base.endswith("/rest/v1") else f"{base}/rest/v1"
@@ -548,6 +594,9 @@ def remote_license_binding_lookup(code: str, settings: SoonySettings | None = No
             if not rows:
                 return {}
             row = rows[0]
+            row_code = re.sub(r"[^A-Z0-9]", "", str(row.get("code") or norm_code).strip().upper())
+            if not is_valid_cohort_license_code(row_code):
+                return {}
             if str(row.get("status") or "unused").lower() == "unused" or not (
                 str(row.get("bound_ip") or "").strip() or str(row.get("bound_device_id") or "").strip()
             ):
@@ -572,6 +621,9 @@ def remote_license_binding_lookup(code: str, settings: SoonySettings | None = No
             row = data.get("binding") if isinstance(data, dict) and "binding" in data else data
             if not isinstance(row, dict) or not row:
                 return {}
+            row_code = re.sub(r"[^A-Z0-9]", "", str(row.get("code") or norm_code).strip().upper())
+            if not is_valid_cohort_license_code(row_code):
+                return {}
             if str(row.get("status") or "unused").lower() == "unused" or not (
                 str(row.get("bound_ip") or "").strip() or str(row.get("bound_device_id") or "").strip()
             ):
@@ -590,8 +642,8 @@ def remote_license_binding_push(binding: dict[str, Any], settings: SoonySettings
         prov = mgr._detect_provider(cfg)
         if not mgr.is_configured(cfg):
             return False
-        code = str(binding.get("code") or "").strip().upper()
-        if not code:
+        code = re.sub(r"[^A-Z0-9]", "", str(binding.get("code") or "").strip().upper())
+        if not code or not is_valid_cohort_license_code(code):
             return False
         now = datetime.now(timezone.utc).isoformat()
         dev_id = str(binding.get("bound_device_id") or binding.get("device_id") or "")

@@ -2170,6 +2170,9 @@ class VoiceManager:
             self.hub.log("system", "audio", "تم إنهاء المحادثة الصوتية بطلبك")
             return False
 
+        if hasattr(self.db, "touch_admin_order_activity"):
+            self.db.touch_admin_order_activity()
+
         if not self._active_voice_session_id and not settings.incognito:
             sess = self.db.create_session(title=transcript[:42] or "محادثة صوتية")
             self._active_voice_session_id = sess["id"]

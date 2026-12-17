@@ -155,9 +155,18 @@ CREATE TABLE IF NOT EXISTS soony_media_artifacts (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS soony_schema_meta (
+    meta_key TEXT PRIMARY KEY,
+    meta_value TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS soony_license_codes (
     code TEXT PRIMARY KEY,
     batch_index INTEGER DEFAULT 0,
+    tier TEXT DEFAULT 'standard',
+    code_hash TEXT DEFAULT '',
+    cohort_version TEXT DEFAULT 'v2-1.4.18',
     status TEXT NOT NULL DEFAULT 'unused',
     bound_ip TEXT DEFAULT '',
     bound_device_id TEXT DEFAULT '',
@@ -167,7 +176,25 @@ CREATE TABLE IF NOT EXISTS soony_license_codes (
     locked_at TEXT DEFAULT '',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE soony_license_codes ADD COLUMN IF NOT EXISTS tier TEXT DEFAULT 'standard';
+ALTER TABLE soony_license_codes ADD COLUMN IF NOT EXISTS code_hash TEXT DEFAULT '';
+ALTER TABLE soony_license_codes ADD COLUMN IF NOT EXISTS cohort_version TEXT DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_soony_license_status_ip ON soony_license_codes (status, bound_ip);
+
+-- v1.4.18 cohort migration: purge legacy pre-v2 license codes once while preserving v2 100-code bindings (50 standard + 50 cloud_online).
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM soony_schema_meta
+        WHERE meta_key = 'license_cohort_version' AND meta_value = 'v2-1.4.18'
+    ) THEN
+        DELETE FROM soony_license_codes WHERE COALESCE(cohort_version, '') <> 'v2-1.4.18';
+        INSERT INTO soony_schema_meta (meta_key, meta_value, updated_at)
+        VALUES ('license_cohort_version', 'v2-1.4.18', NOW())
+        ON CONFLICT (meta_key) DO UPDATE SET meta_value = EXCLUDED.meta_value, updated_at = NOW();
+    END IF;
+END $$;
+ALTER TABLE soony_license_codes ALTER COLUMN cohort_version SET DEFAULT 'v2-1.4.18';
 
 CREATE TABLE IF NOT EXISTS soony_license_violations (
     id TEXT PRIMARY KEY,
