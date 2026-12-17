@@ -1,6 +1,6 @@
 {
   "name": "soony-desktop",
-  "version": "1.4.16",
+  "version": "1.4.17",
   "private": true,
   "type": "module",
   "description": "Soony (سوني) - Open-Source Windows Desktop AI Assistant",
@@ -10,6 +10,7 @@
     "dev:electron": "wait-on http://127.0.0.1:5179 && electron .",
     "dev": "concurrently -k \"npm run dev:vite\" \"npm run dev:electron\"",
     "build": "vite build",
+    "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build:backend": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"if (Test-Path '..\\backend\\.venv\\Scripts\\pyinstaller.exe') { & '..\\backend\\.venv\\Scripts\\pyinstaller.exe' -y '..\\backend\\soony-backend.spec' } else { pyinstaller -y '..\\backend\\soony-backend.spec' }\"",
     "build:all": "powershell -NoProfile -ExecutionPolicy Bypass -File ..\\scripts\\build_all.ps1",

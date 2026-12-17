@@ -453,3 +453,85 @@ def test_v1416_router_long_research_and_continuation_prompt() -> None:
     assert "بصيغة المؤنث" in prompt
 
 
+@pytest.mark.asyncio
+async def test_v1417_grounded_honesty_low_temp_and_anti_hallucination(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from router.llm_router import (
+        _resolve_generation_temperature,
+        enforce_honest_execution_claims,
+    )
+
+    for gender in ("female", "male"):
+        sp = build_system_prompt(
+            SoonySettings(voice_gender=gender, persona="friendly-egyptian", user_name="محمد"),
+            is_voice=True,
+            has_screen=False,
+            user_prompt="كام سعر سهم الشركة؟",
+        )
+        assert "[GROUNDED_HONESTY & ZERO_HALLUCINATION]" in sp
+        assert "معنديش معلومة مؤكدة" in sp
+
+    assert _resolve_generation_temperature("إيه حالة السيرفر دلوقتي؟") == 0.42
+    assert _resolve_generation_temperature("أعد JSON فقط للخطوات") == 0.42
+    assert _resolve_generation_temperature("اكتبلي قصة قصيرة عن الفضاء") == 0.72
+    assert _resolve_generation_temperature("write me a short story about Cairo") == 0.72
+
+    hub = EventHub()
+    router = LLMRouter(hub)
+    cfg = SoonySettings(gemini_api_key="fake-key", groq_api_key="", openrouter_api_key="", ollama_enabled=False)
+
+    seen_temps: list[float | None] = []
+
+    async def fake_call_gemini(*_a, temperature: float | None = None, **_kw):
+        seen_temps.append(temperature)
+        return "معنديش معلومة مؤكدة عن دي دلوقتي."
+
+    monkeypatch.setattr(router, "_call_gemini", fake_call_gemini)
+    await router.generate("كام سعر البترول النهاردة بالظبط؟", settings=cfg)
+    await router.generate("اكتبلي قصة خيالية قصيرة", settings=cfg)
+    assert seen_temps == [0.42, 0.72]
+
+    voice_configs: list[object] = []
+
+    class _VoiceModels:
+        async def generate_content(self, **kwargs):
+            voice_configs.append(kwargs.get("config"))
+            if len(voice_configs) == 1:
+                return type("R", (), {"text": "TRANSCRIPT: [SILENT]\nREPLY: [SILENT]"})()
+            return type("R", (), {"text": "TRANSCRIPT: ...\nREPLY: أهلاً"})()
+
+    class _VoiceClient:
+        aio = type("Aio", (), {"models": _VoiceModels()})()
+
+    monkeypatch.setattr(router, "_get_gemini_client", lambda _k: _VoiceClient())
+    res_silent = await router.generate_from_voice_clip(b"RIFF0000", settings=cfg)
+    assert res_silent is not None
+    assert res_silent[0] == "" and res_silent[1].text == ""
+    assert getattr(voice_configs[0], "temperature", None) == pytest.approx(0.38)
+
+    res_punct = await router.generate_from_voice_clip(b"RIFF0000", settings=cfg)
+    assert res_punct is not None
+    assert res_punct[0] == "" and res_punct[1].text == ""
+
+    # Block fabricated completion claims when no agent ran
+    blocked_ar = enforce_honest_execution_claims(
+        "خلاص حفظتلك الملف على سطح المكتب.",
+        prompt="احفظ الملف على سطح المكتب",
+        agent_ran=False,
+    )
+    assert "لسه ما شغّلتش أداة التنفيذ الحقيقية" in blocked_ar
+    blocked_en = enforce_honest_execution_claims(
+        "I just saved your file on Desktop.",
+        prompt="save the file",
+        agent_ran=False,
+    )
+    assert "haven't executed" in blocked_en
+    assert (
+        enforce_honest_execution_claims("حفظتلك الملف.", prompt="احفظ الملف", agent_ran=True)
+        == "حفظتلك الملف."
+    )
+    hub.close()
+
+
+

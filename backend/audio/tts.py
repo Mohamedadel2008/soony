@@ -138,6 +138,13 @@ _EDGE_EGYPTIAN_GLOSSARY: tuple[tuple[str, str], ...] = (
     (r"\bشكراً لك\b|\bشكرا لك\b", "تِسْلَم"),
     (r"\bمن فضلك\b", "لَوْ سَمَحْت"),
     (r"\bما هذا\b", "إِيه دَه"),
+    (r"\bما رأيك\b|\bما رايك\b", "إِيه رَأْيَك"),
+    (r"\bبكل سرور\b", "مِنْ عَيْنَيَّا"),
+    (r"\bلا بأس\b|\bلا باس\b", "مَفِيشْ مُشْكِلَة"),
+    (r"\bلا أعرف\b|\bلا اعرف\b|\bلا أعلم\b|\bلا اعلم\b", "مَعْرَفْش"),
+    (r"\bليس عندي\b|\bلا يوجد لدي\b", "مَعَنْدِيش"),
+    (r"\bعلى الفور\b", "حَالاً"),
+    (r"\bعلى طول\b", "عَلَى طُول"),
     (r"\bشايل هم\b", "شَايِل هَم"),
     (r"\bعاملة إيه\b|\bعامله ايه\b", "عَامْلَة إِيه"),
     (r"\bواحدة واحدة\b", "وَاحْدَة وَاحْدَة"),
@@ -150,6 +157,7 @@ _EDGE_EGYPTIAN_GLOSSARY: tuple[tuple[str, str], ...] = (
     (r"\bنعم\b", "أَيْوَه"),
     (r"\bأريد\b", "عَايِز"),
     (r"\bأستطيع\b", "أَقْدَر"),
+    (r"\bبالطبع\b", "طَبْعاً"),
     # Egyptian Cairo colloquial vocalization
     (r"\bأيوة\b|\bايوه\b|\bأيوه\b", "أَيْوَه"),
     (r"\bمعاك\b", "مَعَاكْ"),
@@ -240,6 +248,122 @@ _EDGE_EGYPTIAN_GLOSSARY: tuple[tuple[str, str], ...] = (
     (r"\bهادي\b", "هَادِي"),
     (r"\bرايقة\b", "رَايْقَة"),
     (r"\bتخيل\b", "تَخَيَّل"),
+    (r"\bمعنديش\b", "مَعَنْدِيش"),
+    (r"\bمفيش\b", "مَفِيش"),
+    (r"\bمينفعش\b", "مَيِنْفَعْش"),
+    (r"\bمعلش\b", "مَعْلِش"),
+    (r"\bمعرفش\b", "مَعْرَفْش"),
+    (r"\bمتأكدة\b|\bمتاكدة\b", "مِتْأَكِّدَة"),
+    (r"\bمتأكد\b|\bمتاكد\b", "مِتْأَكِّد"),
+    (r"\bبالظبط\b|\bبالضبط\b", "بِالظَّبْط"),
+    (r"\bمظبوط\b|\bمضبوط\b", "مَظْبُوط"),
+    (r"\bخلاص\b", "خَلَاص"),
+    (r"\bطيب\b", "طَيِّب"),
+    (r"\bفعلاً\b|\bفعلا\b", "فِعْلاً"),
+    (r"\bأصلاً\b|\bاصلا\b", "أَصْلاً"),
+    (r"\bمحتاجة\b", "مِحْتَاجَة"),
+    (r"\bمحتاج\b", "مِحْتَاج"),
+    (r"\bمشكلة\b", "مُشْكِلَة"),
+    (r"\bمعلومة\b", "مَعْلُومَة"),
+    (r"\bمؤكدة\b", "مُؤَكَّدَة"),
+    (r"\bمؤكد\b", "مُؤَكَّد"),
+    (r"\bبسرعة\b", "بِسُرْعَة"),
+    (r"\bبهدوء\b", "بِهُدُوء"),
+    (r"\bبصراحة\b", "بِصَرَاحَة"),
+    (r"\bوضّح\b|\bوضح\b", "وَضَّح"),
+    (r"\bشغالة\b", "شَغَّالَة"),
+    (r"\bشغال\b", "شَغَّال"),
+    (r"\bيشتغل\b", "يِشْتَغَل"),
+    (r"\bنبدأ\b", "نِبْدَأ"),
+    (r"\bعندي\b", "عَنْدِي"),
+    (r"\bعندك\b", "عَنْدَك"),
+    (r"\bفاهمة\b", "فَاهْمَة"),
+    (r"\bعارفة\b", "عَارْفَة"),
+    (r"\bعارف\b", "عَارِف"),
+    (r"\bجوه\b", "جُوَّه"),
+    (r"\bبره\b", "بَرَّه"),
+    (r"\bهشوفلك\b", "هَشُوفْلَك"),
+    (r"\bهجرب\b", "هَجَرَّب"),
+    (r"\bقولتلك\b|\bقلتلك\b", "قُلْتِلَك"),
+)
+
+# English technical acronyms & brand terms mapped to natural Egyptian phonetics inside Arabic sentences
+_AR_TECH_ACRONYMS_FOR_EDGE: tuple[tuple[str, str], ...] = (
+    (r"\bM\.A\.M\b", "إِمْ إِيه إِمْ"),
+    (r"\bVS\s*Code\b", "فِي إِس كُود"),
+    (r"\bChatGPT\b", "شَات جِي بِي تِي"),
+    (r"\bPowerShell\b", "بَاوَر شِيل"),
+    (r"\bPowerPoint\b", "بَاوَر بُوينْت"),
+    (r"\bGitHub\b", "جِيت هَاب"),
+    (r"\bInstaBox\b", "إِنِسْتَا بُوكْس"),
+    (r"\bTypeScript\b", "تَايْب سْكْرِبْت"),
+    (r"\bJavaScript\b", "جَافَا سْكْرِبْت"),
+    (r"\bWi-?Fi\b", "وَاي فَاي"),
+    (r"\bSoony\b", "سُوني"),
+    (r"\bCI/CD\b", "سِي آي سِي دِي"),
+    (r"\bHTTPS\b", "إِتْش تِي تِي بِي إِس"),
+    (r"\bHTTP\b", "إِتْش تِي تِي بِي"),
+    (r"\bHTML\b", "إِتْش تِي إِمْ إِل"),
+    (r"\bJSON\b", "جِيسُون"),
+    (r"\bDOCX\b", "دُوكْس"),
+    (r"\bXLSX\b", "إِكْسِل"),
+    (r"\bPPTX\b", "بَاوَر بُوينْت"),
+    (r"\bAPI\b", "إِيه بِي آي"),
+    (r"\bPDF\b", "بِي دِي إِف"),
+    (r"\bURLs?\b", "يُو آر إِل"),
+    (r"\bCPU\b", "سِي بِي يُو"),
+    (r"\bGPU\b", "جِي بِي يُو"),
+    (r"\bSSD\b", "إِس إِس دِي"),
+    (r"\bUSB\b", "يُو إِس بِي"),
+    (r"\bCLI\b", "سِي إِل آي"),
+    (r"\bTTS\b", "تِي تِي إِس"),
+    (r"\bSTT\b", "إِس تِي تِي"),
+    (r"\bVAD\b", "فِي إِيه دِي"),
+    (r"\bCSS\b", "سِي إِس إِس"),
+    (r"\bSQL\b", "إِس كْيُو إِل"),
+    (r"\bSSH\b", "إِس إِس إِتْش"),
+    (r"\bCSV\b", "سِي إِس فِي"),
+    (r"\bEXE\b", "إِي إِكْس إِي"),
+    (r"\bZIP\b", "زِب"),
+    (r"\bRAM\b", "رَام"),
+    (r"\bAI\b", "إِيه آي"),
+    (r"\bUI\b", "يُو آي"),
+    (r"\bUX\b", "يُو إِكْس"),
+    (r"\bPC\b", "بِي سِي"),
+    (r"\bOS\b", "أُو إِس"),
+    (r"\bPR\b", "بِي آر"),
+)
+
+# Additional full English tech words phoneticized for Piper Arabic ONNX (which lacks Latin phoneme coverage)
+_AR_TECH_EXTRA_FOR_PIPER: tuple[tuple[str, str], ...] = (
+    (r"\bFastAPI\b", "فَاسْت إِيه بِي آي"),
+    (r"\bOpenRouter\b", "أُوبِن رَاوتَر"),
+    (r"\bMicrosoft\b", "مَايْكْرُوسُوفْت"),
+    (r"\bPhotoshop\b", "فُوتُوشُوب"),
+    (r"\bMarkdown\b", "مَارْكْدَاوْن"),
+    (r"\bTelegram\b", "تِلِيجْرَام"),
+    (r"\bYouTube\b", "يُوتْيُوب"),
+    (r"\bWindows\b", "وِينْدُوز"),
+    (r"\bDiscord\b", "دِيسْكُورْد"),
+    (r"\bNotepad\b", "نُوتْبَاد"),
+    (r"\bPython\b", "بَايثُون"),
+    (r"\bDocker\b", "دُوكَر"),
+    (r"\bGemini\b", "جِيمِينَاي"),
+    (r"\bOllama\b", "أُولَامَا"),
+    (r"\bGoogle\b", "جُوجِل"),
+    (r"\bChrome\b", "كْرُوم"),
+    (r"\bPytest\b", "بَاي تِسْت"),
+    (r"\bVitest\b", "فَاي تِسْت"),
+    (r"\bNotion\b", "نُوشِن"),
+    (r"\bLinux\b", "لِينُكْس"),
+    (r"\bReact\b", "رِيأَكْت"),
+    (r"\bExcel\b", "إِكْسِل"),
+    (r"\bSlack\b", "سْلَاك"),
+    (r"\bGroq\b", "جْرُوك"),
+    (r"\bWord\b", "وُورْد"),
+    (r"\bEdge\b", "إِيدْج"),
+    (r"\bNode(?:\.js)?\b", "نُود"),
+    (r"\bGit\b", "جِيت"),
 )
 
 
@@ -423,22 +547,60 @@ def clean_text_for_tts(text: str) -> str:
     return _clean_speech_text(text)
 
 
+def _smooth_tts_breath_pauses(text: str, lang: str, *, for_engine: str) -> str:
+    """Adds gentle natural breath pauses around parentheses, colons, dashes, and cramped commas."""
+    out = text
+    comma = "، " if lang == "ar" else ", "
+    # Unpack short parenthetical remarks into smooth breath-paused clauses instead of cramped fast reading
+    out = re.sub(
+        r"\s*\(\s*([^()\n]{2,120})\s*\)\s*",
+        lambda m: f"{comma}{m.group(1).strip()}{comma}",
+        out,
+    )
+    if for_engine in {"edge", "piper"}:
+        # Turn inline colons, semicolons, slashes, and em-dashes into soft pause commas
+        out = re.sub(r"\s*[؛;—]\s*", comma, out)
+        out = re.sub(r"(?<=[^\d\s]):\s+(?=[^\s])", comma, out)
+        out = re.sub(r"(?<=[\w\u0600-\u06FF])\s*/\s*(?=[\w\u0600-\u06FF])", comma, out)
+    else:
+        out = re.sub(r"\s*—\s*", " — ", out)
+    # Ensure spacing after Arabic/Latin commas without altering decimal/thousands numbers
+    out = re.sub(r"([،؛])(?=[^\s\d])", r"\1 ", out)
+    out = re.sub(r"(?<!\d),(?=[^\s\d])", ", ", out)
+    # Collapse doubled pause markers and dangling leading/trailing commas
+    out = re.sub(r"(?:\s*[،,]\s*){2,}", comma, out)
+    out = re.sub(r"\s*[،,]\s*([.?!؟])", r"\1", out)
+    out = re.sub(r"^[،,\s]+", "", out)
+    out = re.sub(r"[،,\s]+$", "", out)
+    return re.sub(r"[ \t]{2,}", " ", out).strip()
+
+
 def _format_egyptian_tts_text(text: str, *, for_engine: str = "gemini") -> str:
-    """Keeps natural plain text for Gemini Audio, and vocalizes Cairo Arabic + smooths ellipsis pauses for Edge/Piper."""
+    """Prepares natural breath pauses, Cairo Masri vocalization, and inline English tech readability across engines."""
     stripped = text.strip()
-    if for_engine == "gemini":
-        return stripped
+    if not stripped:
+        return ""
     lang = detect_speech_language(stripped)
+    if for_engine == "gemini":
+        return _smooth_tts_breath_pauses(stripped, lang, for_engine="gemini")
     out = stripped
     if for_engine == "edge":
         comma = "، " if lang == "ar" else ", "
         out = re.sub(r"(?:\.{2,}|…+)\s*$", ".", out)
         out = re.sub(r"\s*(?:\.{2,}|…+)\s*", comma, out)
+    out = _smooth_tts_breath_pauses(out, lang, for_engine=for_engine)
     if lang != "ar":
         return out
+    # Separate glued Arabic prefixes from inline English terms (e.g., الـAPI / بPython / وDocker)
+    out = re.sub(r"((?:^|[\s،,.?!؟])(?:ب|ل|و|ف)?الـ?|[،,\s](?:بـ?|لـ?|فـ?|و))(?=[A-Za-z]{2,})", r"\1 ", out)
+    for pattern, rep in _AR_TECH_ACRONYMS_FOR_EDGE:
+        out = re.sub(pattern, rep, out, flags=re.I)
+    if for_engine == "piper":
+        for pattern, rep in _AR_TECH_EXTRA_FOR_PIPER:
+            out = re.sub(pattern, rep, out, flags=re.I)
     for pattern, rep in _EDGE_EGYPTIAN_GLOSSARY:
         out = re.sub(pattern, rep, out)
-    return out
+    return re.sub(r"[ \t]{2,}", " ", out).strip()
 
 
 def _detect_speech_mood(text: str) -> str:
@@ -633,6 +795,7 @@ def _build_gemini_director_prompt(text: str, settings: SoonySettings) -> str:
             "A relaxed one-on-one chat right beside the listener.\n\n"
             "# DIRECTOR'S NOTES\n"
             f"Spoken Language: Native {lang}, natural everyday pronunciation.\n"
+            "Pacing & Breath: Unhurried conversational rhythm — take soft micro-breaths on commas, dashes, and parenthetical asides instead of rushing clauses together.\n"
             f"Delivery: {style_desc}, {mood}{pace_note}. Natural expressive rhythm, never flat or robotic.\n\n"
             f"#### TRANSCRIPT\n{clean}"
         )
@@ -645,6 +808,8 @@ def _build_gemini_director_prompt(text: str, settings: SoonySettings) -> str:
             "# DIRECTOR'S NOTES\n"
             "Spoken Language: Everyday Cairo Egyptian Arabic (ar-EG), natural pronunciation.\n"
             "Phonetics: 100% authentic Cairo Masri — pronounce Cairo ج as a hard \"g\", soften ق colloquially where natural, and drop stiff formal Fusha i'rab endings.\n"
+            "Pacing & Breath: Unhurried conversational flow — take soft micro-breaths on commas (،), dashes (—), and parenthetical phrases instead of rushing, and keep sibilants smooth.\n"
+            "Code-Switching: Pronounce embedded English technical terms and acronyms (Python, API, GitHub, Docker, PowerShell, PDF, Excel, Soony) crisply and naturally inside Cairo Arabic sentences.\n"
             f"Delivery: Brotherly casual ease, {mood}{pace_note}. Relaxed Cairo cadence — NEVER stiff TV announcer or newsreader.\n\n"
             f"#### TRANSCRIPT\n{clean}"
         )
@@ -656,6 +821,8 @@ def _build_gemini_director_prompt(text: str, settings: SoonySettings) -> str:
         "# DIRECTOR'S NOTES\n"
         "Spoken Language: Everyday Cairo Egyptian Arabic (ar-EG), natural pronunciation.\n"
         "Phonetics: 100% pure everyday Cairo Masri — pronounce Cairo ج as a hard \"g\", soften ق colloquially where natural, drop stiff formal Fusha i'rab endings, and let phrases connect smoothly.\n"
+        "Pacing & Breath: Unhurried conversational flow — take soft micro-breaths on commas (،), dashes (—), and parenthetical phrases instead of rushing, and avoid harsh sibilance.\n"
+        "Code-Switching: Pronounce embedded English technical terms and acronyms (Python, API, GitHub, Docker, PowerShell, PDF, Excel, Soony) crisply and naturally inside Cairo Arabic sentences.\n"
         f"Delivery: Young Cairo Egyptian woman — {style_desc}, {mood}{pace_note}. "
         "Natural Egyptian melodic rise and warm smile — NEVER stiff MSA newsreader or flat announcer.\n\n"
         f"#### TRANSCRIPT\n{clean}"
@@ -774,25 +941,44 @@ def normalize_tts_loudness(pcm: np.ndarray, target_rms: float = 0.175) -> np.nda
         rms = float(np.sqrt(float(np.mean(arr * arr)) + 1e-12))
     if rms < 0.008:
         return arr.astype(np.float32, copy=False)
-    gain = min(2.6, max(0.65, target_rms / rms))
+    gain = min(2.6, max(0.45, target_rms / rms))
     scaled = arr * np.float32(gain)
     return _apply_soft_peak_safety(scaled, threshold=0.88, ceiling=0.96)
 
 
 def _vocal_eq_gains(freqs: np.ndarray, scale: float = 1.0) -> np.ndarray:
-    """Builds crystal-clear vocal EQ: <80Hz rumble HPF, +1.4dB warmth @ 220Hz, -0.7dB @ 2.5kHz, -1.6dB >5.8kHz de-esser."""
+    """Builds crystal-clear vocal EQ: <70Hz rumble HPF, +1.45dB warmth @ 220Hz, -0.75dB @ 2.5kHz, -0.9dB de-harsh @ 4.5kHz, -2.2dB >5.6kHz de-esser."""
     f = np.maximum(freqs.astype(np.float64), 1.0)
-    # Clean <80 Hz subsonic rumble rolloff + DC block without thinning voice
-    hpf_lin = 1.0 / np.sqrt(1.0 + (65.0 / f) ** 4)
+    # Clean <70 Hz subsonic rumble rolloff + DC block without thinning voice
+    hpf_lin = 1.0 / np.sqrt(1.0 + (70.0 / f) ** 4)
     hpf_lin[0] = 0.0
-    # Subtle +1.4 dB chest warmth centered at 220 Hz without overpowering 1.2-3.5 kHz consonants
-    warm_db = 1.40 * np.exp(-0.5 * ((np.log2(f) - np.log2(220.0)) / 0.38) ** 2)
-    # Gentle -0.7 dB nasal tame at 2500 Hz
-    nasal_db = -0.70 * np.exp(-0.5 * ((np.log2(f) - np.log2(2500.0)) / 0.42) ** 2)
-    # Gentle -1.6 dB de-esser strictly above 5.8 kHz
-    deess_db = -1.60 / (1.0 + (5800.0 / f) ** 4)
-    total_db = scale * (warm_db + nasal_db + deess_db)
+    # Subtle +1.45 dB chest warmth centered at 220 Hz without overpowering 1.2-3.5 kHz consonants
+    warm_db = 1.45 * np.exp(-0.5 * ((np.log2(f) - np.log2(220.0)) / 0.38) ** 2)
+    # Gentle -0.75 dB nasal tame at 2500 Hz
+    nasal_db = -0.75 * np.exp(-0.5 * ((np.log2(f) - np.log2(2500.0)) / 0.36) ** 2)
+    # Targeted -0.90 dB upper-mid de-harsh dip at 4500 Hz to soften synthetic metallic edge
+    deharsh_db = -0.90 * np.exp(-0.5 * ((np.log2(f) - np.log2(4500.0)) / 0.28) ** 2)
+    # Smooth -2.20 dB de-esser strictly above 5.6 kHz
+    deess_db = -2.20 / (1.0 + (5600.0 / f) ** 4)
+    total_db = scale * (warm_db + nasal_db + deharsh_db + deess_db)
     return (hpf_lin * (10.0 ** (total_db / 20.0))).astype(np.float32)
+
+
+def _soft_deharsh_hf(arr: np.ndarray, hf_thresh: float = 0.22, ratio: float = 0.35) -> np.ndarray:
+    """Softly tames piercing high-frequency sibilant transients above hf_thresh without dulling normal speech."""
+    if arr.shape[0] < 8:
+        return arr
+    hf = np.empty_like(arr, dtype=np.float32)
+    hf[0] = 0.0
+    hf[1:] = arr[1:] - np.float32(0.85) * arr[:-1]
+    abs_hf = np.abs(hf)
+    over = abs_hf > hf_thresh
+    if not np.any(over):
+        return arr
+    out = arr.astype(np.float32, copy=True)
+    excess = abs_hf[over] - np.float32(hf_thresh)
+    out[over] -= np.float32(ratio) * np.sign(hf[over]) * excess
+    return out
 
 
 @lru_cache(maxsize=16)
@@ -811,7 +997,7 @@ def _streaming_vocal_fir(sample_rate: int, warmth_milli: int = 120, taps: int = 
 
 
 def polish_vocal_pcm(pcm: np.ndarray, sample_rate: int = 24000, warmth: float = 0.14) -> np.ndarray:
-    """Applies fast vectorized rfft vocal shaping preserving consonant clarity and natural warmth."""
+    """Applies fast vectorized rfft vocal shaping, de-harsh smoothing, and consistent loudness normalization."""
     if pcm.size == 0:
         return np.asarray(pcm, dtype=np.float32)
     arr = np.nan_to_num(np.asarray(pcm, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
@@ -822,6 +1008,8 @@ def polish_vocal_pcm(pcm: np.ndarray, sample_rate: int = 24000, warmth: float = 
     if n_samples < 8:
         return normalize_tts_loudness(trimmed)
     sr = max(8000, int(sample_rate))
+    if n_samples > int(sr * 0.04):
+        trimmed = trimmed - np.mean(trimmed, axis=0, keepdims=True)
     scale = min(1.05, max(0.0, float(warmth) / 0.14))
     pad_samples = min(n_samples, int(sr * 0.05))
     n_fft = 1 << int(np.ceil(np.log2(max(64, n_samples + pad_samples))))
@@ -834,14 +1022,18 @@ def polish_vocal_pcm(pcm: np.ndarray, sample_rate: int = 24000, warmth: float = 
         spec = np.fft.rfft(trimmed, n=n_fft)
         shaped = np.fft.irfft(spec * gains, n=n_fft)[:n_samples]
     shaped = np.nan_to_num(shaped.astype(np.float32, copy=False), nan=0.0, posinf=0.0, neginf=0.0)
+    leveled = normalize_tts_loudness(shaped)
+    deharshed = _soft_deharsh_hf(leveled, hf_thresh=0.22, ratio=0.35)
+    safe = _apply_soft_peak_safety(deharshed, threshold=0.88, ceiling=0.96)
     # Tiny 4ms edge taper suppresses any filter tail discontinuity at clip borders
     fade_n = min(int(sr * 0.004), n_samples // 8)
     if fade_n > 1:
         ramp_1d = np.linspace(0.0, 1.0, fade_n, dtype=np.float32)
-        ramp = ramp_1d.reshape(-1, 1) if shaped.ndim > 1 else ramp_1d
-        shaped[:fade_n] *= ramp
-        shaped[-fade_n:] *= ramp[::-1]
-    return normalize_tts_loudness(shaped)
+        ramp = ramp_1d.reshape(-1, 1) if safe.ndim > 1 else ramp_1d
+        safe = safe.copy()
+        safe[:fade_n] *= ramp
+        safe[-fade_n:] *= ramp[::-1]
+    return safe
 
 
 def raw_pcm_chunk_to_float32(chunk_bytes: bytes, *, strip_wav_header: bool = False) -> np.ndarray:
@@ -1999,7 +2191,7 @@ class TTSEngine:
                 env_rms = 0.85 * env_rms + 0.15 * min(0.45, max(0.06, chunk_rms))
                 if stream_state is not None:
                     stream_state["env_rms"] = env_rms
-            target_gain = float(min(1.35, max(0.75, 0.175 / max(0.08, env_rms))) * self._volume)
+            target_gain = float(min(1.45, max(0.65, 0.175 / max(0.08, env_rms))) * self._volume)
             prev_gain = float(stream_state.get("prev_gain", target_gain)) if stream_state is not None else target_gain
             if stream_state is not None:
                 stream_state["prev_gain"] = target_gain

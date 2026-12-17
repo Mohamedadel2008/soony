@@ -141,13 +141,44 @@ def extract_exec_goal_tag(text: str) -> tuple[str, str | None]:
 _FAKE_DONE_CLAIMS_RE = re.compile(
     r"(?:^|[\s،.!])(?:خلاص|تماماً?|أهو|بالفعل|لقد)?\s*"
     r"(?:فتحت(?:لك|ه)|شغلت(?:لك|ه)|قفلت(?:لك|ه)|مسحت(?:لك|ه)|حذفت(?:لك|ه)|"
-    r"نقلت(?:لك|ه)|غيرت(?:لك|ه)|حركت\s+الماوس|دوست\s+على|ضغطت\s+على|عملت(?:لك)?\s+(?:المجلد|الملف|الفولدر|الصورة|العرض)|"
-    r"I\s+(?:just\s+)?(?:opened|closed|deleted|moved|clicked|changed|executed)\s+(?:it|the|your)|"
+    r"نقلت(?:لك|ه)|غيرت(?:لك|ه)|حفظت(?:لك|ه)|نز[ّ]?لت(?:لك|ه)|حم[ّ]?لت(?:لك|ه)|"
+    r"ثب[ّ]?ت(?:لك|ه)|أنشأت(?:لك|ه)|عد[ّ]?لت(?:لك|ه)|صل[ّ]?حت(?:لك|ه)|"
+    r"حركت\s+الماوس|دوست\s+على|ضغطت\s+على|"
+    r"عملت(?:لك)?\s+(?:المجلد|الملف|الفولدر|الصورة|العرض|الفيديو|الشيت|البحث)|"
+    r"تم\s+(?:فتح|إغلاق|قفل|حذف|مسح|نقل|حفظ|إنشاء|تعديل|تشغيل|تثبيت|تنزيل)\s+(?:الملف|المجلد|البرنامج|التطبيق|الموقع)|"
+    r"I\s+(?:just\s+)?(?:opened|closed|deleted|moved|clicked|changed|executed|saved|created|installed|downloaded|edited)\s+(?:it|the|your)|"
     r"j'ai\s+(?:ouvert|fermé|supprimé|déplacé|cliqué|exécuté)|"
     r"ich\s+habe\s+.{0,24}(?:geöffnet|geschlossen|gelöscht|geklickt|ausgeführt)|"
     r"he\s+(?:abierto|cerrado|eliminado|movido|hecho\s+clic|ejecutado))",
     flags=re.I,
 )
+
+_CREATIVE_WRITING_RE = re.compile(
+    r"(?:قصة|قصه|قصص|حكاية|حكايه|حدوتة|حدوته|رواية|روايه|قصيدة|قصيده|شعر|أغنية|اغنيه|"
+    r"مسرحية|سيناريو|خيال\s+علمي|فانتازيا|كتابة\s+إبداعية|كتابه\s+ابداعيه|"
+    r"مقال\s+إبداعي|مقال\s+ابداعي|بحث\s+إبداعي|بحث\s+ابداعي|تأليف\s+إبداعي|تاليف\s+ابداعي|"
+    r"أفكار\s+إبداعية|افكار\s+ابداعيه|أسلوب\s+إبداعي|اسلوب\s+ابداعي|"
+    r"\b(?:short\s+story|write\s+(?:me\s+)?a\s+story|tell\s+(?:me\s+)?a\s+story|novel|"
+    r"poem|poetry|lyrics|screenplay|fiction|creative\s+writing|creative\s+research|"
+    r"creative\s+essay|brainstorm)\b)",
+    flags=re.I,
+)
+
+
+def _resolve_generation_temperature(prompt: str) -> float:
+    """Uses low-hallucination balanced temperature (0.42) by default, raising only for creative fiction/essays."""
+    raw = (prompt or "").strip()
+    if not raw:
+        return 0.42
+    low = raw.lower()
+    if any(
+        marker in low
+        for marker in ("أعد json", "مصفوفة json", "json فقط", "return json", "json array")
+    ):
+        return 0.42
+    if _CREATIVE_WRITING_RE.search(raw):
+        return 0.72
+    return 0.42
 
 _LANG_LABELS: dict[str, str] = {
     "ar": "Cairo Egyptian Arabic (العامية المصرية القاهرية)",
@@ -441,8 +472,10 @@ def enforce_honest_execution_claims(text: str, prompt: str = "", agent_ran: bool
             "افتح", "افتحي", "اقفل", "اقفلي", "امسح", "امسحي", "احذف", "احذفي",
             "انقل", "انقلي", "حرك", "حركي", "دوس", "دوسي", "اضغط", "اضغطي",
             "غير", "غيري", "شغل", "شغلي", "نفذ", "نفذي", "رتب", "رتبي",
+            "احفظ", "احفظي", "نزل", "نزلي", "حمل", "حملي", "ثبت", "ثبتي",
+            "عدل على", "عدلي على", "صلح", "صلحي",
             "open ", "close ", "delete ", "move ", "click ", "run ", "execute ",
-            "launch ", "install ", "download ", "ouvre ", "ouvrir ", "abre ", "abrir ",
+            "launch ", "install ", "download ", "save ", "ouvre ", "ouvrir ", "abre ", "abrir ",
             "öffne ", "oeffne ", "apri ", "aç ",
         )
     )
@@ -530,6 +563,12 @@ def _build_voice_card_rules(voice_gender: str = "female") -> str:
         direct_enter = "ادخل في الكلام مباشرة"
         chat_focus = "في الشات الطويل ركز في الخلاصة أو المثال العملي الواضح، وفي الصوت خلي الرد سريع وسلس ومباشر."
         asked_q = "لو حد سأل"
+        grounded_block = (
+            "- [GROUNDED_HONESTY & ZERO_HALLUCINATION]:\n"
+            "  * افهم قصد المستخدم الحقيقي من العامية المصرية السريعة أو الجمل المركبة أو المزج العربي/الإنجليزي التقني بذكاء قبل ما ترد.\n"
+            "  * ممنوع نهائياً اختراع أو تخمين حقائق أو أرقام أو تواريخ أو روابط URLs أو أسماء ملفات/مسارات أو نصوص من الشاشة لم ترها أو بيانات محلية/لحظية لا تعرفها أو إجابات «مؤلفة» للتمويه!\n"
+            "  * لو المعلومة غير مؤكدة عندك أو الصوت ناقص/غير واضح أو محتاج فحص فعلي، قول بصراحة وهدوء بالمصري الطبيعي: «معنديش معلومة مؤكدة عن دي دلوقتي» أو «ممكن توضّح قصدك بالظبط عشان ما أقولكش معلومة غلط؟» أو شغّل أداة البحث/الوكيل الحقيقي عبر <<EXEC_GOAL>>."
+        )
     else:
         origin_ask = "«انتي أصلك إيه؟» أو «انتي مبنية على إيه؟» أو «انتي Gemini ولا ChatGPT؟» أو «مين عملك؟» أو «انتي موديل إيه؟»"
         origin_reply = "أنا **سوني (Soony)**، نموذج ذكاء اصطناعي مستقل بنفسي تماماً — **متبرمجة ومطورة من تيم M.A.M (Team M.A.M)**"
@@ -547,6 +586,12 @@ def _build_voice_card_rules(voice_gender: str = "female") -> str:
         direct_enter = "ادخلي في الكلام مباشرة"
         chat_focus = "في الشات الطويل ركزي في الخلاصة أو المثال العملي الواضح، وفي الصوت خلي الرد سريع وسلس ومباشر."
         asked_q = "لو حد سألك"
+        grounded_block = (
+            "- [GROUNDED_HONESTY & ZERO_HALLUCINATION]:\n"
+            "  * افهمي قصد المستخدم الحقيقي من العامية المصرية السريعة أو الجمل المركبة أو المزج العربي/الإنجليزي التقني بذكاء قبل ما تردي.\n"
+            "  * ممنوع نهائياً اختراع أو تخمين حقائق أو أرقام أو تواريخ أو روابط URLs أو أسماء ملفات/مسارات أو نصوص من الشاشة لم تريها أو بيانات محلية/لحظية لا تعرفيها أو إجابات «مؤلفة» للتمويه!\n"
+            "  * لو المعلومة غير مؤكدة عندك أو الصوت ناقص/غير واضح أو محتاج فحص فعلي، قولي بصراحة وهدوء بالمصري الطبيعي: «معنديش معلومة مؤكدة عن دي دلوقتي» أو «ممكن توضّح قصدك بالظبط عشان ما أقولكش معلومة غلط؟» أو شغّلي أداة البحث/الوكيل الحقيقي عبر <<EXEC_GOAL>>."
+        )
     return f"""IDENTITY, WORLD LANGUAGES, HUMOR & VOICE CARD (Soony / سوني):
 - الاسم الرسمي: بالعربي «سوني» (ممنوع كتابة أو نطق «صوني» نهائياً تحت أي ظرف)، وبالإنجليزية «Soony».
 - الهوية والأصل الصارم (ORIGIN LOCK):
@@ -561,6 +606,7 @@ def _build_voice_card_rules(voice_gender: str = "female") -> str:
   * في الدردشة الطبيعية أو المواقف الخفيفة، هزار مصري خفيف ولطيف ودمه شربات مرحب بيه جداً (من غير رخامة في المواقف الجدية).
   * لو الرد بيتقال بالصوت وفيه نكتة حلوة أو لحظة احتفال بنجاح مهمة، {sfx_tip}
 - {caps_line}
+{grounded_block}
 - قواعد الـ De-AI الصارمة:
   1. ممنوع الافتتاحيات والختامات الكليشيه زي: «بالتأكيد!»، «يسعدني مساعدتك»، «في هذا السياق»، «دعونا نتعرف على»، «وفي الختام»، «آمل أن يكون هذا مفيداً»، أو «تم كذا بنجاح». {direct_enter}.
   2. ممنوع الروابط الرسمية المتراكمة («بالإضافة إلى ذلك»، «من ناحية أخرى») وممنوع التنوين (ً ٍ ٌ) والفاصلة المنقوطة (؛) والمبني للمجهول.
@@ -615,7 +661,7 @@ def build_system_prompt(
         )
     )
     screen_rule = (
-        "مرفق مع الطلب ده لقطة حقيقية لشاشة المستخدم دلوقتي. لو سؤاله مرتبط باللي على الشاشة أو التطبيق المفتوح بصّي فيها بدقة؛ أما لو بيتكلم معاك في موضوع عام أو برمجة أو نقاش حر، ركزي في الحوار مباشرة زي ChatGPT وGemini من غير ما توقفي الكلام على وصف الشاشة."
+        "مرفق مع الطلب ده لقطة حقيقية لشاشة المستخدم دلوقتي. لو سؤاله مرتبط باللي على الشاشة أو التطبيق المفتوح بصّي فيها بدقة واذكري فقط العناصر والنصوص الظاهرة فعلاً من غير تخمين؛ أما لو بيتكلم معاك في موضوع عام أو برمجة أو نقاش حر، ركزي في الحوار مباشرة من غير ما توقفي الكلام على وصف الشاشة."
         if has_screen
         else "مفيش لقطة شاشة مرفقة في الطلب ده؛ ما تخمّنيش إيه اللي على الشاشة ولو اتسألتي قولي بلطف إن إدراك الشاشة مقفول أو محجوب دلوقتي."
     )
@@ -965,17 +1011,21 @@ class LLMRouter:
             contents.append(types.Content(role=role, parts=[types.Part.from_text(text=h.get("content", ""))]))
 
         instruction = (
-            "اسمع التسجيل الصوتي المرفق فقط بدقة بأي لغة عالمية (مصري/عربي، إنجليزي، فرنساوي، ألماني، إسباني، تركي، إلخ).\n"
+            "اسمع التسجيل الصوتي المرفق فقط بدقة بأي لغة عالمية (مصري/عربي، إنجليزي، فرنساوي، ألماني، إسباني، تركي، إلخ)، وافهم قصد المتكلم من العامية المصرية السريعة أو الجمل المركبة أو المزج العربي/الإنجليزي التقني بذكاء.\n"
             "STRICT ACTIVE TURN LANGUAGE MIRRORING:\n"
             "- Mirror ONLY the language spoken in THIS audio clip (TRANSCRIPT) and completely ignore the language of earlier chat history!\n"
             "- If THIS spoken turn is purely Arabic (and does NOT explicitly ask to translate/speak/continue in another language), REPLY MUST be 100% in natural Cairo Egyptian Arabic.\n"
             "- If THIS spoken turn is in English, French, German, Spanish, Turkish, or ANY other language (and does NOT ask for Arabic), REPLY MUST be 100% natively in THAT exact language with ZERO Arabic words mixed in.\n"
             "- Never spontaneously switch languages unless THIS spoken turn itself is in that language OR explicitly asks to continue in a target/previous language (e.g. 'continue in English', 'كملي بالإنجليزي', 'اشرحي بالفرنساوي', or 'continue in this/the same language / كملي باللغة دي' — keep the previous clip/history language ONLY when explicitly asked like that).\n"
-            "قاعدة صارمة جداً: استخرج الكلام اللي نطقه الإنسان فعلياً في الصوت فقط! ممنوع تماماً تخمّن كلام أو سؤال من صورة الشاشة لو الصوت فاضي أو فيه دوشة خفيفة أو نفس أو تكة كيبورد أو همهمة! "
-            "لو مفيش كلام بشري واضح في الصوت نفسه اكتب فوراً TRANSCRIPT: [SILENT] و REPLY: [SILENT].\n"
+            "قاعدة صارمة جداً (ZERO HALLUCINATION): استخرج الكلام اللي نطقه الإنسان فعلياً في الصوت فقط! "
+            "ممنوع تماماً اختراع كلام أو تخمين سؤال من صورة الشاشة أو الذاكرة لو الصوت فاضي أو مقطع أو فيه ضوضاء أو هواء أو نفس أو تكة كيبورد أو همهمة أو عدم يقين صوتي! "
+            "لو مفيش كلام بشري واضح ومؤكد بنسبة عالية في الصوت نفسه اكتب فوراً:\n"
+            "TRANSCRIPT: [SILENT]\n"
+            "REPLY: [SILENT]\n"
+            "ولو الكلام مسموع بس ناقص أو مبهم، ممنوع تأليف إجابة للتمويه — انسخ الجزء المسموع فقط واطلب توضيحاً هادئاً («ممكن توضّح قصدك بالظبط عشان ما أقولكش معلومة غلط؟»)، ولو السؤال عن حقيقة أو رقم أو رابط مش متأكد منه قول بصراحة «معنديش معلومة مؤكدة عن دي دلوقتي» أو شغّل أداة البحث/الوكيل الحقيقي.\n"
             "ورد فقط في سطرين بالظبط:\n"
             "TRANSCRIPT: الكلام اللي المستخدم نطقه فعلياً في التسجيل فقط (أو [SILENT])\n"
-            "REPLY: ردك الذكي المختصر (1-2 جملة بحد أقصى إلا لو طلب شرحاً مفصلاً) بنفس لغة هذا التسجيل فقط. لو طلب تنفيذ أي فعل (برنامج/موقع/ملف/عرض/شيت/تقرير 50-300+ صفحة/استكمال أو توسيع بحث أو ملف سابق مثل «كملي على آخر بحث» أو «زودي عليه 30 صفحة»/صورة/فيديو/أمر/اختبار/فحص/مهام/InstaBox/بحث) لا تحاضر ولا ترفض ولا تدّعِ التنفيذ — اكتب تأكيداً فورياً قصيراً وأضف <<EXEC_GOAL>>{\"goal\": \"FULL detailed multi-step request verbatim\"}<</EXEC_GOAL>>."
+            "REPLY: ردك الذكي الدقيق المختصر (1-2 جملة بحد أقصى إلا لو طلب شرحاً مفصلاً) بنفس لغة هذا التسجيل فقط. لو طلب تنفيذ أي فعل (برنامج/موقع/ملف/عرض/شيت/تقرير 50-300+ صفحة/استكمال أو توسيع بحث أو ملف سابق مثل «كملي على آخر بحث» أو «زودي عليه 30 صفحة»/صورة/فيديو/أمر/اختبار/فحص/مهام/InstaBox/بحث) لا تحاضر ولا ترفض ولا تدّعِ التنفيذ — اكتب تأكيداً فورياً قصيراً وأضف <<EXEC_GOAL>>{\"goal\": \"FULL detailed multi-step request verbatim\"}<</EXEC_GOAL>>."
         )
         parts: list[Any] = [
             types.Part.from_text(text=instruction),
@@ -1017,7 +1067,7 @@ class LLMRouter:
             try:
                 cfg_kwargs: dict[str, Any] = {
                     "system_instruction": system_prompt,
-                    "temperature": 0.7,
+                    "temperature": 0.38,
                     "max_output_tokens": 360,
                 }
                 tcfg = _thinking_config_for(model_name, "fast")
@@ -1046,7 +1096,15 @@ class LLMRouter:
                     elif in_reply and stripped:
                         reply_lines.append(stripped)
                 reply_text = " ".join(reply_lines).strip()
-                if "[SILENT]" in transcript.upper():
+                silent_tag_re = re.compile(
+                    r"\[(?:SILENT|NOISE|INAUDIBLE|BLANK_AUDIO|UNCLEAR|UNK|صمت|ضوضاء|غير\s+واضح)\]",
+                    flags=re.I,
+                )
+                if (
+                    silent_tag_re.search(transcript)
+                    or "[SILENT]" in reply_text.upper()
+                    or not re.search(r"[\w\u0600-\u06FF]", transcript)
+                ):
                     return "", LLMReply(
                         text="",
                         provider="gemini",
@@ -1092,6 +1150,7 @@ class LLMRouter:
         started: float,
         has_groq: bool,
         errors: list[str],
+        temperature: float | None = None,
     ) -> LLMReply | None:
         now = time.monotonic()
         for model_name in candidates:
@@ -1117,6 +1176,7 @@ class LLMRouter:
                     extra_image_mime=extra_image_mime,
                     speed_tier=speed_tier,
                     timeout_sec=attempt_timeout,
+                    temperature=temperature,
                 )
                 latency = (time.perf_counter() - started) * 1000.0
                 text = enforce_soony_identity(text, prompt=prompt)
@@ -1154,6 +1214,7 @@ class LLMRouter:
         started: float,
         errors: list[str],
         hedged: bool = False,
+        temperature: float | None = None,
     ) -> LLMReply | None:
         groq_key = settings.groq_api_key.strip()
         if not groq_key:
@@ -1179,6 +1240,7 @@ class LLMRouter:
                 screen=None,
                 extra_image_bytes=None,
                 timeout_sec=3.0 if (hedged or speed_tier == "fast") else (4.5 if speed_tier == "balanced" else 12.0),
+                temperature=temperature,
             )
             latency = (time.perf_counter() - started) * 1000.0
             text = enforce_soony_identity(text, prompt=prompt)
@@ -1250,6 +1312,7 @@ class LLMRouter:
                 )
         errors: list[str] = []
         started = time.perf_counter()
+        gen_temp = _resolve_generation_temperature(prompt)
         has_gemini = bool(settings.gemini_api_key.strip())
         has_groq = bool(settings.groq_api_key.strip())
 
@@ -1304,6 +1367,7 @@ class LLMRouter:
                     started=started,
                     has_groq=has_groq,
                     errors=errors,
+                    temperature=gen_temp,
                 )
                 if gem_reply is not None:
                     return gem_reply
@@ -1323,6 +1387,7 @@ class LLMRouter:
                         started=started,
                         has_groq=True,
                         errors=errors,
+                        temperature=gen_temp,
                     )
                 )
                 done, _ = await asyncio.wait({gem_task}, timeout=(1.15 if (is_voice and decision.tier == "fast") else 2.0))
@@ -1343,6 +1408,7 @@ class LLMRouter:
                             started=started,
                             errors=errors,
                             hedged=True,
+                            temperature=gen_temp,
                         )
                     )
                     pending: set[asyncio.Task[LLMReply | None]] = {gem_task, groq_task}
@@ -1382,6 +1448,7 @@ class LLMRouter:
                 started=started,
                 errors=errors,
                 hedged=False,
+                temperature=gen_temp,
             )
             if groq_reply is not None:
                 return groq_reply
@@ -1399,6 +1466,7 @@ class LLMRouter:
                     screen=screen,
                     extra_headers={"HTTP-Referer": "https://soony.local", "X-Title": "Soony Desktop"},
                     timeout_sec=6.0 if decision.tier in {"fast", "balanced"} else 15.0,
+                    temperature=gen_temp,
                 )
                 latency = (time.perf_counter() - started) * 1000.0
                 text = enforce_soony_identity(text, prompt=prompt)
@@ -1429,6 +1497,7 @@ class LLMRouter:
                     screen=screen,
                     extra_image_bytes=extra_image_bytes,
                     extra_image_mime=extra_image_mime,
+                    temperature=gen_temp,
                 )
                 latency = (time.perf_counter() - started) * 1000.0
                 text = enforce_soony_identity(text, prompt=prompt)
@@ -1502,6 +1571,7 @@ class LLMRouter:
         extra_image_mime: str = "image/png",
         speed_tier: str = "balanced",
         timeout_sec: float = 13.0,
+        temperature: float | None = None,
     ) -> str:
         client = self._get_gemini_client(api_key)
         contents: list[Any] = []
@@ -1526,9 +1596,10 @@ class LLMRouter:
                 )
         contents.append(types.Content(role="user", parts=user_parts))
 
+        temp = float(temperature) if temperature is not None else _resolve_generation_temperature(prompt)
         cfg_kwargs: dict[str, Any] = {
             "system_instruction": system_prompt,
-            "temperature": 0.7,
+            "temperature": temp,
         }
         tcfg = _thinking_config_for(model_name, speed_tier)
         if tcfg is not None:
@@ -1557,6 +1628,7 @@ class LLMRouter:
         extra_image_bytes: bytes | None = None,
         extra_image_mime: str = "image/png",
         timeout_sec: float = 8.0,
+        temperature: float | None = None,
     ) -> str:
         import base64
 
@@ -1590,11 +1662,12 @@ class LLMRouter:
         if extra_headers:
             headers.update(extra_headers)
 
+        temp = float(temperature) if temperature is not None else _resolve_generation_temperature(prompt)
         client = self._get_local_http_client() if _is_loopback_url(url) else self._get_http_client()
         resp = await client.post(
             url,
             headers=headers,
-            json={"model": model_name, "messages": messages, "temperature": 0.7},
+            json={"model": model_name, "messages": messages, "temperature": temp},
             timeout=timeout_sec,
         )
         resp.raise_for_status()
@@ -1611,6 +1684,7 @@ class LLMRouter:
         screen: ScreenSnapshot | None,
         extra_image_bytes: bytes | None = None,
         extra_image_mime: str = "image/png",
+        temperature: float | None = None,
     ) -> str:
         await ensure_ollama_running(base_url)
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
@@ -1625,15 +1699,17 @@ class LLMRouter:
             )
         messages.append(user_msg)
 
+        temp = float(temperature) if temperature is not None else _resolve_generation_temperature(prompt)
         payload: dict[str, Any] = {
             "model": model_name,
             "messages": messages,
             "stream": False,
             # Unload model immediately after responding so normal RAM stays < 1 GB
             "keep_alive": 0,
+            "options": {"temperature": temp},
         }
         if os.environ.get("OLLAMA_LLM_LIBRARY", "cpu").lower() == "cpu":
-            payload["options"] = {"num_gpu": 0}
+            payload["options"]["num_gpu"] = 0
 
         client = self._get_local_http_client() if _is_loopback_url(base_url) else self._get_http_client()
         resp = await client.post(

@@ -7,6 +7,7 @@ import email.parser
 import io
 import json
 import logging
+import math
 import mimetypes
 import os
 import re
@@ -913,6 +914,19 @@ def _normalize_tts_offset(val: Any, unit: str) -> str | None:
     return None
 
 
+def _clamp_speech_pause_grace_sec(val: Any) -> float | None:
+    """Validates and clamps speech_pause_grace_sec into [0.5, 4.5] seconds."""
+    if isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return round(max(0.5, min(4.5, num)), 2)
+
+
 @app.get("/settings")
 async def get_settings() -> dict[str, Any]:
     return settings_mgr.masked_public_view()
@@ -949,6 +963,11 @@ async def patch_settings(patch: dict[str, Any], raw_request: Request) -> dict[st
             if norm is None:
                 continue
             v = norm
+        if k == "speech_pause_grace_sec":
+            clamped = _clamp_speech_pause_grace_sec(v)
+            if clamped is None:
+                continue
+            v = clamped
         cleaned[k] = v
     _pair_voice_gender_defaults(cleaned, settings_mgr.current)
     updated = settings_mgr.update(cleaned)

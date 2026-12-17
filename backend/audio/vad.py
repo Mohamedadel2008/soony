@@ -98,24 +98,70 @@ class SileroVadONNX:
 def subtract_speaker_echo(mic_frame_f32: np.ndarray, speaker_ref_16k: np.ndarray) -> np.ndarray:
     """
     NumPy Delay-Aligned Normalized LMS Acoustic Echo Cancellation:
-    Finds acoustic propagation lag via cross-correlation and subtracts scaled TTS waveform.
+    Finds acoustic propagation lag via normalized cross-correlation and subtracts scaled TTS waveform
+    with numerical stability guards so silence yields clean float32 without artificial spikes.
     """
     mic = np.asarray(mic_frame_f32, dtype=np.float32).flatten()
+    if mic.size == 0:
+        return np.empty(0, dtype=np.float32)
+    if not np.all(np.isfinite(mic)):
+        mic = np.nan_to_num(mic, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
     ref = np.asarray(speaker_ref_16k, dtype=np.float32).flatten()
+    if not np.all(np.isfinite(ref)):
+        ref = np.nan_to_num(ref, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+
     n = mic.size
     if n < 32 or ref.size < n + 16:
-        return mic
-    ref_energy = float(np.dot(ref, ref))
-    if ref_energy < 1e-6:
-        return mic
-    corr = np.correlate(ref, mic, mode="valid")
-    best_lag = int(np.argmax(np.abs(corr)))
-    aligned = ref[best_lag : best_lag + n]
-    denom = float(np.dot(aligned, aligned)) + 1e-6
-    alpha = float(np.dot(mic, aligned)) / denom
+        return mic.astype(np.float32, copy=False)
+
+    mic64 = mic.astype(np.float64)
+    ref64 = ref.astype(np.float64)
+    mic_energy = float(np.dot(mic64, mic64))
+    # Digital silence / ultra-quiet floor: return clean float32 directly with zero subtraction spikes
+    if mic_energy < max(1e-7, float(n) * 4e-8):
+        return mic.astype(np.float32, copy=False)
+
+    ref_energy = float(np.dot(ref64, ref64))
+    min_win_energy = max(1e-6, float(n) * 1e-7)
+    if ref_energy < min_win_energy:
+        return mic.astype(np.float32, copy=False)
+
+    # Sliding window energy of ref so delay selection uses normalized correlation
+    ref_sq = ref64 * ref64
+    csum = np.empty(ref64.size + 1, dtype=np.float64)
+    csum[0] = 0.0
+    np.cumsum(ref_sq, out=csum[1:])
+    win_energy = np.maximum(csum[n:] - csum[:-n], 0.0)
+    valid_mask = win_energy > min_win_energy
+    if not np.any(valid_mask):
+        return mic.astype(np.float32, copy=False)
+
+    corr = np.correlate(ref64, mic64, mode="valid")
+    norm_denom = np.sqrt(win_energy * mic_energy) + 1e-12
+    norm_corr = np.where(valid_mask, np.abs(corr) / norm_denom, 0.0)
+    best_lag = int(np.argmax(norm_corr))
+    best_score = float(norm_corr[best_lag])
+    if not np.isfinite(best_score) or best_score < 0.15:
+        return mic.astype(np.float32, copy=False)
+
+    aligned = ref64[best_lag : best_lag + n]
+    aligned_energy = float(win_energy[best_lag])
+    if aligned_energy < min_win_energy:
+        return mic.astype(np.float32, copy=False)
+
+    alpha = float(np.dot(mic64, aligned)) / (aligned_energy + 1e-8)
+    if not np.isfinite(alpha):
+        return mic.astype(np.float32, copy=False)
     # Clamp coupling gain cleanly so genuine speech phase divergence isn't amplified
     alpha = max(-1.2, min(1.8, alpha))
-    return (mic - alpha * aligned).astype(np.float32)
+    residual64 = mic64 - alpha * aligned
+    res_energy = float(np.dot(residual64, residual64))
+    if not np.isfinite(res_energy) or res_energy > mic_energy * 1.001:
+        return mic.astype(np.float32, copy=False)
+    residual = residual64.astype(np.float32)
+    if not np.all(np.isfinite(residual)):
+        return mic.astype(np.float32, copy=False)
+    return residual
 
 
 def compute_aec_human_speech(

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import re
 import wave
 from typing import Any, Callable
 
@@ -10,22 +11,214 @@ import httpx
 import numpy as np
 from google import genai
 from google.genai import types
+from numpy.lib.stride_tricks import sliding_window_view
 
 from config import SoonySettings, get_data_dir
 from logging_hub import EventHub
 
+_ARABIC_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u0640]")
+_SILENCE_BRACKET_TAG_RE = re.compile(
+    r"[\[\(]\s*(?:silent|silence|noise|inaudible|unintelligible|unclear|static|music|applause|laughter|breathing|cough|blank_audio|unk|صمت|ضوضاء|غير واضح|غير مسموع|موسيقى|همهمة|نفس)\s*[\]\)]",
+    flags=re.IGNORECASE,
+)
+_SYLLABLE_REPEAT_RE = re.compile(r"([a-z\u0621-\u064a]{1,4})\1{3,}")
+
+EGYPTIAN_BILINGUAL_STT_PROMPT = (
+    "يا سوني، Soony، اللهجة المصرية القاهرية المخلوطة بالإنجليزي: "
+    "سوني، Soony، المصري، الإنجليزي، ويندوز، جيت هاب، بايثون، جوجل كروم، وورد، إكسيل، باورشيل، إنستابوكس، "
+    "Windows, GitHub, Python, Chrome, PowerShell, VS Code, InstaBox."
+)
+
 HALLUCINATION_PHRASES = (
     "سوني، soony.",
+    "سوني, soony.",
+    "سوني soony",
     "ترجمة",
+    "ترجمه",
+    "تعديل الترجمة",
+    "ترجمة نانسي قنقر",
     "اشتركوا",
+    "اشترك بالقناة",
+    "اشترك في القناة",
+    "اشتركوا بالقناة",
+    "اشتركوا في القناة",
+    "لا تنسوا الاشتراك",
+    "سبسكرايب",
+    "لايك وشير",
+    "فعلوا الجرس",
     "شكرا للمشاهدة",
     "شكراً للمشاهدة",
+    "شكرا لمشاهدتكم",
+    "شكراً لمشاهدتكم",
+    "شكرا على المشاهدة",
+    "شكراً على المشاهدة",
+    "نراكم في الفيديو القادم",
+    "للمزيد من الفيديوهات",
+    "حقوق النشر محفوظة",
     "thank you for watching",
+    "thanks for watching",
+    "thanks for watching!",
+    "thank you for watching!",
+    "please subscribe",
+    "subscribe to my channel",
+    "subscribe to our channel",
+    "like and subscribe",
+    "subtitles by",
+    "translated by",
+    "captioning by",
+    "amara.org",
     "[صمت]",
     "[ضوضاء]",
+    "[موسيقى]",
+    "[غير واضح]",
+    "(صمت)",
+    "(ضوضاء)",
+    "[silent]",
+    "[silence]",
+    "[noise]",
+    "[music]",
+    "[inaudible]",
+    "[blank_audio]",
     '""',
     "''",
 )
+
+
+def _normalize_stt_text(text: str) -> str:
+    clean = _ARABIC_DIACRITICS_RE.sub("", text.strip().lower())
+    return clean.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ة", "ه").replace("ى", "ي")
+
+
+_NORMALIZED_HALLUCINATIONS: frozenset[str] = frozenset(
+    filter(
+        None,
+        (
+            " ".join(re.sub(r"[^\w\u0600-\u06FF\s]", " ", _normalize_stt_text(p)).split())
+            for p in (
+                *HALLUCINATION_PHRASES,
+                "uh",
+                "um",
+                "umm",
+                "er",
+                "erm",
+                "hmm",
+                "hm",
+                "mm",
+                "mmm",
+                "مم",
+                "ممم",
+                "همم",
+                "هممم",
+                "امم",
+                "اممم",
+                "ااا",
+            )
+        ),
+    )
+)
+
+_HALLUCINATION_SUBSTRINGS: tuple[str, ...] = (
+    "شكرا للمشاهده",
+    "شكرا لمشاهدتكم",
+    "شكرا علي المشاهده",
+    "اشترك بالقناه",
+    "اشترك في القناه",
+    "اشتركوا بالقناه",
+    "اشتركوا في القناه",
+    "لا تنسوا الاشتراك",
+    "سبسكرايب",
+    "فعلوا الجرس",
+    "نراكم في الفيديو",
+    "thanks for watching",
+    "thank you for watching",
+    "subscribe to my channel",
+    "subscribe to our channel",
+    "like and subscribe",
+    "subtitles by",
+    "captioning by",
+    "amara org",
+    "اللهجه المصريه القاهريه المخلوطه بالانجليزي",
+    "سوني soony المصري الانجليزي ويندوز جيت هاب بايثون",
+)
+
+
+def _highpass_80hz_vectorized(flat: np.ndarray, sample_rate: int) -> np.ndarray:
+    """Vectorized 2-pass moving-average 80Hz high-pass filter eliminating Python per-sample loops."""
+    k = max(15, int(round(0.475 * float(sample_rate) / 80.0)) | 1)
+    if flat.size <= k:
+        return flat
+    half = k // 2
+
+    def _moving_avg(sig: np.ndarray) -> np.ndarray:
+        padded = np.pad(sig, (half, k - 1 - half), mode="reflect")
+        csum = np.empty(padded.size + 1, dtype=np.float64)
+        csum[0] = 0.0
+        np.cumsum(padded, out=csum[1:])
+        return ((csum[k:] - csum[:-k]) / float(k)).astype(np.float32)
+
+    low = _moving_avg(_moving_avg(flat))
+    return (flat - low).astype(np.float32)
+
+
+def _soft_noise_attenuation(signal: np.ndarray, sample_rate: int, noisy_room: bool) -> np.ndarray:
+    """
+    Vectorized STFT soft spectral Wiener attenuation that suppresses stationary fan hum and
+    background noise while preserving gentle whispers and weak consonants without zero-crossing chop.
+    """
+    n = signal.size
+    win_len = 512 if sample_rate >= 12000 else 256
+    hop = win_len // 2
+    if n < max(1024, win_len):
+        return signal
+
+    rem = (n - win_len) % hop
+    pad_right = (hop - rem) % hop
+    padded = np.pad(signal, (0, pad_right), mode="constant")
+    n_idx = np.arange(win_len, dtype=np.float32)
+    win = np.sqrt(0.5 * (1.0 - np.cos(2.0 * np.pi * n_idx / float(win_len)))).astype(np.float32)
+    frames = sliding_window_view(padded, win_len)[::hop]
+    if frames.shape[0] < 4:
+        return signal
+
+    frame_rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    p15_rms = float(np.percentile(frame_rms, 15))
+    p85_rms = float(np.percentile(frame_rms, 85))
+
+    spec = np.fft.rfft(frames * win[None, :], axis=1)
+    power = (spec.real * spec.real + spec.imag * spec.imag).astype(np.float32)
+    p15_bin = np.percentile(power, 15, axis=0).astype(np.float32)
+    p85_bin = np.percentile(power, 85, axis=0).astype(np.float32)
+    dyn_ratio = float(np.sum(np.maximum(p85_bin - p15_bin, 0.0)) / (np.sum(p85_bin) + 1e-12))
+
+    mean_pow = np.mean(power, axis=0) + 1e-12
+    flatness = float(np.exp(np.mean(np.log(mean_pow))) / np.mean(mean_pow))
+    has_dynamic_speech = (p15_rms < p85_rms * 0.88) or (dyn_ratio > 0.12)
+    if not has_dynamic_speech and not (noisy_room and flatness > 0.25):
+        return signal
+
+    alpha_sub = 1.50 if noisy_room else 0.95
+    min_gain = 0.22 if noisy_room else 0.36
+    snr_post = power / (p15_bin[None, :] + 1e-12)
+    gain = np.maximum(min_gain, 1.0 - alpha_sub / np.maximum(snr_post, 1e-6))
+    if gain.shape[1] >= 3:
+        g_smooth = gain.copy()
+        g_smooth[:, 1:-1] = 0.25 * gain[:, :-2] + 0.50 * gain[:, 1:-1] + 0.25 * gain[:, 2:]
+        gain = np.clip(g_smooth, min_gain, 1.0)
+
+    clean_frames = np.fft.irfft(spec * gain, n=win_len, axis=1).astype(np.float32) * win[None, :]
+    out = np.zeros(padded.size, dtype=np.float32)
+    win_sq_sum = np.zeros(padded.size, dtype=np.float32)
+    w_sq = win * win
+    even = clean_frames[0::2]
+    odd = clean_frames[1::2]
+    e_len = even.shape[0] * win_len
+    out[:e_len] += even.reshape(-1)
+    win_sq_sum[:e_len] += np.tile(w_sq, even.shape[0])
+    if odd.shape[0] > 0:
+        o_len = odd.shape[0] * win_len
+        out[hop : hop + o_len] += odd.reshape(-1)
+        win_sq_sum[hop : hop + o_len] += np.tile(w_sq, odd.shape[0])
+    return (out / np.maximum(win_sq_sum, 1e-6))[:n].astype(np.float32)
 
 
 def preprocess_speech_audio(
@@ -33,39 +226,25 @@ def preprocess_speech_audio(
     sample_rate: int = 16000,
     noisy_room: bool = False,
 ) -> tuple[np.ndarray, bool]:
-    """Removes DC hum & low fan rumble (<80Hz), optionally softens room noise, and applies peak AGC."""
-    flat = audio_f32.astype(np.float32).flatten()
+    """Removes DC hum & low fan rumble (<80Hz), softly attenuates background noise, and applies peak AGC."""
+    flat = np.asarray(audio_f32, dtype=np.float32).flatten()
     if flat.size < int(sample_rate * 0.25):
         return flat, False
+    if not np.all(np.isfinite(flat)):
+        flat = np.nan_to_num(flat, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
 
     # 1. Remove DC offset
     flat = flat - float(np.mean(flat))
 
-    # 2. First-order 80Hz high-pass filter (alpha ~= 0.968 @ 16kHz)
-    alpha = 0.968
-    filtered = np.empty_like(flat)
-    prev_y = 0.0
-    prev_x = float(flat[0])
-    filtered[0] = prev_x
-    for i in range(1, flat.size):
-        x = float(flat[i])
-        y = alpha * (prev_y + x - prev_x)
-        filtered[i] = y
-        prev_y = y
-        prev_x = x
+    # 2. Vectorized 80Hz high-pass filter removing DC & fan/desk rumble
+    filtered = _highpass_80hz_vectorized(flat, sample_rate)
 
-    # 2b. Optional crowded/noisy-room soft noise-floor attenuation preserving gentle consonants
-    if noisy_room:
-        noise_est = float(np.percentile(np.abs(filtered), 25))
-        gate = noise_est * 1.12
-        if gate > 1e-4:
-            mag = np.abs(filtered)
-            attenuation = np.where(mag < gate, 0.50, 1.0).astype(np.float32)
-            filtered = filtered * attenuation
+    # 2b. Soft spectral noise attenuation preserving weak consonants and whispers
+    filtered = _soft_noise_attenuation(filtered, sample_rate, noisy_room=noisy_room)
 
     rms = float(np.sqrt(float(np.mean(filtered * filtered)) + 1e-12))
     peak = float(np.max(np.abs(filtered)))
-    if rms < 0.00035 or peak < 0.0015:
+    if not np.isfinite(rms) or not np.isfinite(peak) or rms < 0.00035 or peak < 0.0015:
         return filtered, False
 
     # 3. High-dynamic peak AGC so even very quiet/distant speech reaches clear -2.5 dB
@@ -89,11 +268,78 @@ def float32_to_wav_bytes(audio_f32: np.ndarray, sample_rate: int = 16000) -> byt
     return buf.getvalue()
 
 
+def _has_meaningful_repetition(tokens: list[str]) -> bool:
+    """Detects Whisper/Gemini 4+ consecutive or dominant word/syllable loop hallucinations."""
+    for tok in tokens:
+        if _SYLLABLE_REPEAT_RE.search(tok):
+            return True
+    n = len(tokens)
+    if n < 4:
+        return False
+    for k in (1, 2, 3):
+        if n < 4 * k:
+            continue
+        for i in range(n - 4 * k + 1):
+            unit = tokens[i : i + k]
+            if all(tokens[i + m * k : i + (m + 1) * k] == unit for m in range(1, 4)):
+                return True
+    counts: dict[str, int] = {}
+    for tok in tokens:
+        counts[tok] = counts.get(tok, 0) + 1
+    top_count = max(counts.values())
+    return top_count >= 4 and (top_count / float(n)) >= 0.75
+
+
 def _is_garbage_transcript(text: str) -> bool:
-    clean = text.strip().lower()
-    if not clean or len(clean) <= 1:
+    if not isinstance(text, str):
         return True
-    return clean in HALLUCINATION_PHRASES or clean.startswith("[صمت") or clean.startswith("[ضوضاء")
+    raw = text.strip()
+    if len(raw) <= 1:
+        return True
+    stripped = _SILENCE_BRACKET_TAG_RE.sub("", raw).strip()
+    if len(stripped) <= 1:
+        return True
+    alnum_chars = re.findall(r"[A-Za-z0-9\u0621-\u064A]", stripped)
+    if not alnum_chars or (len(alnum_chars) <= 1 and not stripped.isdigit()):
+        return True
+
+    norm = re.sub(r"[^\w\u0600-\u06FF\s]", " ", _normalize_stt_text(stripped))
+    norm = " ".join(norm.split())
+    if not norm or norm in _NORMALIZED_HALLUCINATIONS:
+        return True
+    if any(sub in norm for sub in _HALLUCINATION_SUBSTRINGS):
+        return True
+    tokens = norm.split()
+    return _has_meaningful_repetition(tokens)
+
+
+def _extract_groq_transcript(payload: dict[str, Any]) -> str:
+    """Filters verbose_json Groq Whisper segments by acoustic confidence and hallucination rules."""
+    segs = payload.get("segments") or []
+    if segs:
+        kept: list[str] = []
+        for seg in segs:
+            if not isinstance(seg, dict):
+                continue
+            seg_text = str(seg.get("text") or "").strip()
+            if not seg_text or _is_garbage_transcript(seg_text):
+                continue
+            no_speech = float(seg.get("no_speech_prob", 0.0) or 0.0)
+            avg_logprob = float(seg.get("avg_logprob", 0.0) or 0.0)
+            compression = float(seg.get("compression_ratio", 1.0) or 1.0)
+            if (
+                (no_speech > 0.72 and avg_logprob < -1.15)
+                or no_speech > 0.88
+                or avg_logprob < -1.65
+                or compression > 2.6
+            ):
+                continue
+            kept.append(seg_text)
+        joined = " ".join(kept).strip()
+        return "" if _is_garbage_transcript(joined) else joined
+
+    raw_text = str(payload.get("text") or "").strip()
+    return "" if _is_garbage_transcript(raw_text) else raw_text
 
 
 class STTEngine:
@@ -220,7 +466,7 @@ class STTEngine:
             segments, _ = self._whisper_model.transcribe(
                 cleaned_audio.astype(np.float32),
                 language=None,
-                initial_prompt="سوني, Soony.",
+                initial_prompt=EGYPTIAN_BILINGUAL_STT_PROMPT,
                 vad_filter=False,
                 beam_size=1,
             )
@@ -246,9 +492,12 @@ class STTEngine:
     async def _transcribe_gemini(self, wav_bytes: bytes, settings: SoonySettings) -> str:
         client = self._get_gemini_client(settings.gemini_api_key)
         prompt = (
-            "انسخ الكلام المسموع في هذا الملف الصوتي بدقة تامة بأي لغة منطوقة (العربية/المصرية، الإنجليزية، الفرنسية، الإسبانية، الألمانية، أو أي لغة عالمية أخرى) حرفياً دون أي إضافات أو إجابة. "
-            "اسم المساعدة لو ذُكر بالعربية هو «سوني» وبالإنجليزية Soony. "
-            "إذا كان التسجيل صمتاً أو ضوضاء أو نقرة كيبورد بدون كلام واضح، أعد نصاً فارغاً تماماً."
+            "انسخ الكلام المسموع في هذا الملف الصوتي بدقة تامة وحرفية دون أي إضافات أو إجابة أو شرح. "
+            "المتحدث قد يتكلم باللهجة المصرية القاهرية مخلوطة بمصطلحات إنجليزية وتقنية "
+            "(مثل: سوني، Soony، المصري، الإنجليزي، ويندوز، جيت هاب، بايثون، جوجل كروم، وورد، إكسيل، باورشيل، إنستابوكس، Windows، GitHub، Python، API، VS Code) "
+            "أو بأي لغة عالمية أخرى (العربية، الإنجليزية، الفرنسية، الإسبانية، الألمانية، التركية...). "
+            "اكتب الكلمات الإنجليزية كما نُطقت بالإنجليزية والعربية كما نُطقت بدون ترجمة ولا تأليف ولا كتابة عبارات مثل «شكراً لمشاهدتكم» أو «اشترك بالقناة». "
+            "إذا كان التسجيل صمتاً أو همهمة أو ضوضاء مروحة أو نقرة كيبورد بدون كلام بشري واضح، أعد نصاً فارغاً تماماً."
         )
         for model_id in (
             "gemini-3.5-transcribe",
@@ -281,16 +530,10 @@ class STTEngine:
                 files={"file": ("speech.wav", wav_bytes, "audio/wav")},
                 data={
                     "model": settings.groq_stt_model,
-                    "prompt": "سوني, Soony.",
+                    "prompt": EGYPTIAN_BILINGUAL_STT_PROMPT,
                     "response_format": "verbose_json",
+                    "temperature": "0",
                 },
             )
             resp.raise_for_status()
-            payload = resp.json()
-            segs = payload.get("segments") or []
-            if segs:
-                avg_no_speech = sum(float(s.get("no_speech_prob", 0.0)) for s in segs) / len(segs)
-                avg_logprob = sum(float(s.get("avg_logprob", 0.0)) for s in segs) / len(segs)
-                if avg_no_speech > 0.65 or avg_logprob < -1.15:
-                    return ""
-            return (payload.get("text") or "").strip()
+            return _extract_groq_transcript(resp.json())

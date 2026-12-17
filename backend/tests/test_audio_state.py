@@ -1251,10 +1251,20 @@ def test_v1415_unified_gemini_voice_pack_streaming_and_fast_turn_dispatch(
     assert len(pipelined_calls) == 2
     assert len(played_lengths) == 2
 
-    # 5. Fast turn config (silence_tail_sec <= 0.25, cooldown <= 0.5) & action-first dispatch
+    # 5. Configurable speech pause grace (default 1.8s, clamped 0.5..4.5s), cooldown <= 0.5 & action-first dispatch
+    from audio.manager import _resolve_speech_pause_grace_sec
+
+    assert SoonySettings().speech_pause_grace_sec == 1.8
+    assert SoonySettings(speech_pause_grace_sec=0.1).speech_pause_grace_sec == 0.5
+    assert SoonySettings(speech_pause_grace_sec=9.0).speech_pause_grace_sec == 4.5
+    assert SoonySettings(speech_pause_grace_sec=True).speech_pause_grace_sec == 1.8
+    assert SoonySettings(speech_pause_grace_sec="invalid").speech_pause_grace_sec == 1.8
+    assert _resolve_speech_pause_grace_sec(SoonySettings(speech_pause_grace_sec=2.6)) == 2.6
+    assert _resolve_speech_pause_grace_sec(object()) == 1.8
+
     src_loop = inspect.getsource(VoiceManager._run_conversation_session)
-    m_tail = __import__("re").search(r"silence_tail_sec\s*=\s*([0-9.]+)", src_loop)
-    assert m_tail is not None and float(m_tail.group(1)) <= 0.25
+    assert "_resolve_speech_pause_grace_sec(settings)" in src_loop
+    assert "silence_tail_sec=pause_grace_sec" in src_loop
     src_agent_notify = inspect.getsource(VoiceManager._run_agent_and_notify)
     m_cool = __import__("re").search(r"_post_task_wake_cooldown\s*=\s*time\.monotonic\(\)\s*\+\s*([0-9.]+)", src_agent_notify)
     assert m_cool is not None and float(m_cool.group(1)) <= 0.5
@@ -1318,6 +1328,318 @@ async def test_v1416_voice_agent_continuation_and_long_research_triggers(
 
     vm_db.close()
     hub.close()
+
+
+def test_v1417_speech_pause_grace_keeps_mid_sentence_pause_in_one_clip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mgr = SettingsManager(data_dir=tmp_path)
+    mgr.update({"mic_gain": 1.6, "speech_pause_grace_sec": 1.8})
+    hub = EventHub()
+    db = SoonyDB(tmp_path / "pause_grace_v1417.db")
+    vm = VoiceManager(mgr, hub, db, LLMRouter(hub))
+    vm._noise_floor = 0.002
+
+    phases: list[tuple[str, str]] = []
+    orig_set_phase = hub.set_phase
+    monkeypatch.setattr(
+        hub,
+        "set_phase",
+        lambda phase, detail="": (phases.append((phase, detail)), orig_set_phase(phase, detail))[1],
+    )
+
+    t = np.linspace(0, 0.03, 480, endpoint=False)
+    voice_frame = (0.035 * np.sin(2 * np.pi * 240 * t)).astype(np.float32)
+    silence_frame = np.zeros(480, dtype=np.float32)
+
+    import threading
+
+    def _feed_frames(frames: list[np.ndarray]) -> None:
+        for fr in frames:
+            vm._frame_queue.put(fr, timeout=5.0)
+
+    # First sentence (18 frames = 0.54s) -> 0.72s pause (24 frames > legacy 0.24s, < 1.8s grace) -> continuation (18 frames) -> final tail (64 frames = 1.92s)
+    stream_frames = [voice_frame] * 18 + [silence_frame] * 24 + [voice_frame] * 18 + [silence_frame] * 64
+    feeder = threading.Thread(target=_feed_frames, args=(stream_frames,), daemon=True)
+    feeder.start()
+
+    clip = vm._record_utterance(
+        start_timeout_sec=2.0,
+        silence_tail_sec=mgr.current.speech_pause_grace_sec,
+        max_record_sec=10.0,
+    )
+    feeder.join(timeout=2.0)
+    assert clip is not None
+    # Both sentences + mid-sentence 0.72s pause captured in ONE clip
+    assert clip.size >= 60 * 480
+    part1 = clip[4 * 480 : 16 * 480]
+    mid_pause = clip[22 * 480 : 38 * 480]
+    part2 = clip[44 * 480 : 58 * 480]
+    assert float(np.sqrt(np.mean(part1 * part1))) > 0.02
+    assert float(np.sqrt(np.mean(mid_pause * mid_pause))) < 0.002
+    assert float(np.sqrt(np.mean(part2 * part2))) > 0.02
+
+    assert ("listening", "مستنيك لو هتكمل كلام...") in phases
+    assert ("listening", "في انتظار طلبك...") in phases
+
+    # Contrast: legacy 0.24s tail cuts off before part 2 arrives
+    while not vm._frame_queue.empty():
+        vm._frame_queue.get_nowait()
+    vm._noise_floor = 0.002
+    feeder2 = threading.Thread(target=_feed_frames, args=(stream_frames,), daemon=True)
+    feeder2.start()
+
+    short_clip = vm._record_utterance(start_timeout_sec=2.0, silence_tail_sec=0.24, max_record_sec=10.0)
+    feeder2.join(timeout=2.0)
+    assert short_clip is not None
+    assert short_clip.size < 35 * 480
+
+    db.close()
+    hub.close()
+
+
+@pytest.mark.asyncio
+async def test_v1417_stt_whisper_preserve_hallucinations_and_groq_no_speech_filter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+    from audio.stt import (
+        EGYPTIAN_BILINGUAL_STT_PROMPT,
+        STTEngine,
+        _extract_groq_transcript,
+        _highpass_80hz_vectorized,
+        _is_garbage_transcript,
+    )
+    from audio.vad import subtract_speaker_echo
+    from audio.manager import is_valid_spoken_transcript
+
+    sr = 16000
+    t = np.linspace(0, 1.2, int(sr * 1.2), endpoint=False)
+    dc_plus_hum = 0.02 + 0.004 * np.sin(2 * np.pi * 60.0 * t)
+    whisper_burst = np.zeros_like(t)
+    speech_mask = (t >= 0.25) & (t <= 0.95)
+    whisper_burst[speech_mask] = (
+        0.007 * np.sin(2 * np.pi * 420.0 * t[speech_mask])
+        + 0.004 * np.sin(2 * np.pi * 880.0 * t[speech_mask])
+    )
+    whisper_sig = (dc_plus_hum + whisper_burst).astype(np.float32)
+
+    cleaned, has_speech = preprocess_speech_audio(whisper_sig, sample_rate=sr, noisy_room=True)
+    assert has_speech is True
+    assert cleaned.dtype == np.float32
+    assert np.all(np.isfinite(cleaned))
+    assert abs(float(np.mean(cleaned))) < 0.005
+    noise_rms = float(np.sqrt(np.mean(cleaned[int(sr * 0.03) : int(sr * 0.20)] ** 2)))
+    speech_rms = float(np.sqrt(np.mean(cleaned[int(sr * 0.35) : int(sr * 0.85)] ** 2)))
+    assert speech_rms >= 0.05
+    assert speech_rms > noise_rms * 2.5
+
+    pure_dc_and_low_hum = (0.02 + 0.001 * np.sin(2 * np.pi * 40.0 * t)).astype(np.float32)
+    _, hum_has_speech = preprocess_speech_audio(pure_dc_and_low_hum, sample_rate=sr, noisy_room=True)
+    assert hum_has_speech is False
+    hp_60hz = _highpass_80hz_vectorized((0.004 * np.sin(2 * np.pi * 60.0 * t)).astype(np.float32), sr)
+    assert float(np.sqrt(np.mean(hp_60hz * hp_60hz))) < 0.0015
+
+    # Echo canceller handles silence and NaN/Inf cleanly without spikes
+    noisy_nan = np.array([np.nan, np.inf] + [0.0] * 478, dtype=np.float32)
+    ref_wave = (0.2 * np.sin(2 * np.pi * 300.0 * np.linspace(0, 0.06, 960, endpoint=False))).astype(np.float32)
+    echo_clean = subtract_speaker_echo(noisy_nan, ref_wave)
+    assert echo_clean.dtype == np.float32
+    assert np.all(np.isfinite(echo_clean))
+    assert float(np.max(np.abs(echo_clean))) == 0.0
+
+    # Hallucinations, silence tags, prompt echoes, and 4x+ repetitions must be rejected
+    bad_transcripts = [
+        "",
+        "...",
+        "شكرا لمشاهدتكم",
+        "اشترك بالقناة",
+        "سبسكرايب",
+        "thanks for watching!",
+        "[SILENT]",
+        "[صمت]",
+        "سوني، soony.",
+        "اللهجة المصرية القاهرية المخلوطة بالإنجليزي",
+        "يا يا يا يا",
+        "hello hello hello hello",
+        "لالالالا",
+    ]
+    for bad in bad_transcripts:
+        assert _is_garbage_transcript(bad) is True, f"Expected garbage rejection for: {bad!r}"
+        assert is_valid_spoken_transcript(bad) is False
+
+    for good in (
+        "افتح جوجل كروم وابحث عن Python",
+        "سوني افتح VS Code",
+        "ممكن توضحلي الفرق بين HTTP و HTTPS",
+    ):
+        assert _is_garbage_transcript(good) is False
+        assert is_valid_spoken_transcript(good) is True
+
+    # Groq verbose_json segment filtering (no_speech_prob > 0.72 & avg_logprob < -1.15, etc.)
+    assert _extract_groq_transcript(
+        {
+            "text": "كلام مشبوه",
+            "segments": [{"text": "كلام مشبوه", "no_speech_prob": 0.79, "avg_logprob": -1.32, "compression_ratio": 1.1}],
+        }
+    ) == ""
+    assert _extract_groq_transcript(
+        {
+            "text": "صمت طويل",
+            "segments": [{"text": "صمت طويل", "no_speech_prob": 0.91, "avg_logprob": -0.40, "compression_ratio": 1.0}],
+        }
+    ) == ""
+    assert _extract_groq_transcript(
+        {
+            "text": "شكرا لمشاهدتكم",
+            "segments": [{"text": "شكرا لمشاهدتكم", "no_speech_prob": 0.05, "avg_logprob": -0.20, "compression_ratio": 1.1}],
+        }
+    ) == ""
+    assert _extract_groq_transcript(
+        {
+            "text": "هلوسة افتح الوورد",
+            "segments": [
+                {"text": "همهمة", "no_speech_prob": 0.82, "avg_logprob": -1.40, "compression_ratio": 1.1},
+                {"text": "افتح الوورد", "no_speech_prob": 0.08, "avg_logprob": -0.25, "compression_ratio": 1.1},
+            ],
+        }
+    ) == "افتح الوورد"
+
+    posted_groq: dict[str, object] = {}
+
+    class _FakeGroqResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "text": "شكرا لمشاهدتكم",
+                "segments": [
+                    {"text": "شكرا لمشاهدتكم", "no_speech_prob": 0.78, "avg_logprob": -1.25, "compression_ratio": 1.2}
+                ],
+            }
+
+    class _FakeAsyncClient:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def post(self, url: str, **kwargs):
+            posted_groq["url"] = url
+            posted_groq["data"] = kwargs.get("data")
+            return _FakeGroqResp()
+
+    monkeypatch.setattr("audio.stt.httpx.AsyncClient", _FakeAsyncClient)
+    hub = EventHub()
+    stt = STTEngine(hub=hub)
+    cfg_groq = SoonySettings(gemini_api_key="", groq_api_key="gsk_dummy")
+    groq_out = await stt._transcribe_groq(b"RIFF0000", cfg_groq)
+    assert groq_out == ""
+    assert posted_groq["data"]["prompt"] == EGYPTIAN_BILINGUAL_STT_PROMPT
+    assert posted_groq["data"]["response_format"] == "verbose_json"
+
+    # VoiceManager never forwards hallucinations or [SILENT] guesses to LLM/agent
+    mgr = SettingsManager(data_dir=tmp_path)
+    mgr.update({"gemini_api_key": "", "voice_reply_enabled": False})
+    db = SoonyDB(tmp_path / "no_guess_v1417.db")
+    router = LLMRouter(hub)
+    agent = ComputerUseAgent(hub=hub, router=router, safety=SafetyGate(hub))
+    vm = VoiceManager(mgr, hub, db, router, agent=agent)
+
+    called_llm = False
+
+    async def fail_generate(*_a, **_kw):
+        nonlocal called_llm
+        called_llm = True
+        raise AssertionError("LLM must not be called on hallucination/silence")
+
+    async def fail_dispatch(*_a, **_kw):
+        raise AssertionError("Agent dispatch must not be called on hallucination/silence")
+
+    monkeypatch.setattr(router, "generate", fail_generate)
+    monkeypatch.setattr(vm, "dispatch_direct_intent", fail_dispatch)
+    monkeypatch.setattr(vm.stt, "transcribe", lambda *_a, **_kw: asyncio.sleep(0, result="شكرا لمشاهدتكم"))
+    monkeypatch.setattr(
+        "audio.manager.check_screen_privacy",
+        lambda *_a, **_kw: SimpleNamespace(allowed=False, reason="ok", active_process="", window_title=""),
+    )
+
+    clip_speech = (0.04 * np.sin(2 * np.pi * 260.0 * np.linspace(0, 0.5, 8000, endpoint=False))).astype(np.float32)
+    res_halluc = await vm._process_voice_turn_async(clip_speech, is_retry_hint=False)
+    assert res_halluc is False
+    assert called_llm is False
+
+    # Also test 1-call voice clip returning [SILENT] -> discarded without calling router.generate
+    mgr.update({"gemini_api_key": "fake-key"})
+    monkeypatch.setattr(
+        router,
+        "generate_from_voice_clip",
+        lambda **_kw: asyncio.sleep(0, result=("", SimpleNamespace(text="", provider="gemini"))),
+    )
+    res_silent = await vm._process_voice_turn_async(clip_speech, is_retry_hint=False)
+    assert res_silent is False
+    assert called_llm is False
+
+    db.close()
+    hub.close()
+
+
+def test_v1417_tts_egyptian_pronunciation_deharsh_and_v10_cache(tmp_path: Path) -> None:
+    import inspect
+    from audio.tts import (
+        TTSEngine,
+        _build_gemini_director_prompt,
+        _detect_spoken_instruction_leak,
+        _format_egyptian_tts_text,
+        _soft_deharsh_hf,
+        polish_vocal_pcm,
+    )
+
+    # Preserve v10 cache key versioning
+    src_key = inspect.getsource(TTSEngine._cue_cache_key)
+    assert "v10|" in src_key
+
+    # Egyptian pronunciation + breath pauses + tech acronyms + prefix separation
+    msa_bridge = "لا أعرف إذا كان هناك حل، بالطبع بكل سرور!"
+    edge_text = _format_egyptian_tts_text(msa_bridge, for_engine="edge")
+    assert "مَعْرَفْش" in edge_text
+    assert "طَبْعاً" in edge_text
+    assert "مِنْ عَيْنَيَّا" in edge_text
+
+    glued_tech = _format_egyptian_tts_text("شغل الAPI بPython الساعة 10:30 (بسرعة) — كله تمام", for_engine="piper")
+    assert "10:30" in glued_tech
+    assert "إِيه بِي آي" in glued_tech
+    assert "بَايثُون" in glued_tech
+    assert "(" not in glued_tech and ")" not in glued_tech
+
+    gemini_paused = _format_egyptian_tts_text("افتح التقرير (بتاع المبيعات) دلوقتي.", for_engine="gemini")
+    assert "(" not in gemini_paused and "، " in gemini_paused
+
+    for gender in ("female", "male"):
+        dir_prompt = _build_gemini_director_prompt("شغلي الـ API على GitHub.", SoonySettings(voice_gender=gender))
+        assert "Pacing & Breath:" in dir_prompt
+        assert "Code-Switching:" in dir_prompt
+    assert _detect_spoken_instruction_leak("تمام يا محمد هفتح الملف دلوقتي.") is False
+    assert _detect_spoken_instruction_leak("# DIRECTOR'S NOTES") is True
+
+    # polish_vocal_pcm & _soft_deharsh_hf remove DC, tame HF sibilant spikes, and remain bounded [-0.96, 0.96]
+    sr = 24000
+    t = np.linspace(0, 0.3, int(sr * 0.3), endpoint=False)
+    harsh = (0.04 + 0.25 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    harsh[1000] = 0.95
+    harsh[1001] = -0.95
+    deharshed = _soft_deharsh_hf(harsh, hf_thresh=0.22, ratio=0.35)
+    assert abs(float(deharshed[1001])) < 0.95
+    polished = polish_vocal_pcm(harsh, sample_rate=sr)
+    assert np.all(np.isfinite(polished))
+    assert float(np.max(np.abs(polished))) <= 0.961
+    assert abs(float(np.mean(polished))) < 0.02
+
 
 
 

@@ -39,7 +39,12 @@ from agent.cua import ComputerUseAgent
 from agent.web_search import web_search_and_fact_check
 from audio.devices import AudioDevicesState, DefaultAudioTracker
 from audio.openwakeword_detector import OpenWakeWordDetector
-from audio.stt import STTEngine, float32_to_wav_bytes, preprocess_speech_audio
+from audio.stt import (
+    STTEngine,
+    _is_garbage_transcript,
+    float32_to_wav_bytes,
+    preprocess_speech_audio,
+)
 from audio.tts import TTSEngine, _strip_ai_instructions_for_speech
 from audio.vad import SileroVadONNX, compute_aec_human_speech, subtract_speaker_echo
 from audio.wake_word import LocalWakeWordDetector
@@ -125,12 +130,27 @@ def is_valid_spoken_transcript(transcript: str) -> bool:
         if not stripped:
             return False
         raw = stripped
+    if _is_garbage_transcript(raw):
+        return False
     norm = re.sub(r"[^\w\u0600-\u06FF\s]", " ", _normalize_ar(raw))
     norm = " ".join(norm.split())
     if not norm or norm in _STT_JUNK_EXACT:
         return False
     letters = [ch for ch in norm if ch.isalpha() or ("\u0621" <= ch <= "\u064a")]
     return len(letters) >= 2
+
+
+def _resolve_speech_pause_grace_sec(settings: Any) -> float:
+    raw = getattr(settings, "speech_pause_grace_sec", 1.8)
+    if raw is None or isinstance(raw, bool):
+        return 1.8
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 1.8
+    if not math.isfinite(val):
+        return 1.8
+    return max(0.5, min(4.5, val))
 
 
 def _is_uncomprehended_voice_reply(reply_text: str, transcript: str = "") -> bool:
@@ -1769,9 +1789,10 @@ class VoiceManager:
                 if self._cancel_turn.is_set() or self._stop_all.is_set() or self._is_agent_busy():
                     break
 
+                pause_grace_sec = _resolve_speech_pause_grace_sec(settings)
                 audio_clip = self._record_utterance(
                     start_timeout_sec=start_wait,
-                    silence_tail_sec=0.24,
+                    silence_tail_sec=pause_grace_sec,
                     max_record_sec=24.0,
                 )
                 was_first = is_first_turn
@@ -1821,6 +1842,11 @@ class VoiceManager:
         started_speaking = False
         voiced_streak = 0
         active_speech_frames = 0
+        silence_frames = 0
+        speech_loop_frames = 0
+        pause_hint_shown = False
+        frame_dur = float(self.BLOCK_SAMPLES) / float(self.SAMPLE_RATE)
+        self.vad.reset()
         hp_state = [0.0, 0.0]
         pre_buffer: list[np.ndarray] = []
         recorded: list[np.ndarray] = []
@@ -1838,10 +1864,20 @@ class VoiceManager:
             now = time.monotonic()
             if not started_speaking and (now - t_start) > start_timeout_sec:
                 return None
-            if started_speaking and (now - last_speech_at) > silence_tail_sec:
-                break
-            if started_speaking and (now - t_speech_start) > max_record_sec:
-                break
+            if started_speaking:
+                silence_elapsed = max(now - last_speech_at, silence_frames * frame_dur)
+                if silence_elapsed > silence_tail_sec:
+                    break
+                if (
+                    not pause_hint_shown
+                    and silence_tail_sec >= 0.8
+                    and silence_elapsed > 0.45
+                ):
+                    pause_hint_shown = True
+                    self.hub.set_phase("listening", "مستنيك لو هتكمل كلام...")
+                speech_elapsed = max(now - t_speech_start, speech_loop_frames * frame_dur)
+                if speech_elapsed > max_record_sec:
+                    break
 
             try:
                 frame = self._frame_queue.get(timeout=0.05)
@@ -1869,7 +1905,7 @@ class VoiceManager:
                     speech_thresh = max(0.0080, min(0.20, base_floor * (mult * 2.15)))
                     sustain_thresh = max(0.0040, speech_thresh * 0.56)
                 pre_buffer.append(scaled)
-                if len(pre_buffer) > 18:  # ~540ms lookback captures initial consonants cleanly
+                if len(pre_buffer) > 20:  # ~600ms lookback captures initial consonants cleanly
                     pre_buffer.pop(0)
                 start_hit = (
                     (rms >= speech_thresh and (not self.vad.is_ready or vad_prob >= 0.30))
@@ -1883,14 +1919,33 @@ class VoiceManager:
                         t_speech_start = now
                         recorded.extend(pre_buffer)
                         last_speech_at = now
+                        silence_frames = 0
+                        speech_loop_frames = 0
                 else:
                     voiced_streak = 0
             else:
                 recorded.append(scaled)
-                is_sustain = rms >= sustain_thresh or (self.vad.is_ready and vad_prob >= 0.34 and rms >= sustain_thresh * 0.65)
+                speech_loop_frames += 1
+                is_sustain = rms >= sustain_thresh or (
+                    self.vad.is_ready and vad_prob >= 0.28 and rms >= sustain_thresh * 0.55
+                )
                 if is_sustain:
                     active_speech_frames += 1
                     last_speech_at = now
+                    silence_frames = 0
+                    if pause_hint_shown:
+                        pause_hint_shown = False
+                        self.hub.set_phase("listening", "في انتظار طلبك...")
+                else:
+                    silence_frames += 1
+                    silence_elapsed = max(now - last_speech_at, silence_frames * frame_dur)
+                    if (
+                        not pause_hint_shown
+                        and silence_tail_sec >= 0.8
+                        and silence_elapsed > 0.45
+                    ):
+                        pause_hint_shown = True
+                        self.hub.set_phase("listening", "مستنيك لو هتكمل كلام...")
 
         if not recorded:
             return None
@@ -1986,6 +2041,14 @@ class VoiceManager:
             )
             if one_call_res is not None:
                 transcript, one_call_reply = one_call_res
+                if one_call_reply is not None and (
+                    not (one_call_reply.text or "").strip()
+                    or "[SILENT]" in (one_call_reply.text or "").upper()
+                    or _is_uncomprehended_voice_reply(one_call_reply.text, transcript)
+                ):
+                    # Model reported silence/unintelligible audio — discard any guessed transcript
+                    transcript = ""
+                    one_call_reply = None
 
         if one_call_res is None:
             transcript = await self.stt.transcribe(audio_clip, settings, sample_rate=self.SAMPLE_RATE)
@@ -1993,10 +2056,11 @@ class VoiceManager:
         if self._cancel_turn.is_set():
             if not self._is_agent_busy():
                 self.hub.set_phase("standby")
+            del cleaned_audio, wav_bytes, snapshot
             return False
         if not is_valid_spoken_transcript(transcript):
-            # One-shot recovery: on an audible wake/addressed turn whose speech we could
-            # not comprehend, ask the user once to repeat (spoken only when voice replies are on).
+            # Never forward noise hallucinations or guesses to the LLM; offer one polite retry or exit quietly.
+            one_call_reply = None
             if (
                 is_retry_hint
                 and has_speech
@@ -2005,14 +2069,7 @@ class VoiceManager:
                 and not self._cancel_turn.is_set()
             ):
                 self._voice_retry_prompted = True
-                raw_tr = transcript or ""
-                has_arabic = bool(re.search(r"[\u0600-\u06FF]", raw_tr))
-                has_latin = bool(re.search(r"[A-Za-z]", raw_tr))
-                wants_english = (has_latin and not has_arabic) or (
-                    not has_latin
-                    and not has_arabic
-                    and getattr(self.wake, "last_wake_language", "ar") == "en"
-                )
+                wants_english = getattr(self.wake, "last_wake_language", "ar") == "en"
                 if wants_english:
                     retry_line = "Sorry, I couldn't hear you clearly — could you say that once more?"
                 else:
@@ -2065,12 +2122,14 @@ class VoiceManager:
                         self._drain_frames()
                 if not self._is_agent_busy():
                     self.hub.set_phase("listening", "قولي تاني...")
+                del cleaned_audio, wav_bytes, snapshot
                 return True
             if is_retry_hint and not self._voice_retry_prompted:
                 self.hub.log("warn", "stt", "الصوت مكانش واضح — جرب تقولي تاني")
                 self.hub.broadcast("toast", {"kind": "warn", "text": "مسمعتكش بوضوح — جرب تقولي تاني"})
             if not self._is_agent_busy():
                 self.hub.set_phase("standby")
+            del cleaned_audio, wav_bytes, snapshot
             return False
 
         self.hub.log("ai", "stt", f"أنت قلت: «{transcript}»")

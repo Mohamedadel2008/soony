@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import string
 import sys
@@ -8,7 +9,7 @@ import threading
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 def get_project_root() -> Path:
@@ -66,7 +67,7 @@ def get_assets_dir() -> Path:
 
 
 def get_app_version() -> str:
-    """Reads the application version from VERSION (else frontend/package.json, fallback '1.4.16')."""
+    """Reads the application version from VERSION (else frontend/package.json, fallback '1.4.17')."""
     version_candidates: list[Path] = [
         get_repo_root() / "VERSION",
         get_project_root() / "VERSION",
@@ -105,7 +106,7 @@ def get_app_version() -> str:
         except Exception:
             continue
 
-    return "1.4.16"
+    return "1.4.17"
 
 
 def _platform_app_data_dir() -> Path:
@@ -256,6 +257,7 @@ class SoonySettings(BaseModel):
     tts_profile_ver: int = 3
     voice_reply_enabled: bool = True
     continuous_window_sec: int = 10
+    speech_pause_grace_sec: float = 1.8
     barge_in_enabled: bool = True
     offline_stt_model: str = "base"
     avatar_model_url: str = ""
@@ -334,6 +336,19 @@ class SoonySettings(BaseModel):
 
     privacy_blacklist: list[str] = Field(default_factory=lambda: list(DEFAULT_PRIVACY_BLACKLIST))
     hotkeys: HotkeySettings = Field(default_factory=HotkeySettings)
+
+    @field_validator("speech_pause_grace_sec", mode="before")
+    @classmethod
+    def _clamp_speech_pause_grace_sec(cls, value: Any) -> float:
+        if value is None or isinstance(value, bool):
+            return 1.8
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return 1.8
+        if not math.isfinite(num):
+            return 1.8
+        return round(max(0.5, min(4.5, num)), 3)
 
 
 _MALE_GEMINI_VOICES: frozenset[str] = frozenset(

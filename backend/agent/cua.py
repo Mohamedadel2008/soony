@@ -1759,6 +1759,7 @@ class ComputerUseAgent:
                     )
                 return cres
 
+            executed_steps = 0
             for idx, step in enumerate(steps, start=1):
                 if self._cancel.is_set():
                     logs.append("تم إلغاء المهمة بواسطة المستخدم.")
@@ -1797,6 +1798,7 @@ class ComputerUseAgent:
                         continue
 
                 try:
+                    executed_steps += 1
                     res = await self._run_single_step(action, params, settings)
                 except Exception as exc:
                     err_msg = f"تعذر إكمال «{desc}»: {exc}"
@@ -1860,6 +1862,15 @@ class ComputerUseAgent:
                         "output_path": self._last_output_path,
                         "steps": logs,
                     }
+
+            if executed_steps == 0:
+                deny_msg = "تم رفض أو تخطي كل خطوات المهمة ولم يتم تنفيذ أي إجراء فعلي."
+                self._status_state = "cancelled"
+                self._last_error = deny_msg
+                self._last_steps = list(logs[-6:])
+                self._current_step_desc = ""
+                self._last_updated_at = time.time()
+                return {"ok": False, "message": deny_msg, "output_path": self._last_output_path, "steps": logs}
 
             final_msg = logs[-1] if logs else "تم تنفيذ المهمة بنجاح."
             self._status_state = "succeeded"
@@ -1940,7 +1951,10 @@ class ComputerUseAgent:
                 f"النوافذ المفتوحة: {', '.join(open_wins)}\n"
                 f"عناصر التحكم الممكن النقر عليها بالإحداثيات الدقيقة (UI Automation): {ui_ctx or 'غير متاح'}\n"
                 f"الخطوات المنفذة حتى الآن:\n{hist_block}\n\n"
-                "مهم جداً: لا تقل `done` إلا إذا تأكدت من لقطة الشاشة أو نتيجة الأمر إن الهدف تم فعلاً مش مجرد نية!\n"
+                "[GROUNDED_HONESTY & ZERO_HALLUCINATION]:\n"
+                "- انقل فقط ما رصدته فعلياً في لقطة الشاشة الحالية، وعناصر UI Automation، ونتائج الخطوات المنفذة فقط!\n"
+                "- ممنوع تماماً اختراع نجاح أي خطوة، أو اختلاق نصوص/أزرار لم تظهر على الشاشة، أو تخمين مسارات ملفات غير مؤكدة!\n"
+                "- لا تقل `done` إلا إذا تأكدت فعلاً من لقطة الشاشة أو نتيجة أداة التحقق أن الهدف اكتمل، واذكر في `summary` ما تم رصده وتنفيذه فعلياً فقط.\n"
                 "أعد JSON فقط من خطوة واحدة بهذه الصيغة:\n"
                 '{"thought": "تحليلي القصير للوضع الحالي وهل الخطوة السابقة نجحت", "action": "...", "params": {...}, "description": "..."}\n'
                 "الأوامر المتاحة:\n"
@@ -1994,6 +2008,13 @@ class ComputerUseAgent:
                     # Guard against premature single-turn "done" without inspecting/acting when no external action happened yet
                     history_notes.append("⚠️ مينفعش تقول done في أول خطوة من غير ما تنفذ أو تتحقق على الشاشة.")
                     continue
+                if history_notes and "⚠️" in history_notes[-1] and not params.get("verified"):
+                    if turn < max_steps:
+                        history_notes.append("⚠️ آخر خطوة لم تكتمل بنجاح — ممنوع ادعاء الإتمام قبل التحقق الفعلي من التنفيذ.")
+                        continue
+                    fail_msg = f"تعذر تأكيد إتمام المهمة بعد فشل الخطوة الأخيرة: {logs[-1] if logs else 'لا يوجد'}"
+                    logs.append(f"[✗] {fail_msg}")
+                    return {"ok": False, "message": fail_msg, "output_path": self._last_output_path, "steps": logs}
                 summary = str(params.get("summary") or desc or "تم تنفيذ المهمة بنجاح والتحقق منها على الشاشة.")
                 logs.append(f"[✓] {summary}")
                 return {"ok": True, "message": summary, "output_path": self._last_output_path, "steps": logs}
@@ -2120,6 +2141,7 @@ class ComputerUseAgent:
             return {"ok": True, "message": r_srch[:500], "steps": logs}
 
         learning_ctx = self._get_learning_context(goal, max_chars=550)
+        last_step_failed = False
         for turn in range(1, max_steps + 1):
             if self._cancel.is_set():
                 logs.append("تم إلغاء المهمة البرمجية بواسطة المستخدم.")
@@ -2133,7 +2155,10 @@ class ComputerUseAgent:
                 f"المسارات المذكورة: {', '.join(details['paths']) or str(Path.cwd())}\n"
                 + (f"{learning_ctx}\n" if learning_ctx else "")
                 + f"الخطوات المنفذة:\n{hist_block}\n\n"
-                "ممنوع تقول `done` في أول خطوة بدون تنفيذ/تحقق فعلي، وممنوع تقول `done` لو آخر اختبار فشل.\n"
+                "[GROUNDED_HONESTY & ZERO_HALLUCINATION]:\n"
+                "- انقل فقط ما رصدته فعلياً من مخرجات الأدوات (أسماء الملفات، أرقام الأسطر، ونتائج الاختبارات الحقيقية) ولا تخمّن مسارات أو أسماء دوال لم تقرأها.\n"
+                "- ممنوع تماماً اختراع نجاح خطوة أو نتيجة اختبار أو مسار ملف غير مؤكد! لو آخر اختبار أو أمر فشل ممنوع تقول `done`؛ أصلح المشكلة أو انقل الفشل الحقيقي بصراحة.\n"
+                "- ممنوع تقول `done` في أول خطوة بدون تنفيذ/تحقق فعلي، واذكر في `summary` الملفات والنتائج المؤكدة فقط.\n"
                 "أعد JSON فقط من خطوة واحدة:\n"
                 '{"thought": "...", "action": "...", "params": {...}, "description": "..."}\n'
                 "الأدوات المتاحة:\n"
@@ -2163,6 +2188,16 @@ class ComputerUseAgent:
                 if turn == 1 and not history_notes:
                     history_notes.append("⚠️ لازم تفحص أو تنفذ خطوة فعلية قبل done.")
                     continue
+                if last_step_failed and not params.get("verified"):
+                    if turn < max_steps:
+                        history_notes.append("⚠️ آخر خطوة/اختبار فشل — ممنوع إنهاء المهمة بنجاح قبل الإصلاح والتحقق الفعلي.")
+                        continue
+                    return {
+                        "ok": False,
+                        "message": f"تعذر تأكيد نجاح المهمة البرمجية بعد فشل آخر خطوة: {logs[-1] if logs else ''}",
+                        "output_path": self._last_output_path,
+                        "steps": logs,
+                    }
                 summary = str(params.get("summary") or desc or "تم تنفيذ المهمة البرمجية والتحقق منها.")
                 logs.append(f"[✓] {summary}")
                 return {"ok": True, "message": summary, "output_path": self._last_output_path, "steps": logs}
@@ -2179,6 +2214,11 @@ class ComputerUseAgent:
                     return {"ok": False, "message": f"توقف بناءً على رفضك للخطوة: {desc}", "steps": logs}
 
             res = await self._run_single_step(action, params, settings)
+            res_low_c = str(res or "").lower()
+            last_step_failed = any(
+                bad in res_low_c
+                for bad in ("فشل", "تعذر", "غير موجود", "exit=1", "exit=2", "خطأ syntax", "verification failed")
+            )
             logs.append(f"[{turn}/{max_steps}] {desc} -> {res[:240]}")
             history_notes.append(f"{turn}. {action} => {res[:220]}")
 
@@ -2959,6 +2999,8 @@ class ComputerUseAgent:
             "2. لو طلب فتح كروم والبحث والكتابة في Word مباشرة، حط chrome_google_search وبعدها open_or_fallback_app لـ word وبعدها wait وبعدها enter وبعدها type_text بمحتوى {{LAST_RESEARCH}}.\n"
             "3. لو المهمة تعديل/تصليح كود غير محدد الأسطر، استخدم coding_loop أو code_search -> code_inspect -> code_patch -> code_run_tests.\n"
             "4. ممنوع تخمين إحداثيات ماوس عشوائية لشيء مش ظاهر؛ استخدم click_ui_control أو visual_loop.\n"
+            "5. [GROUNDED_HONESTY & ZERO_HALLUCINATION]: اعتمد فقط على النوافذ المفتوحة، وعناصر الواجهة المرصودة، والمسارات الحقيقية المذكورة في الطلب أو الملتقطة فعلياً من الشاشة/الأدوات؛ ممنوع تماماً اختراع مسارات ملفات أو أسماء برامج/أدوات أو نصوص شاشة غير مؤكدة أو افتراض نجاح خطوة بدون أداة تحقق حقيقية (verify_file / verify_window / verify_command / code_run_tests).\n"
+            "6. لو المهمة تحتاج قراءة ملف/مجلد أو فحص حالة حية غير ظاهرة قدامك، خطط لخطوة فحص حقيقية أولاً (read_file / list_dir / code_search / verify_command / run_powershell / visual_loop) ولا تملأ الخطوات ببيانات مخترعة.\n"
             f"{win_ctx}{details_ctx}\nالهدف: {goal}\n"
             "أعد مصفوفة JSON فقط: [ ... ]"
         )
@@ -3191,10 +3233,12 @@ class ComputerUseAgent:
             )
             dom_text = str(cdp_res.get("summary_text") or "").strip()
             answer = str(ws_res.get("answer") or "").strip()
-            self._last_research_text = (answer or dom_text or clean_q).strip()
+            self._last_research_text = (answer or dom_text).strip()
             if dom_text and answer and len(answer) < 280:
                 self._last_research_text = f"{answer}\n\nأبرز نتائج Chrome الحية:\n{dom_text[:900]}"
             mode_note = "عبر Chrome CDP المباشر" if cdp_res.get("ok") else "عبر Chrome"
+            if not self._last_research_text:
+                return f"تم فتح البحث {mode_note} عن «{clean_q}» لكن تعذر استخلاص ملخص نصي مؤكد من النتائج."
             return f"تم البحث {mode_note} عن «{clean_q}» وتجميع الملخص ({len(self._last_research_text)} حرف)"
 
         if action == "click_ui_control":
@@ -3251,7 +3295,7 @@ class ComputerUseAgent:
                 if stripped and any(k in _normalize_ar(stripped) for k in ("مقال", "تقرير", "فقره", "ملخص", "عن ", "حول ", "write about", "draft ")):
                     try:
                         gen_r = await self.router.generate(
-                            f"اكتب نصاً احترافياً منسقاً جاهزاً للكتابة مباشرة داخل المستند المفتوح حول:\n{stripped}\nأعد النص المطلوب فقط بدون مقدمات.",
+                            f"اكتب نصاً احترافياً منسقاً جاهزاً للكتابة مباشرة داخل المستند المفتوح حول:\n{stripped}\nأعد النص المطلوب فقط بدون مقدمات، والتزم بالحقائق المؤكدة دون اختراع أرقام أو روابط أو مراجع وهمية.",
                             settings=settings,
                             speed_override="fast",
                         )
@@ -3886,7 +3930,7 @@ class ComputerUseAgent:
             snap = await asyncio.to_thread(capture_webcam_frame, save_path=dest)
             if not snap:
                 return "تعذر التقاط صورة من الكاميرا الآن."
-            prompt_q = str(params.get("prompt") or "صف باختصار ما يظهر في الكاميرا").strip()
+            prompt_q = str(params.get("prompt") or "صف باختصار وبدقة ما يظهر فعلياً في الكاميرا فقط دون تخمين").strip()
             reply = await self.router.generate(
                 prompt_q,
                 settings=settings,

@@ -82,6 +82,7 @@ export function OrbHeroCard({
   } | null>(null);
 
   const active = phase !== "standby";
+  const trimmedDetail = (phaseDetail || "").trim();
 
   const phaseLabel =
     phase === "listening"
@@ -251,10 +252,24 @@ export function OrbHeroCard({
         <h1 className="text-3xl md:text-[38px] font-black tracking-tight leading-tight">
           {getUserGreeting(settings)}
         </h1>
-        <p className="text-xs opacity-75 flex flex-wrap items-center justify-center gap-2">
-          <span className="font-semibold">{phaseDetail || phaseLabel}</span>
-          <span className="opacity-40" aria-hidden="true">·</span>
-          <span className="opacity-85">المايك: {audioDevices?.input_name || "الافتراضي"}</span>
+        <p className="text-xs flex flex-wrap items-center justify-center gap-2">
+          {phase === "listening" ? (
+            <span
+              data-testid="orb-listening-status"
+              aria-live="polite"
+              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border pill-accent font-bold transition-all"
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0"
+                aria-hidden="true"
+              />
+              <span>{trimmedDetail || phaseLabel}</span>
+            </span>
+          ) : (
+            <span className="font-semibold opacity-75">{trimmedDetail || phaseLabel}</span>
+          )}
+          <span className="opacity-35" aria-hidden="true">·</span>
+          <span className="opacity-70">المايك: {audioDevices?.input_name || "الافتراضي"}</span>
         </p>
       </div>
 

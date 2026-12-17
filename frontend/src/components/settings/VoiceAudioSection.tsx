@@ -118,6 +118,12 @@ export function VoiceAudioSection({
   const pitchVal = parseSignedOffset(settings.tts_pitch, defaultPitch, -10, 10);
   const activeRateStr = formatSignedOffset(rateVal, "%");
   const activePitchStr = formatSignedOffset(pitchVal, "Hz");
+  const rawPauseGrace =
+    typeof settings.speech_pause_grace_sec === "number" &&
+    Number.isFinite(settings.speech_pause_grace_sec)
+      ? settings.speech_pause_grace_sec
+      : 1.8;
+  const pauseGraceSliderVal = Math.max(0.6, Math.min(4.0, rawPauseGrace));
 
   const safePatch = (patch: Partial<SoonySettings>) => {
     void Promise.resolve(onUpdateSettings(patch)).catch((err) => {
@@ -428,6 +434,31 @@ export function VoiceAudioSection({
               style={sliderBg((((settings.continuous_window_sec ?? 30) - 10) / 50) * 100)}
               className="w-full soony-range"
             />
+          </div>
+          <div>
+            <label className="flex justify-between font-semibold mb-1">
+              <span>مهلة التريث قبل الرد (لو هتكمل كلام)</span>
+              <span className="font-mono text-accent">{rawPauseGrace.toFixed(1)} ثانية</span>
+            </label>
+            <input
+              type="range"
+              min="0.6"
+              max="4.0"
+              step="0.2"
+              aria-label="مهلة التريث قبل الرد (لو هتكمل كلام)"
+              value={pauseGraceSliderVal}
+              onChange={(e) => {
+                const next = Math.round(parseFloat(e.target.value) * 10) / 10;
+                if (Number.isFinite(next)) {
+                  safePatch({ speech_pause_grace_sec: next });
+                }
+              }}
+              style={sliderBg(((pauseGraceSliderVal - 0.6) / 3.4) * 100)}
+              className="w-full soony-range"
+            />
+            <p className="text-[11px] opacity-70 mt-1 leading-relaxed">
+              تستنى قد إيه بهدوء بعد ما تقفل كلام عشان لو هتضيف جملة تانية بدون ما تقاطعك
+            </p>
           </div>
         </div>
       </div>

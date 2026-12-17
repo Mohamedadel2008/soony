@@ -1798,3 +1798,85 @@ async def test_v1416_long_research_over_50_to_300_pages_and_continuation(
     hub.close()
 
 
+@pytest.mark.asyncio
+async def test_v1417_cua_grounded_honesty_guards(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    hub = EventHub()
+    router = LLMRouter(hub)
+    gate = SafetyGate(hub)
+    agent = ComputerUseAgent(hub=hub, router=router, safety=gate)
+    cfg = SoonySettings(
+        gemini_api_key="fake-key",
+        outputs_dir=str(tmp_path),
+        allowed_directories=[str(tmp_path)],
+    )
+
+    plan_prompts: list[str] = []
+
+    async def fake_plan_gen(prompt: str, **_kw):
+        plan_prompts.append(prompt)
+        return LLMReply(
+            text='[{"action": "delete_file", "params": {"path": "x.txt"}, "description": "حذف ملف"}]',
+            provider="mock",
+            model_used="mock",
+            speed_tier="balanced",
+            latency_ms=5.0,
+        )
+
+    monkeypatch.setattr(router, "generate", fake_plan_gen)
+    steps = await agent._plan_steps("امسح الملف x.txt", cfg)
+    assert len(steps) == 1
+    assert any("[GROUNDED_HONESTY & ZERO_HALLUCINATION]" in p for p in plan_prompts)
+
+    # All steps denied -> execute_goal returns ok=False instead of fake success
+    async def deny_confirm(*_a, **_kw) -> bool:
+        return False
+
+    monkeypatch.setattr(gate, "request_confirmation", deny_confirm)
+    denied_res = await agent.execute_goal("امسح الملف x.txt", cfg)
+    assert denied_res["ok"] is False
+    assert "لم يتم تنفيذ" in denied_res["message"]
+
+    # Coding loop blocks premature done after a failed step when verified is not set
+    coding_turns = {"n": 0}
+    coding_prompts: list[str] = []
+
+    async def fake_coding_gen(prompt: str, **_kw):
+        coding_prompts.append(prompt)
+        coding_turns["n"] += 1
+        if coding_turns["n"] == 1:
+            txt = '{"thought": "run check", "action": "verify_command", "params": {"command": "pytest"}, "description": "تشغيل فحص"}'
+        else:
+            txt = '{"thought": "claim done", "action": "done", "params": {"summary": "تم"}, "description": "إنهاء"}'
+        return LLMReply(text=txt, provider="mock", model_used="mock", speed_tier="balanced", latency_ms=5.0)
+
+    async def fake_coding_step(action: str, _params: dict, _s: SoonySettings) -> str:
+        return "فشل الاختبار (exit=1)"
+
+    monkeypatch.setattr(router, "generate", fake_coding_gen)
+    monkeypatch.setattr(agent, "_run_single_step", fake_coding_step)
+    coding_res = await agent._run_coding_agent_loop("صلح الكود في test.py", cfg, max_steps=2)
+    assert coding_res["ok"] is False
+    assert any("[GROUNDED_HONESTY & ZERO_HALLUCINATION]" in p for p in coding_prompts)
+
+    # Restore original _run_single_step? Use a fresh agent instance to test chrome_google_search non-fabrication
+    agent2 = ComputerUseAgent(hub=hub, router=router, safety=gate)
+    agent2._last_research_text = "stale"
+
+    async def empty_cdp(*_a, **_kw):
+        return {"ok": True, "summary_text": ""}
+
+    async def empty_ws(*_a, **_kw):
+        return {"ok": False, "answer": ""}
+
+    monkeypatch.setattr("agent.cua.chrome_visible_google_search", empty_cdp)
+    monkeypatch.setattr("agent.cua.web_search_and_fact_check", empty_ws)
+    srch_msg = await agent2._run_single_step("chrome_google_search", {"query": "Soony benchmark"}, cfg)
+    assert agent2._last_research_text == ""
+    assert "تعذر استخلاص ملخص نصي مؤكد" in srch_msg
+
+    hub.close()
+
+
+

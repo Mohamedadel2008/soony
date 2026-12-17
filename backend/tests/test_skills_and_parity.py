@@ -575,6 +575,13 @@ def test_github_30_mega_skills_and_connected_accounts_hub(
         assert tv_female["ok"] is True and tv_female["voice"] == "Leda"
         assert "أنا سوني! معاك وبسمعك وبفهمك" in tv_female["text"] and "جاهز معاك" not in tv_female["text"]
 
+        # speech_pause_grace_sec PATCH /settings clamp [0.5, 4.5] & invalid rejection
+        assert client.patch("/settings", json={"speech_pause_grace_sec": 0.1}).json()["speech_pause_grace_sec"] == 0.5
+        assert client.patch("/settings", json={"speech_pause_grace_sec": 9.0}).json()["speech_pause_grace_sec"] == 4.5
+        assert client.patch("/settings", json={"speech_pause_grace_sec": 2.6}).json()["speech_pause_grace_sec"] == 2.6
+        assert client.patch("/settings", json={"speech_pause_grace_sec": True}).json()["speech_pause_grace_sec"] == 2.6
+        assert client.patch("/settings", json={"speech_pause_grace_sec": "bad"}).json()["speech_pause_grace_sec"] == 2.6
+
         del_res = client.delete("/accounts/github").json()
         assert del_res["ok"] is True
 

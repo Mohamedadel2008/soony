@@ -35,6 +35,7 @@ export interface SoonySettings {
   tts_pitch: string;
   voice_reply_enabled: boolean;
   continuous_window_sec: number;
+  speech_pause_grace_sec: number;
   barge_in_enabled: boolean;
   offline_stt_model?: string;
   avatar_model_url?: string;
