@@ -298,22 +298,54 @@ _STT_JUNK_EXACT = {
     "thanks for watching",
     "subtitles by",
     "uh",
+    "uhh",
     "um",
     "umm",
     "er",
     "erm",
+    "ah",
+    "ahh",
+    "oh",
+    "eh",
     "hmm",
     "hm",
     "mm",
     "mmm",
     "مم",
     "ممم",
+    "هم",
     "همم",
     "هممم",
+    "ام",
     "امم",
     "اممم",
     "ااا",
+    "اه",
+    "ااه",
+    "يعني",
+    "يعنى",
+    "بس",
 }
+
+
+def _speech_band_energy_ratio(signal: np.ndarray, sample_rate: int = 16000) -> float:
+    """Fast <0.1ms NumPy FFT ratio of human speech band (300-3400 Hz) energy to total non-DC energy."""
+    flat = np.asarray(signal, dtype=np.float32).flatten()
+    n = flat.size
+    if n < 64:
+        return 0.0
+    if n > 8192:
+        flat = flat[-8192:]
+        n = 8192
+    centered = flat - float(np.mean(flat))
+    spec = np.fft.rfft(centered)
+    power = spec.real * spec.real + spec.imag * spec.imag
+    total = float(np.sum(power[1:]))
+    if total <= 1e-12:
+        return 0.0
+    freqs = np.fft.rfftfreq(n, 1.0 / float(sample_rate))
+    band_mask = (freqs >= 300.0) & (freqs <= 3400.0)
+    return float(np.sum(power[band_mask])) / total
 
 
 def is_valid_spoken_transcript(transcript: str) -> bool:
@@ -1453,7 +1485,7 @@ class VoiceManager:
     """Coordinates mic capture, Wake-word, 'معاك يا حبي' cue, STT, LLM+Vision, TTS, continuous follow-up & barge-in."""
 
     SAMPLE_RATE = 16000
-    BLOCK_SAMPLES = 480  # 30ms @ 16kHz
+    BLOCK_SAMPLES = 960  # 60ms @ 16kHz (halves Python frame callbacks to ~16.6/s)
 
     def __init__(
         self,
@@ -1520,7 +1552,7 @@ class VoiceManager:
         self._loop = loop
         self.wake.load_if_available()
         self.custom_wake.load_if_available()
-        self.device_tracker.start(interval_sec=6.0)
+        self.device_tracker.start(interval_sec=20.0)
 
         # Warm cached Egyptian female wake cues asynchronously
         asyncio.run_coroutine_threadsafe(
@@ -1672,8 +1704,7 @@ class VoiceManager:
                     break
 
     _CONFIRMED_WAKE_RE = re.compile(
-        r"(?:سوني|صوني|سني|صني|سنى|سون|ثوني|زوني|سواني|صواني|سونه|سونة|سونا|صونا|ياسوني|ياصوني|"
-        r"soony|sony|sunny|sooni|soonie|suni|soney|soni)",
+        r"(?<!\w)(?:يا\s*سوني|سوني|ياسوني|hey\s+soony|soony|sooni|soonie|suni|sony)(?!\w)",
         flags=re.I,
     )
 
@@ -1687,9 +1718,10 @@ class VoiceManager:
                 compute_type="int8",
                 download_root=self.stt._whisper_root(),
                 local_files_only=True,
-                cpu_threads=4,
+                cpu_threads=1,
             )
             self.stt._whisper_model_name = model_id
+        self.stt._whisper_last_used = time.monotonic()
         lang_hint = "en" if hit_lang == "en" else "ar"
         segments, _ = self.stt._whisper_model.transcribe(
             clip_f32.astype(np.float32),
@@ -1700,20 +1732,42 @@ class VoiceManager:
             max_new_tokens=12,
             condition_on_previous_text=False,
         )
+        self.stt._whisper_last_used = time.monotonic()
         return " ".join(seg.text.strip() for seg in segments if getattr(seg, "text", "").strip()).strip()
 
     def _confirm_wake_utterance(self, clip_f32: np.ndarray, hit_lang: str, settings: Any) -> bool:
-        """Accepts Vosk/CustomWake immediately in normal room mode; uses fast 1.1s fail-open Whisper gate only in noisy_room_mode."""
-        if clip_f32.size < int(self.SAMPLE_RATE * 0.20):
-            return True
-
+        """Fast <0.1ms NumPy speech-band & duration gate (0 CPU Whisper in normal mode); Whisper(1 thread) only in noisy_room_mode."""
         flat = np.asarray(clip_f32, dtype=np.float32).flatten()
-        flat = flat - float(np.mean(flat))
-        peak = float(np.max(np.abs(flat))) if flat.size else 0.0
-        if peak < 0.005:
+        if flat.size < int(self.SAMPLE_RATE * 0.28):
             return False
 
-        # In normal room mode, trust Vosk/CustomWake + human voice energy immediately without blocking CPU Whisper
+        flat = flat - float(np.mean(flat))
+        peak = float(np.max(np.abs(flat))) if flat.size else 0.0
+        min_rms = max(0.005, self._noise_floor * 2.2)
+        if peak < 0.014:
+            return False
+
+        # 1) Measure active spoken duration (>=0.28s) and energy (rejects half-words & clicks)
+        frame_len = 320  # 20ms @ 16kHz
+        n_frames = flat.size // frame_len
+        if n_frames <= 0:
+            return False
+        framed = flat[: n_frames * frame_len].reshape(n_frames, frame_len)
+        f_rms = np.sqrt(np.mean(framed * framed, axis=1) + 1e-12)
+        active_mask = f_rms >= min_rms
+        voiced_sec = float(np.sum(active_mask)) * (frame_len / float(self.SAMPLE_RATE))
+        if voiced_sec < 0.28:
+            return False
+        active_audio = framed[active_mask].reshape(-1)
+        active_rms = float(np.sqrt(float(np.mean(active_audio * active_audio)) + 1e-12))
+        if active_rms < min_rms:
+            return False
+
+        # 2) Human speech band energy ratio (300-3400 Hz >= 0.42 rejects knocks, air blasts, fan hum)
+        if _speech_band_energy_ratio(active_audio, self.SAMPLE_RATE) < 0.42:
+            return False
+
+        # 3) In normal room mode, accept immediately with 0 CPU Whisper overhead
         noisy_mode = bool(getattr(settings, "noisy_room_mode", False))
         if not noisy_mode:
             return True
@@ -1778,7 +1832,7 @@ class VoiceManager:
         wake_env = 0.004
         hp_state = [0.0, 0.0]
         pre_roll: list[np.ndarray] = []
-        wake_ring: deque[np.ndarray] = deque(maxlen=48)  # ~1.44s audio buffer for Whisper wake confirmation
+        wake_ring: deque[np.ndarray] = deque(maxlen=26)  # ~1.56s audio buffer @ 60ms/frame for wake confirmation
         while not self._stop_all.is_set() and not self._reopen_stream.is_set():
             settings = self.settings_mgr.current
             if self._manual_wake_event.is_set():
@@ -1819,15 +1873,41 @@ class VoiceManager:
 
             raw_dc_zero = frame - float(np.mean(frame))
             raw_rms = self._compute_rms(raw_dc_zero, settings.mic_gain)
-            above_idle_gate = was_active or speech_hangover > 0 or raw_rms > max(0.0014, self._noise_floor * 1.8)
-            hp_frame = self._highpass_75hz(frame, hp_state) if above_idle_gate else raw_dc_zero
-            rms = self._compute_rms(hp_frame, settings.mic_gain) if above_idle_gate else raw_rms
+            idle_thresh = max(0.0020, self._noise_floor * 2.2)
+            above_idle_gate = was_active or speech_hangover > 0 or raw_rms > idle_thresh
+
+            if not above_idle_gate:
+                # Pure silence fast-path: skip _highpass_75hz, Silero VAD, Vosk, and mic_level broadcast
+                warmup_frames += 1
+                if warmup_frames <= 15:
+                    self._noise_floor = 0.85 * self._noise_floor + 0.15 * min(raw_rms, 0.05)
+                elif raw_rms > self._noise_floor:
+                    capped = min(raw_rms, self._noise_floor * 2.0 + 0.0012)
+                    self._noise_floor = 0.990 * self._noise_floor + 0.010 * capped
+                else:
+                    self._noise_floor = 0.86 * self._noise_floor + 0.14 * raw_rms
+                self._noise_floor = max(0.00022, min(0.12, self._noise_floor))
+                wake_ring.append(np.clip(raw_dc_zero * settings.mic_gain, -1.0, 1.0))
+                pre_roll.append(raw_dc_zero)
+                if len(pre_roll) > 8:  # ~480ms lookback @ 60ms/frame
+                    pre_roll.pop(0)
+                quiet_frames += 1
+                if quiet_frames >= 125:  # reset periodic drift & unload idle Whisper every ~7.5s silence
+                    quiet_frames = 0
+                    self.wake.reset()
+                    self.custom_wake.reset()
+                    self.vad.reset()
+                    self.stt.unload_idle_models(idle_sec=60.0)
+                continue
+
+            hp_frame = self._highpass_75hz(frame, hp_state)
+            rms = self._compute_rms(hp_frame, settings.mic_gain)
             self._emit_mic_level(min(1.0, (rms * 14.0) ** 0.72))
             wake_ring.append(np.clip(hp_frame * settings.mic_gain, -1.0, 1.0))
 
             # Fast first-second warmup, then asymmetric tracking so distant speech isn't swallowed
             warmup_frames += 1
-            if warmup_frames <= 30:
+            if warmup_frames <= 15:
                 self._noise_floor = 0.85 * self._noise_floor + 0.15 * min(rms, 0.05)
             elif rms > self._noise_floor:
                 capped = min(rms, self._noise_floor * 2.0 + 0.0012)
@@ -1860,12 +1940,7 @@ class VoiceManager:
                         return "ar"
                     return None
 
-                # Run Silero neural VAD ONLY when signal exceeds ambient room floor (cuts idle CPU <1%)
-                vad_prob = (
-                    self._vad_prob_boosted(hp_frame, settings.mic_gain)
-                    if above_idle_gate
-                    else 0.0
-                )
+                vad_prob = self._vad_prob_boosted(hp_frame, settings.mic_gain)
                 voiced = (
                     (vad_prob >= 0.30)
                     or (rms > max(speech_gate * 4.0, 0.005) and vad_prob >= 0.15)
@@ -1887,12 +1962,12 @@ class VoiceManager:
                                 break
                         else:
                             pre_roll.clear()
-                    speech_hangover = 12  # ~360ms tail captures trailing syllables with zero idle waste
+                    speech_hangover = 6  # ~360ms tail @ 60ms/frame captures trailing syllables with zero idle waste
                     was_active = True
                     quiet_frames = 0
                 else:
                     pre_roll.append(hp_frame)
-                    if len(pre_roll) > 16:  # ~480ms lookback preserves whispered initial "سو..."
+                    if len(pre_roll) > 8:  # ~480ms lookback @ 60ms/frame preserves initial "سو..."
                         pre_roll.pop(0)
                     quiet_frames += 1
 
@@ -1911,11 +1986,12 @@ class VoiceManager:
                     if self.wake.is_ready and self.wake.flush_and_reset(settings.wake_variants):
                         pre_roll.clear()
                         self._handle_wake_candidate(wake_ring, self.wake.last_wake_language, settings)
-                elif quiet_frames >= 250:  # reset periodic drift every ~7.5s silence
+                elif quiet_frames >= 125:  # reset periodic drift every ~7.5s silence
                     quiet_frames = 0
                     self.wake.reset()
                     self.custom_wake.reset()
                     self.vad.reset()
+                    self.stt.unload_idle_models(idle_sec=60.0)
 
     def _safe_run_conversation_session(self, wake_lang: str = "ar") -> None:
         try:
@@ -1930,7 +2006,7 @@ class VoiceManager:
     def _emit_mic_level(self, level: float) -> None:
         now = time.monotonic()
         active = self._in_turn.is_set()
-        min_interval = 0.14 if active else 0.55
+        min_interval = 0.14 if active else 0.85
         if now - self._last_level_broadcast < min_interval:
             return
         rounded = round(level, 2)
@@ -2104,7 +2180,7 @@ class VoiceManager:
                 continue
 
             frame_idx += 1
-            if frame_idx % 4 == 0 and len(self._last_cursor_points) < 60:
+            if frame_idx % 2 == 0 and len(self._last_cursor_points) < 60:
                 pt = get_cursor_coords()
                 if pt is not None:
                     self._last_cursor_points.append(pt)
@@ -2124,7 +2200,7 @@ class VoiceManager:
                     speech_thresh = max(0.0080, min(0.20, base_floor * (mult * 2.15)))
                     sustain_thresh = max(0.0040, speech_thresh * 0.56)
                 pre_buffer.append(scaled)
-                if len(pre_buffer) > 20:  # ~600ms lookback captures initial consonants cleanly
+                if len(pre_buffer) > 10:  # ~600ms lookback @ 60ms/frame captures initial consonants cleanly
                     pre_buffer.pop(0)
                 start_hit = (
                     (rms >= speech_thresh and (not self.vad.is_ready or vad_prob >= 0.30))
@@ -2132,7 +2208,7 @@ class VoiceManager:
                 )
                 if start_hit:
                     voiced_streak += 1
-                    if voiced_streak >= 3:  # require >=90ms genuine speech (filters clicks/taps/fan hum)
+                    if voiced_streak >= 2:  # require >=120ms genuine speech @ 60ms/frame (filters clicks/taps/fan hum)
                         started_speaking = True
                         active_speech_frames = voiced_streak
                         t_speech_start = now
@@ -2174,7 +2250,7 @@ class VoiceManager:
             return None
         if float(np.max(np.abs(joined))) < 0.015:
             return None
-        if self.vad.is_ready and active_speech_frames < 5:
+        if self.vad.is_ready and active_speech_frames < 3:
             return None
         raw_rms_clip = float(np.sqrt(float(np.mean(joined * joined)) + 1e-12))
         if raw_rms_clip < max(0.0035, base_floor * 1.15):
@@ -2196,16 +2272,43 @@ class VoiceManager:
         if self._cancel_turn.is_set():
             return False
 
+        # Strict pre-API human speech gate (pre-AGC): rejects fan/noise/clicks silently with 0 LLM/STT hallucinations
+        raw_flat = np.asarray(audio_clip, dtype=np.float32).flatten()
+        if raw_flat.size < int(self.SAMPLE_RATE * 0.28):
+            if not self._is_agent_busy():
+                self.hub.set_phase("standby")
+            return False
+        raw_flat = raw_flat - float(np.mean(raw_flat))
+        frame_len = 320  # 20ms @ 16kHz
+        n_f = raw_flat.size // frame_len
+        min_clip_rms = max(0.007, self._noise_floor * 2.1)
+        voiced_sec = 0.0
+        clip_rms = 0.0
+        band_ratio = 0.0
+        if n_f > 0:
+            framed = raw_flat[: n_f * frame_len].reshape(n_f, frame_len)
+            f_rms = np.sqrt(np.mean(framed * framed, axis=1) + 1e-12)
+            active_mask = f_rms >= max(0.0045, self._noise_floor * 1.8)
+            voiced_sec = float(np.sum(active_mask)) * (frame_len / float(self.SAMPLE_RATE))
+            if np.any(active_mask):
+                active_audio = framed[active_mask].reshape(-1)
+                clip_rms = float(np.sqrt(float(np.mean(active_audio * active_audio)) + 1e-12))
+                band_ratio = _speech_band_energy_ratio(active_audio, self.SAMPLE_RATE)
+            else:
+                clip_rms = float(np.sqrt(float(np.mean(raw_flat * raw_flat)) + 1e-12))
+                band_ratio = _speech_band_energy_ratio(raw_flat, self.SAMPLE_RATE)
+        if voiced_sec < 0.28 or clip_rms < min_clip_rms or band_ratio < 0.38 or self._cancel_turn.is_set():
+            if not self._is_agent_busy():
+                self.hub.set_phase("standby")
+            return False
+
         cleaned_audio, has_speech = preprocess_speech_audio(
             audio_clip,
             sample_rate=self.SAMPLE_RATE,
             noisy_room=bool(settings.noisy_room_mode),
         )
         wake_lang = getattr(self.wake, "last_wake_language", "ar") or "ar"
-        clip_rms = float(np.sqrt(float(np.mean(cleaned_audio * cleaned_audio)) + 1e-12)) if cleaned_audio.size else 0.0
-        if not has_speech or clip_rms < 0.0055 or self._cancel_turn.is_set():
-            if not has_speech and is_retry_hint:
-                self.hub.broadcast("toast", {"kind": "warn", "text": _localized_voice_msg(wake_lang, "retry_toast")})
+        if not has_speech or self._cancel_turn.is_set():
             if not self._is_agent_busy():
                 self.hub.set_phase("standby")
             return False
@@ -2259,11 +2362,13 @@ class VoiceManager:
         one_call_reply = None
         transcript = ""
         if settings.gemini_api_key.strip() and settings.speed_mode != "deep":
+            # Omit screen attachment on low-clarity voice clips (<0.015 RMS) so Gemini never invents questions from the screen
+            one_call_screen = snapshot if clip_rms >= 0.015 else None
             one_call_res = await self.router.generate_from_voice_clip(
                 wav_bytes=wav_bytes,
                 settings=settings,
                 history=pre_history,
-                screen=snapshot,
+                screen=one_call_screen,
                 memories=memories,
             )
             if one_call_res is not None:
@@ -3002,7 +3107,7 @@ class VoiceManager:
         self.custom_wake.reset()
 
         while self.tts.is_speaking and not self._cancel_turn.is_set():
-            await asyncio.sleep(0.03)
+            await asyncio.sleep(0.05)
             settings = self.settings_mgr.current
             if settings.mic_muted:
                 consecutive_speech = 0
@@ -3048,7 +3153,7 @@ class VoiceManager:
                         return
                 if human_interrupt:
                     consecutive_speech += 1
-                    if consecutive_speech >= 4:  # ~120ms instant interruption
+                    if consecutive_speech >= 2:  # ~120ms instant interruption @ 60ms/frame
                         self._barge_in_triggered = True
                         self.tts.stop_speaking()
                         return

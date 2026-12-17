@@ -33,125 +33,82 @@ _AMBIGUOUS_WAKE_WORDS = frozenset({
     "saw me",
     "soon he",
     "saw knee",
+    "so knee",
+    "su ni",
     "tsunami",
     "samany",
     "sonia",
     "zooni",
     "sauni",
     "soney",
-})
-
-_REAL_SOONY_PREFIXES = ("soony", "sooni", "soonie", "suni", "سوني", "صوني", "سونه", "سونة")
-
-
-def _matches_strict_sony(words: list[str]) -> bool:
-    """Allows Vosk English 'sony'/'sunny' when short/standalone or preceded by 'hey'/'ya', never buried in unrelated speech."""
-    if "sony" in words:
-        return len(words) <= 3 or words[0] in {"sony", "hey", "ya"}
-    if "sunny" in words:
-        return len(words) <= 2 or (len(words) <= 3 and words[0] in {"hey", "hi", "ok", "okay", "ya"})
-    return False
-
-
-def matches_wake_phrase(transcript: str, variants: Iterable[str]) -> bool:
-    """Detects real 'سوني / Soony' forms and strict phonetic equivalents without ambiguous English lookalikes."""
-    norm = normalize_wake_text(transcript)
-    if not norm:
-        return False
-    words = norm.split()
-    for variant in variants:
-        v = normalize_wake_text(variant)
-        if not v or v in _AMBIGUOUS_WAKE_WORDS:
-            continue
-        if v in {"sony", "sunny"}:
-            if _matches_strict_sony(words):
-                return True
-            continue
-        if v in words or re.search(rf"(?<!\w){re.escape(v)}(?!\w)", norm):
-            return True
-        for w in words:
-            if len(w) >= 4 and w.startswith(_REAL_SOONY_PREFIXES):
-                return True
-    for phonetic_phrase in (
-        "soony",
-        "sooni",
-        "soonie",
-        "suni",
-        "سوني",
-        "صوني",
-        "سونه",
-        "سونة",
-        "صونه",
-    ):
-        if re.search(rf"(?<!\w){re.escape(phonetic_phrase)}(?!\w)", norm):
-            return True
-    if _matches_strict_sony(words):
-        return True
-    return any(re.search(rf"(?<!\w){re.escape(p)}(?!\w)", norm) for p in ("so knee", "su ni")) and len(words) <= 4
-
-
-_WAKE_GRAMMAR_TOKENS: tuple[str, ...] = (
-    "sony",
-    "sunny",
+    "soni",
+    "soon",
     "so",
     "knee",
     "ni",
     "su",
+    "سون",
+    "سني",
+    "صني",
+    "سنى",
+    "ثوني",
+    "زوني",
+    "سو",
+    "ني",
+})
+
+_STRICT_FULL_WAKE_WORDS = frozenset({
+    "سوني",
+    "ياسوني",
+    "soony",
+    "sooni",
+    "soonie",
+    "suni",
+})
+
+_STRICT_FULL_WAKE_PHRASES: tuple[str, ...] = (
+    "يا سوني",
+    "hey soony",
 )
 
-_WAKE_GRAMMAR_DISTRACTORS: tuple[str, ...] = (
-    "open",
-    "google",
-    "chrome",
-    "hello",
-    "how",
-    "are",
-    "you",
-    "hey",
-    "the",
-    "a",
-    "it",
-    "is",
-    "to",
-    "do",
-    "what",
-    "why",
-    "go",
-    "play",
-    "stop",
-    "yes",
-    "no",
-    "i",
-    "we",
-    "they",
-    "and",
-    "in",
-    "on",
-    "for",
-    "good",
-    "okay",
-    "ok",
-    "today",
-    "now",
-    "music",
-    "time",
-    "laptop",
-    "please",
-    "thank",
-    "thanks",
-    "here",
-    "there",
-    "this",
-    "that",
-    "[unk]",
-)
+_SONY_CALL_PREFIXES = frozenset({"hey", "hi", "ok", "okay", "ya", "يا"})
 
-_GRAMMAR_POSITIVE_PHRASES: tuple[str, ...] = (
-    "sony",
-    "sunny",
-    "so knee",
-    "su ni",
-)
+
+def _matches_strict_sony(words: list[str]) -> bool:
+    """Allows Vosk English 'sony' ONLY when isolated or preceded by hey/hi/ok/ya within <= 2 words."""
+    if not words or len(words) > 2:
+        return False
+    if len(words) == 1:
+        return words[0] == "sony"
+    return words[0] in _SONY_CALL_PREFIXES and words[1] == "sony"
+
+
+def matches_wake_phrase(transcript: str, variants: Iterable[str]) -> bool:
+    """Detects ONLY full 'سوني / Soony' forms (never partial words or ambiguous lookalikes like 'sunny')."""
+    norm = normalize_wake_text(transcript)
+    if not norm:
+        return False
+    words = norm.split()
+    if any(w in _STRICT_FULL_WAKE_WORDS for w in words):
+        return True
+    if any(re.search(rf"(?<!\w){re.escape(p)}(?!\w)", norm) for p in _STRICT_FULL_WAKE_PHRASES):
+        return True
+    if _matches_strict_sony(words):
+        return True
+    for variant in variants:
+        v = normalize_wake_text(variant)
+        if not v or v in _AMBIGUOUS_WAKE_WORDS or len(v) < 4:
+            continue
+        if v == "sony":
+            if _matches_strict_sony(words):
+                return True
+            continue
+        if " " in v:
+            if re.search(rf"(?<!\w){re.escape(v)}(?!\w)", norm):
+                return True
+        elif v in words:
+            return True
+    return False
 
 
 _ENGLISH_WAKE_PREFIX_RE = re.compile(r"^(?:hey|hi|hello|ok|okay)\s+(?:soony|sony|sunny|sonny|sooni|suni|soonie|sonia)\b")
@@ -170,6 +127,7 @@ def detect_wake_language(text: str) -> str:
 
 
 def _matches_grammar_wake(text: str) -> bool:
+    """Legacy helper kept for import compatibility; enforces strict full-name matching only."""
     norm = normalize_wake_text(text)
     if not norm or norm == "unk":
         return False
@@ -177,11 +135,11 @@ def _matches_grammar_wake(text: str) -> bool:
     joined = " ".join(clean_words)
     if not joined:
         return False
-    return any(re.search(rf"(?<!\w){re.escape(p)}(?!\w)", joined) for p in _GRAMMAR_POSITIVE_PHRASES)
+    return matches_wake_phrase(joined, ())
 
 
 class LocalWakeWordDetector:
-    """Ultra-lightweight offline wake-word engine backed by Vosk small model (~60-90MB RAM)."""
+    """Ultra-lightweight offline wake-word engine backed by a single Vosk small Kaldi recognizer (~60-90MB RAM)."""
 
     def __init__(self, models_dir: Path, hub: EventHub) -> None:
         self.models_dir = models_dir
@@ -192,6 +150,8 @@ class LocalWakeWordDetector:
         self._grammar_recognizer: KaldiRecognizer | None = None
         self._downloading = False
         self._active_frames_fed = 0
+        self._last_partial_wake: str = ""
+        self._partial_wake_streak: int = 0
         self.last_wake_language: str = "ar"
 
     @property
@@ -219,11 +179,7 @@ class LocalWakeWordDetector:
             self._model = Model(str(self.model_path))
             self._recognizer = KaldiRecognizer(self._model, 16000)
             self._recognizer.SetWords(False)
-            try:
-                grammar_json = json.dumps(list(_WAKE_GRAMMAR_TOKENS) + list(_WAKE_GRAMMAR_DISTRACTORS))
-                self._grammar_recognizer = KaldiRecognizer(self._model, 16000, grammar_json)
-            except Exception:
-                self._grammar_recognizer = None
+            self._grammar_recognizer = None
             trim_process_working_set()
             self.hub.log("system", "wake", "تم تحميل محرك النداء الصوتي المحلي لـ Soony بنجاح")
             return True
@@ -233,55 +189,57 @@ class LocalWakeWordDetector:
 
     def reset(self) -> None:
         self._active_frames_fed = 0
-        for rec in (self._recognizer, self._grammar_recognizer):
-            if rec is not None:
-                try:
-                    rec.Reset()
-                except Exception:
-                    pass
-
-    def _feed_single_recognizer(self, rec: KaldiRecognizer, pcm_bytes: bytes, *, check_partial: bool) -> str:
-        if rec.AcceptWaveform(pcm_bytes):
-            return json.loads(rec.Result()).get("text", "")
-        if check_partial:
-            return json.loads(rec.PartialResult()).get("partial", "")
-        return ""
+        self._last_partial_wake = ""
+        self._partial_wake_streak = 0
+        if self._recognizer is not None:
+            try:
+                self._recognizer.Reset()
+            except Exception:
+                pass
 
     def feed_int16(self, pcm_int16_bytes: bytes, variants: Iterable[str]) -> bool:
-        """Feeds 16kHz mono PCM16 bytes through full + constrained phonetic Kaldi decoders."""
+        """Feeds 16kHz mono PCM16 bytes through a single Kaldi decoder requiring full stable wake match."""
         if self._recognizer is None:
             return False
         try:
             self._active_frames_fed += 1
-            # Check partial wake hits promptly (>=5 frames / ~150ms) for instant "سوني" response
-            check_partial = self._active_frames_fed >= 5 and (self._active_frames_fed % 2) == 0
-            text = self._feed_single_recognizer(self._recognizer, pcm_int16_bytes, check_partial=check_partial)
-            gram_text = (
-                self._feed_single_recognizer(self._grammar_recognizer, pcm_int16_bytes, check_partial=check_partial)
-                if self._grammar_recognizer is not None
-                else ""
-            )
-
-            if text and matches_wake_phrase(text, variants):
-                self.last_wake_language = detect_wake_language(text)
-                self.reset()
-                return True
-            if gram_text and _matches_grammar_wake(gram_text):
-                self.last_wake_language = detect_wake_language(gram_text)
-                self.reset()
-                return True
+            if self._recognizer.AcceptWaveform(pcm_int16_bytes):
+                self._last_partial_wake = ""
+                self._partial_wake_streak = 0
+                text = json.loads(self._recognizer.Result()).get("text", "")
+                if text and self._active_frames_fed >= 8 and matches_wake_phrase(text, variants):
+                    self.last_wake_language = detect_wake_language(text)
+                    self.reset()
+                    return True
+            elif self._active_frames_fed >= 7 and (self._active_frames_fed % 3) == 0:
+                partial = json.loads(self._recognizer.PartialResult()).get("partial", "")
+                norm_p = normalize_wake_text(partial)
+                p_words = norm_p.split() if norm_p else []
+                if norm_p and len(p_words) <= 3 and matches_wake_phrase(partial, variants):
+                    if norm_p == self._last_partial_wake:
+                        self._partial_wake_streak += 1
+                    else:
+                        self._last_partial_wake = norm_p
+                        self._partial_wake_streak = 1
+                    if self._partial_wake_streak >= 2:
+                        self.last_wake_language = detect_wake_language(partial)
+                        self.reset()
+                        return True
+                else:
+                    self._last_partial_wake = ""
+                    self._partial_wake_streak = 0
 
             # Prevent unbounded Kaldi C++ FST lattice growth during continuous background audio
-            if self._active_frames_fed >= 200:
+            if self._active_frames_fed >= 120:
                 self.reset()
         except Exception:
             pass
         return False
 
     def flush_and_reset(self, variants: Iterable[str]) -> bool:
-        """Evaluates buffered FinalResult on pause across both decoders and always resets clean."""
-        self._active_frames_fed = 0
+        """Evaluates buffered FinalResult on pause using the single recognizer and always resets clean."""
         if self._recognizer is None:
+            self.reset()
             return False
         matched = False
         try:
@@ -289,11 +247,6 @@ class LocalWakeWordDetector:
             if text and matches_wake_phrase(text, variants):
                 self.last_wake_language = detect_wake_language(text)
                 matched = True
-            if not matched and self._grammar_recognizer is not None:
-                g_text = json.loads(self._grammar_recognizer.FinalResult()).get("text", "")
-                if g_text and _matches_grammar_wake(g_text):
-                    self.last_wake_language = detect_wake_language(g_text)
-                    matched = True
         except Exception:
             pass
         self.reset()

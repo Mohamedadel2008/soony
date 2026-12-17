@@ -319,9 +319,10 @@ def test_egyptian_female_defaults_and_hybrid_wake_enrollment(tmp_path: Path) -> 
     assert 0.70 <= cfg.wake_sensitivity <= 0.85
     assert cfg.wake_cue_text == "معاك يا حبي"
     assert all("أؤمرني" not in v and "اوؤمرني" not in v for v in cfg.wake_cue_variants)
-    assert "صوني" in cfg.wake_variants
+    assert "سوني" in cfg.wake_variants
     assert "يا سوني" in cfg.wake_variants
-    assert "sunny" in cfg.wake_variants
+    assert "sunny" not in cfg.wake_variants
+    assert "صوني" not in cfg.wake_variants
     g_v, e_v, p_v = _resolve_tts_voice(cfg)
     assert g_v == "Leda" and e_v == "ar-EG-SalmaNeural" and p_v == "arabic-female"
     assert _resolve_tts_voice(cfg, text="Bonjour mon ami")[1] == "fr-FR-DeniseNeural"
@@ -353,10 +354,13 @@ def test_egyptian_female_defaults_and_hybrid_wake_enrollment(tmp_path: Path) -> 
     edge_txt = _format_egyptian_tts_text("أيوة معاك قدامك دلوقتي عشان النهارده", for_engine="edge")
     assert "مَعَاكْ" in edge_txt and "دِلْوَقْتِي" in edge_txt
 
-    # Phonetic Kaldi grammar matching + strict non-wake rejection
+    # Strict full-name wake matching + non-wake / half-name rejection
     assert _matches_grammar_wake("sony") is True
-    assert _matches_grammar_wake("su ni") is True
-    assert _matches_grammar_wake("so knee") is True
+    assert _matches_grammar_wake("soony") is True
+    assert _matches_grammar_wake("سوني") is True
+    assert _matches_grammar_wake("su ni") is False
+    assert _matches_grammar_wake("so knee") is False
+    assert _matches_grammar_wake("sunny") is False
     assert _matches_grammar_wake("[unk]") is False
     assert _matches_grammar_wake("open google chrome") is False
 
@@ -607,7 +611,7 @@ async def test_stop_commands_via_chat_voice_and_multilingual_agent_triggers(
         lambda *_a, **_kw: SimpleNamespace(allowed=False, reason="ok", active_process="", window_title=""),
     )
     t = np.linspace(0, 0.6, int(16000 * 0.6), endpoint=False)
-    clip = (0.02 * np.sin(2 * np.pi * 240 * t)).astype(np.float32)
+    clip = (0.02 * np.sin(2 * np.pi * 600 * t)).astype(np.float32)
     cont = await vm._process_voice_turn_async(clip, is_retry_hint=False)
     assert cont is False
     assert agent._cancel.is_set() is True
@@ -722,7 +726,7 @@ def test_wake_confirmation_gate_rejects_background_arabic_speech(
     vm.stt._whisper_model = object()
 
     t_w = np.linspace(0, 0.03, 480, endpoint=False)
-    speech_chunk = (0.08 * np.sin(2 * np.pi * 220 * t_w)).astype(np.float32)
+    speech_chunk = (0.08 * np.sin(2 * np.pi * 600 * t_w)).astype(np.float32)
     ring = deque([speech_chunk.copy() for _ in range(32)], maxlen=45)
 
     # In noisy_room_mode=True, Whisper confirmation rejects background Arabic speech
@@ -1707,13 +1711,125 @@ def test_v1419_tts_clean_text_only_and_instant_wake_while_busy(tmp_path: Path, m
     monkeypatch.setattr(vm, "_run_whisper_wake_check_sync", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("no cpu whisper")))
 
     t_w = np.linspace(0, 0.03, 480, endpoint=False)
-    speech_chunk = (0.08 * np.sin(2 * np.pi * 220 * t_w)).astype(np.float32)
+    speech_chunk = (0.08 * np.sin(2 * np.pi * 600 * t_w)).astype(np.float32)
     ring = deque([speech_chunk.copy() for _ in range(32)], maxlen=45)
 
     assert vm._handle_wake_candidate(deque(ring), "ar", mgr.current) is True
     assert len(cancelled_agent) == 1
     assert vm._agent_task_active is False
     assert started_sessions == ["ar"]
+
+    db.close()
+    hub.close()
+
+
+@pytest.mark.asyncio
+async def test_v1420_strict_full_name_wake_and_anti_hallucination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """v1.4.20: Proves strict full-name-only wake matching, zero duplicate _grammar_recognizer,
+    no single-partial misfire, and silent rejection of knocks/noise/fillers without calling router.generate.
+    """
+    import json
+    from types import SimpleNamespace
+    from audio.wake_word import LocalWakeWordDetector, matches_wake_phrase
+
+    cfg = SoonySettings()
+
+    # 1. Reject half-names & ambiguous lookalikes
+    rejected_phrases = (
+        "سون",
+        "سني",
+        "ثواني",
+        "استنى",
+        "sunny",
+        "so knee",
+        "su ni",
+        "the weather is sunny",
+    )
+    for bad in rejected_phrases:
+        assert matches_wake_phrase(bad, cfg.wake_variants) is False, f"Should reject ambiguous wake: {bad!r}"
+
+    # 2. Accept ONLY full name forms
+    accepted_phrases = ("سوني", "يا سوني", "Soony", "Hey Soony")
+    for good in accepted_phrases:
+        assert matches_wake_phrase(good, cfg.wake_variants) is True, f"Should accept full wake: {good!r}"
+
+    # 3. No duplicate _grammar_recognizer, and single unstable partial must NOT trigger wake
+    hub = EventHub(log_dir=tmp_path / "logs")
+    det = LocalWakeWordDetector(models_dir=tmp_path / "models", hub=hub)
+    assert det._grammar_recognizer is None
+
+    class _FakeKaldiRecognizer:
+        def __init__(self, partials: list[str]) -> None:
+            self._partials = list(partials)
+            self._idx = 0
+
+        def AcceptWaveform(self, _data: bytes) -> bool:
+            return False
+
+        def PartialResult(self) -> str:
+            val = self._partials[min(self._idx, len(self._partials) - 1)]
+            self._idx += 1
+            return json.dumps({"partial": val})
+
+        def Result(self) -> str:
+            return json.dumps({"text": ""})
+
+        def FinalResult(self) -> str:
+            return json.dumps({"text": ""})
+
+        def Reset(self) -> None:
+            pass
+
+    # Single unstable partial followed by empty/different text must NOT wake
+    det._recognizer = _FakeKaldiRecognizer(["سوني", "كلام تاني", ""])  # type: ignore[assignment]
+    pcm_chunk = (np.ones(960, dtype=np.int16) * 500).tobytes()
+    triggered = False
+    for _ in range(12):
+        if det.feed_int16(pcm_chunk, cfg.wake_variants):
+            triggered = True
+    assert triggered is False
+    assert det._grammar_recognizer is None
+
+    # 4. Silent rejection of desk knocks (<300 Hz thump), ambient noise/silence, and fillers without hitting router.generate
+    mgr = SettingsManager(data_dir=tmp_path)
+    mgr.update({"gemini_api_key": "fake-key", "voice_reply_enabled": True})
+    db = SoonyDB(tmp_path / "anti_halluc.db")
+    router = LLMRouter(hub)
+    vm = VoiceManager(mgr, hub, db, router)
+
+    async def _fail_router(*_a, **_kw):
+        raise AssertionError("router.generate / generate_from_voice_clip must NOT be called for knocks, noise, or fillers")
+
+    monkeypatch.setattr(router, "generate", _fail_router)
+    monkeypatch.setattr(router, "generate_from_voice_clip", _fail_router)
+    monkeypatch.setattr(
+        "audio.manager.check_screen_privacy",
+        lambda *_a, **_kw: SimpleNamespace(allowed=False, reason="ok", active_process="", window_title=""),
+    )
+
+    # 4a. Low-frequency desk knock (90 Hz thump, outside 300-3400 Hz speech band)
+    t_knock = np.linspace(0, 0.5, int(16000 * 0.5), endpoint=False)
+    knock_clip = (0.05 * np.sin(2 * np.pi * 90 * t_knock)).astype(np.float32)
+    assert await vm._process_voice_turn_async(knock_clip, is_retry_hint=False) is False
+
+    # 4b. Very quiet room noise / silence
+    noise_clip = (0.0004 * np.sin(2 * np.pi * 600 * t_knock)).astype(np.float32)
+    assert await vm._process_voice_turn_async(noise_clip, is_retry_hint=False) is False
+
+    # 4c. Filler utterance ("اه" / "امم" / "uh") after speech band check -> silently rejected by STT filler filter without calling router.generate
+    from audio.stt import _is_garbage_transcript
+
+    t_speech = np.linspace(0, 0.6, int(16000 * 0.6), endpoint=False)
+    speech_clip = (0.03 * np.sin(2 * np.pi * 650 * t_speech)).astype(np.float32)
+    mgr.update({"gemini_api_key": ""})
+    monkeypatch.setattr(vm.stt, "transcribe", lambda *_a, **_kw: asyncio.sleep(0, result=""))
+    # Directly verify STT's own filler filter rejects "اه", "امم", "uh", "um", etc.
+    for filler in ("اه", "آه", "امم", "هم", "يعني", "بس", "uh", "um", "hmm", "a"):
+        assert _is_garbage_transcript(filler) is True, f"STT must reject filler {filler!r}"
+    assert _is_garbage_transcript("افتح كروم") is False
+    assert await vm._process_voice_turn_async(speech_clip, is_retry_hint=False) is False
 
     db.close()
     hub.close()

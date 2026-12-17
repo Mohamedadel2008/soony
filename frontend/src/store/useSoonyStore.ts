@@ -180,9 +180,23 @@ export function useSoonyStore(mode: StoreMode = "full") {
       }
     };
     tick();
-    const iv = setInterval(tick, 500);
+    const iv = setInterval(tick, 1000);
     return () => clearInterval(iv);
   }, [focusRunning, focusTargetEndMs, focusMode, showToast]);
+
+  // Pause CSS animations/transitions when document is hidden for ~0% idle Renderer CPU
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const syncHiddenClass = () => {
+      document.documentElement.classList.toggle("soony-doc-hidden", document.hidden);
+    };
+    syncHiddenClass();
+    document.addEventListener("visibilitychange", syncHiddenClass);
+    return () => {
+      document.removeEventListener("visibilitychange", syncHiddenClass);
+      document.documentElement.classList.remove("soony-doc-hidden");
+    };
+  }, []);
 
   const startFocusTimer = useCallback(() => {
     if (focusRunning) return;
@@ -524,6 +538,7 @@ export function useSoonyStore(mode: StoreMode = "full") {
     if (mode === "full") {
       healthTimer = setInterval(async () => {
         if (typeof document !== "undefined" && document.hidden) return;
+        if (wsRef.current?.readyState === WebSocket.OPEN) return;
         try {
           const hRes = await apiFetch("/health");
           if (hRes.ok) {

@@ -163,11 +163,11 @@ describe("Additional screens, ErrorBoundary & Electron IPC contract", () => {
     });
   });
 
-  it("LogsHealthView displays RAM budget and filters logs cleanly", () => {
+  it("LogsHealthView displays RAM budget, resource-governor-badge (<= 1% CPU & < 1 GB RAM), and filters logs cleanly", () => {
     render(
       <LogsHealthView
         settings={{ theme: "aurora-light" } as any}
-        health={{ total_soony_ram_mb: 744.1, backend_ram_mb: 236.7, electron_ram_mb: 507.4, ram_budget_mb: 1024, within_budget: true, backend_cpu_pct: 5, system_cpu_pct: 20, system_ram_pct: 44, last_provider: "gemini", last_latency_ms: 820, phase: "standby" } as any}
+        health={{ total_soony_ram_mb: 744.1, backend_ram_mb: 236.7, electron_ram_mb: 507.4, ram_budget_mb: 1024, within_budget: true, within_ram_budget: true, job_cap_active: true, cpu_cap_pct: 1.0, ram_cap_mb: 900.0, backend_cpu_pct: 0.4, system_cpu_pct: 20, system_ram_pct: 44, last_provider: "gemini", last_latency_ms: 820, phase: "standby" } as any}
         logs={[
           { id: 1, ts: "16:00:01", level: "system", category: "startup", message: "تم تشغيل سوني", meta: {} },
           { id: 2, ts: "16:00:05", level: "error", category: "router", message: "خطأ تجريبي للفلترة", meta: {} },
@@ -176,6 +176,12 @@ describe("Additional screens, ErrorBoundary & Electron IPC contract", () => {
       />
     );
 
+    const badge = screen.getByTestId("resource-governor-badge");
+    expect(badge).toBeInTheDocument();
+    expect(badge.textContent).toContain("≤ 1% CPU");
+    expect(badge.textContent).toContain("< 1 GB RAM");
+    expect(badge.textContent).toContain("قفل النواة مفعّل");
+    expect(badge.textContent).toContain("744.1 MB");
     expect(screen.getByText("744.1 MB")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "أخطاء" }));
     expect(screen.getByText("خطأ تجريبي للفلترة")).toBeInTheDocument();

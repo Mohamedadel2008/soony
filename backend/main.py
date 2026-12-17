@@ -49,6 +49,7 @@ from audio.voice_pack import get_voice_pack_status
 from config import SettingsManager, get_app_version, get_data_dir, get_outputs_dir, get_repo_root
 from logging_hub import EventHub
 from powershell import open_powershell_visible, run_powershell_capture
+from resource_governor import ResourceGovernor, configure_single_thread_env
 from router.llm_router import (
     LLMReply,
     LLMRouter,
@@ -115,7 +116,10 @@ def _ensure_loopback_no_proxy() -> None:
 
 
 _ensure_loopback_no_proxy()
+configure_single_thread_env()
 hub = EventHub(log_dir=settings_mgr.data_dir / "logs")
+resource_governor = ResourceGovernor(max_cpu_percent=1.0, max_ram_mb=900.0)
+hub.bind_governor(resource_governor)
 db = SoonyDB(settings_mgr.data_dir / "soony.db")
 router = LLMRouter(hub=hub)
 safety_gate = SafetyGate(hub=hub)
@@ -433,8 +437,35 @@ voice_mgr._on_app_quit = lambda reason: schedule_full_app_quit(reason, delay_sec
 
 async def _health_publisher() -> None:
     while True:
-        await asyncio.sleep(4.5)
+        await asyncio.sleep(10.0)
+        if not hub._clients:
+            continue
         hub.broadcast("health", hub.get_health())
+
+
+async def _resource_guard_loop() -> None:
+    """Periodically enforces strict RAM budget and unloads idle STT models."""
+    while True:
+        try:
+            await asyncio.sleep(20.0)
+            stt = getattr(voice_mgr, "stt", None)
+            tts = getattr(voice_mgr, "tts", None)
+            resource_governor.enforce_ram_budget(
+                electron_rss_mb=hub._electron_rss_mb,
+                db=db,
+                stt=stt,
+                tts=tts,
+            )
+            unload_fn = getattr(stt, "unload_idle_models", None)
+            if callable(unload_fn):
+                try:
+                    unload_fn(idle_sec=60.0)
+                except TypeError:
+                    unload_fn(60.0)
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            _log.debug("Resource guard loop tick skipped: %s", exc)
 
 
 async def _warm_router_clients() -> None:
@@ -816,10 +847,21 @@ async def _admin_idle_reaper() -> None:
 async def lifespan(app: FastAPI):
     loop = asyncio.get_running_loop()
     hub.bind_loop(loop)
+    if not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("SOONY_DISABLE_CPU_CAP") != "1":
+        resource_governor.apply_os_cpu_hard_cap(attach_current=True)
+        raw_electron_pid = (os.environ.get("SOONY_ELECTRON_PID") or "").strip()
+        if raw_electron_pid:
+            try:
+                pid_val = int(raw_electron_pid)
+                if pid_val > 0:
+                    resource_governor.attach_pid(pid_val)
+            except ValueError:
+                pass
     hub.log("system", "startup", "بدأ تشغيل محرك Soony الخلفي بنجاح (الإصدار الكامل)")
     voice_mgr.start(loop)
     scheduler.start()
     health_task = asyncio.create_task(_health_publisher())
+    guard_task = asyncio.create_task(_resource_guard_loop())
     warm_task = asyncio.create_task(_warm_router_clients())
     app_scan_task = asyncio.create_task(_background_app_catalog_warmup())
     seed_task = asyncio.create_task(_background_seed_startup())
@@ -832,6 +874,11 @@ async def lifespan(app: FastAPI):
             await reaper_task
         except (asyncio.CancelledError, Exception):
             pass
+        guard_task.cancel()
+        try:
+            await guard_task
+        except (asyncio.CancelledError, Exception):
+            pass
         seed_task.cancel()
         app_scan_task.cancel()
         warm_task.cancel()
@@ -839,6 +886,7 @@ async def lifespan(app: FastAPI):
         scheduler.stop()
         cua_agent.cancel()
         voice_mgr.stop()
+        resource_governor.close()
         db.close()
         hub.close()
         _cleanup_runtime_file_if_owned()
@@ -960,6 +1008,7 @@ class SpeakRequest(BaseModel):
 
 class TelemetryRequest(BaseModel):
     electron_rss_mb: float
+    electron_pids: list[int] = []
 
 
 @app.get("/health")
@@ -990,7 +1039,21 @@ async def get_health() -> dict[str, Any]:
 @app.post("/telemetry/electron")
 async def post_electron_telemetry(body: TelemetryRequest) -> dict[str, Any]:
     hub.set_electron_rss(body.electron_rss_mb)
-    return {**hub.get_health(), "app_quitting": _app_quit_requested}
+    if not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("SOONY_DISABLE_CPU_CAP") != "1":
+        for pid in body.electron_pids:
+            resource_governor.attach_pid(pid)
+    ram_state = resource_governor.enforce_ram_budget(
+        electron_rss_mb=body.electron_rss_mb,
+        db=db,
+        stt=getattr(voice_mgr, "stt", None),
+        tts=getattr(voice_mgr, "tts", None),
+    )
+    return {
+        **hub.get_health(),
+        "app_quitting": _app_quit_requested,
+        "trim_memory": bool(ram_state.get("trim_electron_requested")),
+        "total_ram_mb": ram_state.get("total_ram_mb"),
+    }
 
 
 @app.post("/app/quit")

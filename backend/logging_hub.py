@@ -24,8 +24,26 @@ def trim_process_working_set() -> None:
         return
     try:
         import ctypes
+        from ctypes import wintypes
 
-        ctypes.windll.kernel32.SetProcessWorkingSetSize(-1, -1, -1)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.SetProcessWorkingSetSize.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+        ]
+        kernel32.SetProcessWorkingSetSize.restype = wintypes.BOOL
+        h_cur = kernel32.GetCurrentProcess()
+        kernel32.SetProcessWorkingSetSize(h_cur, ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+        try:
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            psapi.EmptyWorkingSet.argtypes = [wintypes.HANDLE]
+            psapi.EmptyWorkingSet.restype = wintypes.BOOL
+            psapi.EmptyWorkingSet(h_cur)
+        except Exception as exc:
+            _std_log.debug("EmptyWorkingSet skipped: %s", exc)
     except Exception as exc:
         _std_log.debug("SetProcessWorkingSetSize skipped: %s", exc)
 
@@ -47,6 +65,7 @@ class EventHub:
         self._last_provider: str = "ready"
         self._phase: str = "standby"
         self._electron_rss_mb: float = 0.0
+        self._governor: Any = None
         self._process = psutil.Process()
         # Prime cpu_percent once
         self._process.cpu_percent(interval=None)
@@ -94,6 +113,9 @@ class EventHub:
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
+
+    def bind_governor(self, governor: Any) -> None:
+        self._governor = governor
 
     @property
     def phase(self) -> str:
@@ -244,6 +266,12 @@ class EventHub:
         except Exception as exc:
             _std_log.warning("Failed to read disk usage at %s: %s", disk_path, exc)
             disk_free_gb = 0.0
+        gov_status: dict[str, Any] = {}
+        if self._governor is not None and callable(getattr(self._governor, "status", None)):
+            try:
+                gov_status = self._governor.status(electron_rss_mb=self._electron_rss_mb) or {}
+            except Exception as exc:
+                _std_log.debug("Governor status skipped: %s", exc)
         return {
             "phase": self._phase,
             "backend_ram_mb": backend_rss_mb,
@@ -251,6 +279,10 @@ class EventHub:
             "total_soony_ram_mb": total_app_ram_mb,
             "ram_budget_mb": 1024,
             "within_budget": total_app_ram_mb <= 1024.0,
+            "cpu_cap_pct": gov_status.get("cpu_cap_pct", 1.0),
+            "ram_cap_mb": gov_status.get("ram_cap_mb", 900.0),
+            "job_cap_active": bool(gov_status.get("job_cap_active", False)),
+            "within_ram_budget": bool(gov_status.get("within_ram_budget", total_app_ram_mb < 1024.0)),
             "backend_cpu_pct": round(self._process.cpu_percent(interval=None), 1),
             "system_cpu_pct": round(psutil.cpu_percent(interval=None), 1),
             "system_ram_pct": round(vm.percent, 1),

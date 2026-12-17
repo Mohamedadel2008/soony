@@ -12,6 +12,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from resource_governor import configure_single_thread_env
+
+configure_single_thread_env()
+
 import uvicorn
 
 from config import get_app_version, get_data_dir

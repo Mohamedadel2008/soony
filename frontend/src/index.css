@@ -801,3 +801,11 @@ input[type="range"].soony-range::-webkit-slider-thumb {
     animation: none !important;
   }
 }
+
+/* Pause all CSS animations and transitions when the Electron window is hidden */
+html.soony-doc-hidden *,
+html.soony-doc-hidden *::before,
+html.soony-doc-hidden *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}

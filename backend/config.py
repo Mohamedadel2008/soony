@@ -67,7 +67,7 @@ def get_assets_dir() -> Path:
 
 
 def get_app_version() -> str:
-    """Reads the application version from VERSION (else frontend/package.json, fallback '1.4.19')."""
+    """Reads the application version from VERSION (else frontend/package.json, fallback '1.4.20')."""
     version_candidates: list[Path] = [
         get_repo_root() / "VERSION",
         get_project_root() / "VERSION",
@@ -106,7 +106,7 @@ def get_app_version() -> str:
         except Exception:
             continue
 
-    return "1.4.19"
+    return "1.4.20"
 
 
 def _platform_app_data_dir() -> Path:
@@ -220,15 +220,11 @@ class SoonySettings(BaseModel):
         default_factory=lambda: [
             "سوني",
             "يا سوني",
-            "صوني",
             "soony",
             "hey soony",
-            "sony",
-            "sunny",
-            "sonny",
             "sooni",
-            "suni",
             "soonie",
+            "suni",
         ]
     )
     wake_cue_text: str = "معاك يا حبي"
@@ -456,16 +452,31 @@ class SettingsManager:
                     raw["avatar_model_url"] = ""
                     changed = True
                 if isinstance(raw.get("wake_variants"), list):
-                    existing_variants = [str(v).strip() for v in raw["wake_variants"] if str(v).strip()]
+                    stale_ambiguous = {
+                        "sunny",
+                        "sonny",
+                        "soney",
+                        "soni",
+                        "so knee",
+                        "su ni",
+                        "سون",
+                        "سني",
+                        "صني",
+                        "سنى",
+                        "ثوني",
+                        "زوني",
+                    }
+                    raw_variants = [str(v).strip() for v in raw["wake_variants"] if str(v).strip()]
+                    existing_variants = [v for v in raw_variants if v.lower() not in stale_ambiguous]
+                    variants_changed = len(existing_variants) != len(raw_variants)
                     existing_low = {v.lower() for v in existing_variants}
-                    required_variants = ("سوني", "يا سوني", "صوني", "soony", "hey soony", "sony", "sunny")
-                    added_any = False
+                    required_variants = ("سوني", "يا سوني", "soony", "hey soony", "sooni", "soonie", "suni")
                     for rv in required_variants:
                         if rv.lower() not in existing_low:
                             existing_variants.append(rv)
                             existing_low.add(rv.lower())
-                            added_any = True
-                    if added_any:
+                            variants_changed = True
+                    if variants_changed:
                         raw["wake_variants"] = existing_variants
                         changed = True
                 try:

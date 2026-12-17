@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import io
 import json
 import re
+import time
 import wave
 from typing import Any, Callable
 
@@ -14,7 +16,7 @@ from google.genai import types
 from numpy.lib.stride_tricks import sliding_window_view
 
 from config import SoonySettings, get_data_dir
-from logging_hub import EventHub
+from logging_hub import EventHub, trim_process_working_set
 
 _ARABIC_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u0640]")
 _SILENCE_BRACKET_TAG_RE = re.compile(
@@ -97,21 +99,34 @@ _NORMALIZED_HALLUCINATIONS: frozenset[str] = frozenset(
             for p in (
                 *HALLUCINATION_PHRASES,
                 "uh",
+                "uhh",
                 "um",
                 "umm",
                 "er",
                 "erm",
+                "ah",
+                "ahh",
+                "oh",
+                "eh",
                 "hmm",
                 "hm",
                 "mm",
                 "mmm",
                 "مم",
                 "ممم",
+                "هم",
                 "همم",
                 "هممم",
+                "ام",
                 "امم",
                 "اممم",
                 "ااا",
+                "اه",
+                "آه",
+                "ااه",
+                "يعني",
+                "يعنى",
+                "بس",
             )
         ),
     )
@@ -299,8 +314,8 @@ def _is_garbage_transcript(text: str) -> bool:
     stripped = _SILENCE_BRACKET_TAG_RE.sub("", raw).strip()
     if len(stripped) <= 1:
         return True
-    alnum_chars = re.findall(r"[A-Za-z0-9\u0621-\u064A]", stripped)
-    if not alnum_chars or (len(alnum_chars) <= 1 and not stripped.isdigit()):
+    real_letters = re.findall(r"[A-Za-z\u0621-\u064A]", stripped)
+    if len(real_letters) < 2 and not stripped.isdigit():
         return True
 
     norm = re.sub(r"[^\w\u0600-\u06FF\s]", " ", _normalize_stt_text(stripped))
@@ -351,6 +366,7 @@ class STTEngine:
         self._gemini_clients: dict[str, genai.Client] = {}
         self._whisper_model: Any = None
         self._whisper_model_name: str = ""
+        self._whisper_last_used: float = 0.0
 
     def _get_gemini_client(self, api_key: str) -> genai.Client:
         key = api_key.strip()
@@ -434,13 +450,29 @@ class STTEngine:
                 clean,
                 device="cpu",
                 compute_type="int8",
+                cpu_threads=1,
                 download_root=self._whisper_root(),
             )
             self._whisper_model = m
             self._whisper_model_name = clean
+            self._whisper_last_used = time.monotonic()
             return {"ok": True, "message": f"تم تنزيل وتفعيل نموذج Whisper المحلي ({clean}) بنجاح!"}
         except Exception as exc:
             return {"ok": False, "message": f"تعذر تنزيل Whisper: {exc}"}
+
+    def unload_idle_models(self, idle_sec: float = 60.0) -> bool:
+        """Unloads faster-whisper model from RAM after idle_sec of inactivity (~350MB saved)."""
+        if self._whisper_model is None:
+            return False
+        if self._whisper_last_used > 0.0 and (time.monotonic() - self._whisper_last_used) < max(0.0, float(idle_sec)):
+            return False
+        self._whisper_model = None
+        self._whisper_model_name = ""
+        self._whisper_last_used = 0.0
+        gc.collect()
+        trim_process_working_set()
+        self.hub.log("system", "stt", "تم تفريغ نموذج Whisper المحلي من الذاكرة بعد الخمول لتوفير RAM")
+        return True
 
     def _transcribe_faster_whisper(
         self, cleaned_audio: np.ndarray, settings: SoonySettings, sample_rate: int = 16000
@@ -459,10 +491,12 @@ class STTEngine:
                     model_id,
                     device="cpu",
                     compute_type="int8",
+                    cpu_threads=1,
                     download_root=self._whisper_root(),
                     local_files_only=True,
                 )
                 self._whisper_model_name = model_id
+            self._whisper_last_used = time.monotonic()
             segments, _ = self._whisper_model.transcribe(
                 cleaned_audio.astype(np.float32),
                 language=None,
@@ -470,6 +504,7 @@ class STTEngine:
                 vad_filter=False,
                 beam_size=1,
             )
+            self._whisper_last_used = time.monotonic()
             return " ".join(seg.text.strip() for seg in segments if getattr(seg, "text", "").strip()).strip()
         except Exception:
             return ""

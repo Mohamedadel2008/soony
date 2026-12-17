@@ -229,7 +229,7 @@ async def test_voice_turn_end_to_end_pipeline_integration(monkeypatch, tmp_path:
     monkeypatch.setattr("audio.manager.check_screen_privacy", lambda settings: SimpleNamespace(allowed=False, reason="ok", active_process="", window_title=""))
 
     t = np.linspace(0, 0.6, int(16000 * 0.6), endpoint=False)
-    clip = (0.015 * np.sin(2 * np.pi * 260 * t)).astype(np.float32)
+    clip = (0.015 * np.sin(2 * np.pi * 600 * t)).astype(np.float32)
 
     cont = await vm._process_voice_turn_async(clip, is_retry_hint=True)
     assert cont is True

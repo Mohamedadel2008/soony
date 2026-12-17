@@ -17,10 +17,13 @@ const crypto = require("crypto");
 const fs = require("fs");
 const { spawn } = require("child_process");
 
-// Enforce strict memory and raster caps to keep total Soony RAM well below 1 GB and CPU < 1%
-app.commandLine.appendSwitch("js-flags", "--max-old-space-size=96");
+// Enforce strict memory and raster caps to keep total Soony RAM well below 1 GB and CPU <= 1%
+app.commandLine.appendSwitch("js-flags", "--max-old-space-size=80");
+app.commandLine.appendSwitch("renderer-process-limit", "1");
 app.commandLine.appendSwitch("num-raster-threads", "1");
-app.commandLine.appendSwitch("renderer-process-limit", "2");
+app.commandLine.appendSwitch("disk-cache-size", "10485760");
+app.commandLine.appendSwitch("media-cache-size", "4194304");
+app.commandLine.appendSwitch("enable-low-end-device-mode");
 app.commandLine.appendSwitch("disable-gpu-shader-disk-cache");
 app.commandLine.appendSwitch("proxy-bypass-list", "127.0.0.1;localhost;<local>");
 
@@ -435,6 +438,7 @@ async function ensureBackendRunning() {
     ...process.env,
     SOONY_PORT: String(chosenPort),
     SOONY_API_TOKEN: generatedToken,
+    SOONY_ELECTRON_PID: String(process.pid),
     PYTHONIOENCODING: "utf-8",
   };
 
@@ -571,7 +575,7 @@ function createOrbWindow() {
     hasShadow: false,
     alwaysOnTop: true,
     show: currentSettings.dynamic_island !== false,
-    webPreferences: baseWebPreferences({ backgroundThrottling: false }),
+    webPreferences: baseWebPreferences({ backgroundThrottling: true }),
   });
   hardenWindow(orbWindow);
   orbWindow.setAlwaysOnTop(true, "screen-saver");
@@ -1111,18 +1115,34 @@ if (!gotLock) {
       }
     }, 4500);
 
-    // Report true Electron combined RAM working set every 8 seconds
+    // Report true Electron combined RAM working set & PIDs every 15 seconds
     telemetryTimer = setInterval(() => {
       const metrics = app.getAppMetrics();
       const totalKb = metrics.reduce((acc, m) => acc + (m.memory?.workingSetSize || 0), 0);
+      const totalMb = Math.round((totalKb / 1024) * 10) / 10;
+      const electronPids = Array.from(
+        new Set([process.pid, ...metrics.map((m) => m.pid).filter(Boolean)])
+      );
       apiRequest("POST", "/telemetry/electron", {
-        electron_rss_mb: Math.round((totalKb / 1024) * 10) / 10,
+        electron_rss_mb: totalMb,
+        electron_pids: electronPids,
       }).then((res) => {
+        if (totalMb >= 550 || (res && res.data && res.data.trim_memory === true)) {
+          for (const win of BrowserWindow.getAllWindows()) {
+            try {
+              if (!win.isDestroyed() && win.webContents?.session) {
+                win.webContents.session.clearCache().catch(() => {});
+              }
+            } catch {
+              // ignore
+            }
+          }
+        }
         if (res && res.data && res.data.app_quitting) {
           quitApplication();
         }
       });
-    }, 8000);
+    }, 15000);
   });
 
   app.on("window-all-closed", (e) => {

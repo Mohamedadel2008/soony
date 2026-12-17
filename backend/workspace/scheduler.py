@@ -111,7 +111,7 @@ class WorkspaceScheduler:
         self.db.prune_old_activity(keep_days=30)
         while True:
             try:
-                await asyncio.sleep(10.0)
+                await asyncio.sleep(25.0)
                 self._tick_count += 1
                 await self._check_reminders()
                 self._watch_clipboard()

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Activity, Copy, Cpu, Download, HardDrive, RefreshCw, Search, Trash2, Zap } from "lucide-react";
+import { Activity, Copy, Cpu, Download, HardDrive, RefreshCw, Search, ShieldCheck, Trash2, Zap } from "lucide-react";
 import { apiFetch, apiJson, copyTextToClipboard, formatArabicNumber } from "../utils/api";
 import { isDarkTheme } from "./Sidebar";
 import type { LogEntry, SoonySettings, SystemHealth } from "../types";
@@ -98,6 +98,27 @@ export function LogsHealthView({
   const ramPct = health ? Math.min(100, Math.round((health.total_soony_ram_mb / health.ram_budget_mb) * 100)) : 0;
   const errCount = logs.filter((l) => l.level === "error").length;
   const aiCount = logs.filter((l) => l.level === "ai").length;
+
+  type HealthWithGovernor = SystemHealth & {
+    job_cap_active?: boolean;
+    cpu_cap_pct?: number;
+    ram_cap_mb?: number;
+    within_ram_budget?: boolean;
+    resource_governor?: {
+      job_cap_active?: boolean;
+      cpu_cap_pct?: number;
+      ram_cap_mb?: number;
+      within_ram_budget?: boolean;
+    };
+  };
+  const govHealth = health as HealthWithGovernor | null;
+  const jobCapActive = Boolean(
+    govHealth?.job_cap_active ?? govHealth?.resource_governor?.job_cap_active ?? false
+  );
+  const withinRamBudget =
+    (govHealth?.within_ram_budget ??
+      govHealth?.resource_governor?.within_ram_budget ??
+      govHealth?.within_budget) !== false;
 
   const effectiveConn: ConnectionState =
     connectionState ||
@@ -305,6 +326,36 @@ export function LogsHealthView({
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                   {health?.within_budget !== false ? "ممتاز" : "مرتفع"}
                 </span>
+              </div>
+
+              {/* Resource Governor Badge */}
+              <div
+                data-testid="resource-governor-badge"
+                className={`p-3 rounded-2xl border text-[11px] space-y-1.5 ${
+                  withinRamBudget
+                    ? "bg-emerald-500/10 border-emerald-400/25"
+                    : "bg-rose-500/10 border-rose-400/30"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 font-extrabold">
+                  <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    حارس الموارد الذكي
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      jobCapActive
+                        ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/30"
+                        : "bg-amber-500/15 text-amber-300 border border-amber-400/25"
+                    }`}
+                  >
+                    {jobCapActive ? "قفل النواة مفعّل" : "مراقبة برمجية"}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] opacity-85">
+                  <span>السقف: ≤ 1% CPU · &lt; 1 GB RAM</span>
+                  <span>الفعلي: {health ? `${health.total_soony_ram_mb} MB` : "..."}</span>
+                </div>
               </div>
 
               {/* CPU */}
