@@ -1326,6 +1326,90 @@ def is_camera_vision_query(text: str) -> bool:
     return False
 
 
+_MIC_UNMUTE_PHRASES = (
+    "افتحي المايك",
+    "افتح المايك",
+    "افتحي الميك",
+    "افتح الميك",
+    "افتحي الميكروفون",
+    "افتح الميكروفون",
+    "شغلي المايك",
+    "شغل المايك",
+    "شغلي الميك",
+    "شغل الميك",
+    "شغلي الميكروفون",
+    "شغل الميكروفون",
+    "فعلي المايك",
+    "فعل المايك",
+    "فكي كتم المايك",
+    "فك كتم المايك",
+    "الغي كتم المايك",
+    "unmute mic",
+    "unmute the mic",
+    "unmute microphone",
+    "unmute the microphone",
+    "open mic",
+    "open the mic",
+    "open microphone",
+    "open the microphone",
+    "turn on mic",
+    "turn on the mic",
+    "turn on microphone",
+    "enable mic",
+    "enable microphone",
+)
+
+_MIC_MUTE_PHRASES = (
+    "اقفلي المايك",
+    "اقفل المايك",
+    "قفلي المايك",
+    "قفل المايك",
+    "اقفلي الميك",
+    "اقفل الميك",
+    "اقفلي الميكروفون",
+    "اقفل الميكروفون",
+    "اكتمي المايك",
+    "اكتم المايك",
+    "اكتمي الميك",
+    "اكتم الميك",
+    "اكتمي الميكروفون",
+    "اكتم الميكروفون",
+    "كتم المايك",
+    "كتم الميكروفون",
+    "اطفي المايك",
+    "اطفئ المايك",
+    "عطلي المايك",
+    "عطل المايك",
+    "mute mic",
+    "mute the mic",
+    "mute microphone",
+    "mute the microphone",
+    "close mic",
+    "close the mic",
+    "close microphone",
+    "turn off mic",
+    "turn off the mic",
+    "turn off microphone",
+    "disable mic",
+    "disable microphone",
+)
+
+
+def match_mic_control_command(text: str) -> str | None:
+    """Detects local Soony microphone open/unmute or close/mute commands (<0.1ms, never triggers desktop CUA)."""
+    if not text or not text.strip():
+        return None
+    norm = re.sub(r"[.,!?،؟!\"'()\[\]{}:;~\-]+", " ", _normalize_ar(text))
+    clean = " ".join(norm.split())
+    if not clean:
+        return None
+    if any(p in clean for p in _MIC_UNMUTE_PHRASES):
+        return "unmute"
+    if any(p in clean for p in _MIC_MUTE_PHRASES):
+        return "mute"
+    return None
+
+
 def should_trigger_voice_agent(transcript: str) -> bool:
     """Detects natural Arabic and multilingual desktop control, browser research, app launch, or file/screenshot goals."""
     low = _normalize_ar(transcript)
@@ -1334,6 +1418,8 @@ def should_trigger_voice_agent(transcript: str) -> bool:
     if is_app_quit_command(transcript):
         return False
     if is_stop_command(transcript):
+        return False
+    if match_mic_control_command(transcript) is not None:
         return False
     if is_self_introduction_request(transcript):
         return False
@@ -1534,6 +1620,24 @@ class VoiceManager:
             max_workers=1, thread_name_prefix="SoonyWakeConfirm"
         )
         self._on_app_quit: Any | None = None
+        self._on_user_activity: Any | None = None
+
+    def _notify_user_activity(self, ttl_sec: float = 15.0) -> None:
+        """Signals adaptive resource governor to enter active burst during voice wake/processing."""
+        cb = getattr(self, "_on_user_activity", None)
+        if callable(cb):
+            try:
+                cb()
+                return
+            except Exception as exc:
+                _log.debug("User activity callback skipped: %s", exc)
+        gov = getattr(self.hub, "_governor", None)
+        burst = getattr(gov, "enter_active_burst", None)
+        if callable(burst):
+            try:
+                burst(ttl_sec)
+            except Exception as exc:
+                _log.debug("Governor burst skipped: %s", exc)
 
     def _trigger_app_quit(self, reason: str) -> None:
         self.hub.log("system", "shutdown", reason)
@@ -1594,6 +1698,7 @@ class VoiceManager:
             self._barge_in_triggered = True
             self.tts.stop_speaking()
             return
+        self._notify_user_activity()
         self._manual_wake_event.set()
 
     def cancel_current_turn(self) -> None:
@@ -1810,6 +1915,7 @@ class VoiceManager:
             wake_ring.clear()
             return False
         wake_ring.clear()
+        self._notify_user_activity()
         if self._is_agent_busy():
             # Gracefully interrupt active background agent when user explicitly calls "سوني"
             if self.agent and self.agent.is_running:
@@ -2271,6 +2377,7 @@ class VoiceManager:
         settings = self.settings_mgr.current
         if self._cancel_turn.is_set():
             return False
+        self._notify_user_activity()
 
         # Strict pre-API human speech gate (pre-AGC): rejects fan/noise/clicks silently with 0 LLM/STT hallucinations
         raw_flat = np.asarray(audio_clip, dtype=np.float32).flatten()
@@ -2988,6 +3095,26 @@ class VoiceManager:
                 "fast",
                 2.0,
             )
+
+        mic_action = match_mic_control_command(text)
+        if mic_action is not None:
+            mute_val = mic_action == "mute"
+            self.settings_mgr.update({"mic_muted": mute_val})
+            self.hub.log("system", "audio", "تم كتم المايك" if mute_val else "تم تشغيل المايك")
+            self.hub.broadcast("settings", self.settings_mgr.masked_public_view())
+            if mute_val:
+                reply_txt = (
+                    "حاضر يا حبي، كتمت المايك دلوقتي. لو احتجتيني افتحيه في أي وقت!"
+                    if text_lang == "ar"
+                    else "Got it, I've muted the microphone. Unmute it anytime you need me!"
+                )
+                return reply_txt, "soony-system", "mic-mute", "fast", 1.0
+            reply_txt = (
+                "المايك مفتوح وشغال معاك يا حبي!"
+                if text_lang == "ar"
+                else "The microphone is open and ready!"
+            )
+            return reply_txt, "soony-system", "mic-unmute", "fast", 1.0
 
         quick_reply = self._try_handle_workspace_voice_intent(text)
         if quick_reply is not None:

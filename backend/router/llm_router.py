@@ -895,6 +895,12 @@ async def ensure_ollama_running(base_url: str, data_dir: Path | str | None = Non
 FAST_THINK_BUDGET_SEC = 4.2
 FAST_HEDGE_DELAY_SEC = 0.85
 SLOW_MODEL_COOLDOWN_SEC = 300.0
+TRANSIENT_TIMEOUT_COOLDOWN_SEC = 18.0
+RATE_LIMIT_COOLDOWN_SEC = 60.0
+DAILY_QUOTA_COOLDOWN_SEC = 1800.0
+VOICE_CLIP_FIRST_TIMEOUT_SEC = 3.6
+VOICE_CLIP_RETRY_TIMEOUT_SEC = 2.4
+VOICE_CLIP_TOTAL_BUDGET_SEC = 4.8
 
 UNRESPONSIVE_GEMINI_MODELS = frozenset(
     {
@@ -937,6 +943,7 @@ class LLMRouter:
         self._http_client: httpx.AsyncClient | None = None
         self._local_http_client: httpx.AsyncClient | None = None
         self._model_cooldowns: dict[str, float] = {}
+        self._model_cooldown_reasons: dict[str, str] = {}
         self._agent_status_provider: Callable[[], dict[str, Any] | str] | None = None
         self._accounts_provider: Callable[[], str] | None = None
         self._learned_context_provider: Callable[[], str] | None = None
@@ -1019,6 +1026,49 @@ class LLMRouter:
             )
         return self._gemini_clients[key]
 
+    def _record_model_cooldown(self, model_name: str, *, is_timeout: bool, err_s: str) -> None:
+        """Applies tiered cooldowns: transient timeout (18s), 429/503 (60s), 404 (300s), daily quota (1800s)."""
+        if "PerDay" in err_s or "RESOURCE_EXHAUSTED" in err_s:
+            cd, reason = DAILY_QUOTA_COOLDOWN_SEC, "quota"
+        elif "404" in err_s or "NOT_FOUND" in err_s:
+            cd, reason = SLOW_MODEL_COOLDOWN_SEC, "not_found"
+        elif "429" in err_s or "503" in err_s or "UNAVAILABLE" in err_s:
+            cd, reason = RATE_LIMIT_COOLDOWN_SEC, "rate_limit"
+        elif is_timeout:
+            cd, reason = TRANSIENT_TIMEOUT_COOLDOWN_SEC, "timeout"
+        else:
+            return
+        self._model_cooldowns[model_name] = time.monotonic() + cd
+        self._model_cooldown_reasons[model_name] = reason
+
+    def _recover_transient_timeout_candidates(self, candidates: list[str], now: float) -> list[str]:
+        """If all Gemini candidates are blocked only by transient timeouts, clear them and retry the fastest lite model."""
+        active = [m for m in candidates if self._model_cooldowns.get(m, 0.0) <= now]
+        if active or not candidates:
+            return candidates
+        timeout_cooled = [
+            m
+            for m in candidates
+            if self._model_cooldowns.get(m, 0.0) > now
+            and self._model_cooldown_reasons.get(m) == "timeout"
+        ]
+        if not timeout_cooled:
+            return candidates
+        for m in timeout_cooled:
+            self._model_cooldowns.pop(m, None)
+            self._model_cooldown_reasons.pop(m, None)
+        preferred = [
+            m for m in ("gemini-3.1-flash-lite", "gemini-flash-lite-latest") if m in timeout_cooled
+        ]
+        rest = [m for m in timeout_cooled if m not in preferred]
+        recovered = preferred + rest
+        self.hub.log(
+            "ai",
+            "router",
+            f"Cleared transient Gemini timeout cooldowns; retrying fastest model ({recovered[0]})",
+        )
+        return recovered
+
     async def generate_from_voice_clip(
         self,
         wav_bytes: bytes,
@@ -1099,14 +1149,22 @@ class LLMRouter:
         )
         if not candidates:
             candidates = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview"]
+        candidates = self._recover_transient_timeout_candidates(candidates, now)
 
+        attempt_idx = 0
         for model_name in candidates:
             if self._model_cooldowns.get(model_name, 0.0) > now:
                 continue
             elapsed = time.perf_counter() - started
-            if elapsed >= min(3.2, FAST_THINK_BUDGET_SEC - 0.8):
+            remaining = VOICE_CLIP_TOTAL_BUDGET_SEC - elapsed
+            if remaining < 0.8:
                 break
-            attempt_timeout = 2.4 if elapsed < 0.5 else max(1.4, FAST_THINK_BUDGET_SEC - elapsed - 0.5)
+            attempt_timeout = (
+                min(VOICE_CLIP_FIRST_TIMEOUT_SEC, remaining)
+                if attempt_idx == 0
+                else min(VOICE_CLIP_RETRY_TIMEOUT_SEC, remaining)
+            )
+            attempt_idx += 1
             try:
                 cfg_kwargs: dict[str, Any] = {
                     "system_instruction": system_prompt,
@@ -1124,6 +1182,8 @@ class LLMRouter:
                     ),
                     timeout=attempt_timeout,
                 )
+                self._model_cooldowns.pop(model_name, None)
+                self._model_cooldown_reasons.pop(model_name, None)
                 raw = (resp.text or "").strip()
                 transcript = ""
                 reply_lines: list[str] = []
@@ -1199,9 +1259,7 @@ class LLMRouter:
             except Exception as exc:
                 is_timeout = isinstance(exc, (asyncio.TimeoutError, TimeoutError))
                 err_s = str(exc).strip() or (f"Timeout after {attempt_timeout:.1f}s" if is_timeout else type(exc).__name__)
-                if is_timeout or "429" in err_s or "503" in err_s or "404" in err_s or "NOT_FOUND" in err_s or "UNAVAILABLE" in err_s:
-                    cd = 1800.0 if ("PerDay" in err_s or "RESOURCE_EXHAUSTED" in err_s) else SLOW_MODEL_COOLDOWN_SEC
-                    self._model_cooldowns[model_name] = time.monotonic() + cd
+                self._record_model_cooldown(model_name, is_timeout=is_timeout, err_s=err_s)
                 self.hub.log("warn", "router", f"1-Call Voice fallback ({model_name}): {err_s}")
                 continue
         return None
@@ -1225,6 +1283,7 @@ class LLMRouter:
         temperature: float | None = None,
     ) -> LLMReply | None:
         now = time.monotonic()
+        candidates = self._recover_transient_timeout_candidates(candidates, now)
         for idx, model_name in enumerate(candidates):
             if self._model_cooldowns.get(model_name, 0.0) > now:
                 continue
@@ -1251,6 +1310,8 @@ class LLMRouter:
                     timeout_sec=attempt_timeout,
                     temperature=temperature,
                 )
+                self._model_cooldowns.pop(model_name, None)
+                self._model_cooldown_reasons.pop(model_name, None)
                 latency = (time.perf_counter() - started) * 1000.0
                 text = enforce_soony_identity(text, prompt=prompt)
                 self.hub.record_ai_metrics("gemini", latency)
@@ -1268,9 +1329,7 @@ class LLMRouter:
                 is_timeout = isinstance(exc, (asyncio.TimeoutError, TimeoutError))
                 err_s = str(exc).strip() or (f"Timeout after {attempt_timeout:.1f}s" if is_timeout else type(exc).__name__)
                 err = f"Gemini ({model_name}) failed: {err_s}"
-                if is_timeout or "429" in err_s or "503" in err_s or "404" in err_s or "NOT_FOUND" in err_s or "UNAVAILABLE" in err_s:
-                    cd = 1800.0 if ("PerDay" in err_s or "RESOURCE_EXHAUSTED" in err_s) else SLOW_MODEL_COOLDOWN_SEC
-                    self._model_cooldowns[model_name] = time.monotonic() + cd
+                self._record_model_cooldown(model_name, is_timeout=is_timeout, err_s=err_s)
                 errors.append(err)
                 self.hub.log("warn", "router", err)
         return None
@@ -1784,7 +1843,7 @@ class LLMRouter:
             "stream": False,
             # Unload model immediately after responding so normal RAM stays < 1 GB
             "keep_alive": 0,
-            "options": {"temperature": temp},
+            "options": {"temperature": temp, "num_thread": 2},
         }
         if os.environ.get("OLLAMA_LLM_LIBRARY", "cpu").lower() == "cpu":
             payload["options"]["num_gpu"] = 0
@@ -1793,7 +1852,7 @@ class LLMRouter:
         resp = await client.post(
             f"{base_url.rstrip('/')}/api/chat",
             json=payload,
-            timeout=60.0,
+            timeout=12.0,
         )
         resp.raise_for_status()
         data = resp.json()

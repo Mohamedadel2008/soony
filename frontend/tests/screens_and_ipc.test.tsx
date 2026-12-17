@@ -178,8 +178,7 @@ describe("Additional screens, ErrorBoundary & Electron IPC contract", () => {
 
     const badge = screen.getByTestId("resource-governor-badge");
     expect(badge).toBeInTheDocument();
-    expect(badge.textContent).toContain("≤ 1% CPU");
-    expect(badge.textContent).toContain("< 1 GB RAM");
+    expect(badge.textContent).toContain("≤ 1% CPU خمول · سلس عند الاستخدام · < 1 GB RAM");
     expect(badge.textContent).toContain("قفل النواة مفعّل");
     expect(badge.textContent).toContain("744.1 MB");
     expect(screen.getByText("744.1 MB")).toBeInTheDocument();

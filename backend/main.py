@@ -383,6 +383,7 @@ def _extract_media_attachments(text: str, extra_paths: list[str] | None = None) 
         output_files.append(str(resolved))
     return attachments, output_files
 voice_mgr = VoiceManager(settings_mgr=settings_mgr, hub=hub, db=db, router=router, agent=cua_agent)
+voice_mgr._on_user_activity = lambda: resource_governor.enter_active_burst(15.0)
 scheduler = WorkspaceScheduler(settings_mgr=settings_mgr, db=db, hub=hub, tts=voice_mgr.tts)
 
 _app_quit_requested = False
@@ -444,24 +445,28 @@ async def _health_publisher() -> None:
 
 
 async def _resource_guard_loop() -> None:
-    """Periodically enforces strict RAM budget and unloads idle STT models."""
+    """Periodically re-engages 1% idle CPU cap after burst TTL and enforces strict RAM budget every 20s."""
+    tick = 0
     while True:
         try:
-            await asyncio.sleep(20.0)
-            stt = getattr(voice_mgr, "stt", None)
-            tts = getattr(voice_mgr, "tts", None)
-            resource_governor.enforce_ram_budget(
-                electron_rss_mb=hub._electron_rss_mb,
-                db=db,
-                stt=stt,
-                tts=tts,
-            )
-            unload_fn = getattr(stt, "unload_idle_models", None)
-            if callable(unload_fn):
-                try:
-                    unload_fn(idle_sec=60.0)
-                except TypeError:
-                    unload_fn(60.0)
+            await asyncio.sleep(10.0)
+            tick += 1
+            resource_governor.engage_idle_cpu_cap(force=False)
+            if tick % 2 == 0:
+                stt = getattr(voice_mgr, "stt", None)
+                tts = getattr(voice_mgr, "tts", None)
+                resource_governor.enforce_ram_budget(
+                    electron_rss_mb=hub._electron_rss_mb,
+                    db=db,
+                    stt=stt,
+                    tts=tts,
+                )
+                unload_fn = getattr(stt, "unload_idle_models", None)
+                if callable(unload_fn):
+                    try:
+                        unload_fn(idle_sec=60.0)
+                    except TypeError:
+                        unload_fn(60.0)
         except asyncio.CancelledError:
             break
         except Exception as exc:
@@ -499,6 +504,22 @@ async def _background_app_catalog_warmup() -> None:
         return
     await asyncio.sleep(0.35)
     try:
+        existing_count = 0
+        conn = getattr(db, "_conn", None)
+        lock = getattr(db, "_lock", None)
+        if conn is not None:
+            def _count_indexed_apps() -> int:
+                if lock is not None:
+                    with lock:
+                        row = conn.execute("SELECT COUNT(*) FROM installed_apps").fetchone()
+                else:
+                    row = conn.execute("SELECT COUNT(*) FROM installed_apps").fetchone()
+                return int(row[0] if row else 0)
+
+            existing_count = await asyncio.to_thread(_count_indexed_apps)
+        if existing_count >= 30:
+            hub.log("system", "apps", f"تخطي إعادة فهرسة البرامج عند الإقلاع ({existing_count} تطبيق مفهرس مسبقاً)")
+            return
         apps = await asyncio.to_thread(_scan_app_catalog_sync, False)
         hub.log("system", "apps", f"فهرسة البرامج المثبتة في الخلفية: {len(apps)} تطبيق")
     except Exception as exc:
@@ -848,15 +869,7 @@ async def lifespan(app: FastAPI):
     loop = asyncio.get_running_loop()
     hub.bind_loop(loop)
     if not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("SOONY_DISABLE_CPU_CAP") != "1":
-        resource_governor.apply_os_cpu_hard_cap(attach_current=True)
-        raw_electron_pid = (os.environ.get("SOONY_ELECTRON_PID") or "").strip()
-        if raw_electron_pid:
-            try:
-                pid_val = int(raw_electron_pid)
-                if pid_val > 0:
-                    resource_governor.attach_pid(pid_val)
-            except ValueError:
-                pass
+        resource_governor.start_adaptive_governor(startup_burst_sec=12.0)
     hub.log("system", "startup", "بدأ تشغيل محرك Soony الخلفي بنجاح (الإصدار الكامل)")
     voice_mgr.start(loop)
     scheduler.start()
@@ -932,6 +945,9 @@ class _SoonySecurityMiddleware:
             )
             await resp(scope, receive, send)
             return
+
+        if path not in {"/health", "/telemetry/electron"} and not path.startswith("/telemetry/"):
+            resource_governor.enter_active_burst(10.0)
 
         cl_raw = (headers.get("content-length") or "").strip()
         if cl_raw:
@@ -1038,21 +1054,16 @@ async def get_health() -> dict[str, Any]:
 
 @app.post("/telemetry/electron")
 async def post_electron_telemetry(body: TelemetryRequest) -> dict[str, Any]:
-    hub.set_electron_rss(body.electron_rss_mb)
-    if not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("SOONY_DISABLE_CPU_CAP") != "1":
-        for pid in body.electron_pids:
-            resource_governor.attach_pid(pid)
-    ram_state = resource_governor.enforce_ram_budget(
-        electron_rss_mb=body.electron_rss_mb,
-        db=db,
-        stt=getattr(voice_mgr, "stt", None),
-        tts=getattr(voice_mgr, "tts", None),
-    )
+    elec_mb = max(0.0, float(body.electron_rss_mb or 0.0))
+    hub.set_electron_rss(elec_mb)
+    resource_governor._last_electron_rss_mb = elec_mb
+    ram_state = resource_governor.status(electron_rss_mb=elec_mb)
+    total_ram_mb = float(ram_state.get("total_ram_mb") or 0.0)
     return {
         **hub.get_health(),
         "app_quitting": _app_quit_requested,
-        "trim_memory": bool(ram_state.get("trim_electron_requested")),
-        "total_ram_mb": ram_state.get("total_ram_mb"),
+        "trim_memory": bool(total_ram_mb >= 760.0),
+        "total_ram_mb": total_ram_mb,
     }
 
 

@@ -71,6 +71,38 @@ function extractErrMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+function isHealthPatchEqual(
+  prev: SystemHealth | null,
+  patch: Record<string, unknown> | null | undefined
+): boolean {
+  if (!prev || !patch || typeof patch !== "object") return false;
+  const prevRec = prev as unknown as Record<string, unknown>;
+  for (const key of Object.keys(patch)) {
+    const nextVal = patch[key];
+    const prevVal = prevRec[key];
+    if (nextVal === prevVal) continue;
+    if (
+      nextVal &&
+      prevVal &&
+      typeof nextVal === "object" &&
+      typeof prevVal === "object" &&
+      !Array.isArray(nextVal) &&
+      !Array.isArray(prevVal)
+    ) {
+      const nObj = nextVal as Record<string, unknown>;
+      const pObj = prevVal as Record<string, unknown>;
+      const nKeys = Object.keys(nObj);
+      if (nKeys.length !== Object.keys(pObj).length) return false;
+      for (const k of nKeys) {
+        if (nObj[k] !== pObj[k]) return false;
+      }
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 export function useSoonyStore(mode: StoreMode = "full") {
   const [settings, setSettings] = useState<SoonySettings | null>(null);
   const [health, setHealth] = useState<SystemHealth | null>(null);
@@ -130,6 +162,8 @@ export function useSoonyStore(mode: StoreMode = "full") {
   // Settings serialized queue refs
   const settingsRef = useRef<SoonySettings | null>(null);
   settingsRef.current = settings;
+  const phaseRef = useRef<SoonyPhase>("standby");
+  phaseRef.current = phase;
   const activeSessionRef = useRef<string | null>(null);
   activeSessionRef.current = activeSessionId;
 
@@ -359,6 +393,7 @@ export function useSoonyStore(mode: StoreMode = "full") {
           try {
             const msg = JSON.parse(ev.data);
             if (msg.type === "phase") {
+              phaseRef.current = msg.payload.phase;
               setPhase(msg.payload.phase);
               if (msg.payload.phase === "standby") {
                 setLipSync({ level: 0, open: 0, wide: 0, round: 0 });
@@ -374,7 +409,14 @@ export function useSoonyStore(mode: StoreMode = "full") {
             } else if (msg.type === "tts_lip") {
               if (mode !== "confirm" && msg.payload) setLipSync(msg.payload);
             } else if (msg.type === "mic_level") {
-              if (mode !== "confirm") setMicLevel(msg.payload.level);
+              if (mode !== "confirm") {
+                const lvl = Number(msg.payload?.level) || 0;
+                if (phaseRef.current === "standby" && lvl < 0.04) {
+                  setMicLevel((prev) => (prev === 0 ? prev : 0));
+                } else {
+                  setMicLevel((prev) => (Math.abs(prev - lvl) < 0.01 ? prev : lvl));
+                }
+              }
             } else if (msg.type === "settings") {
               setSettings(msg.payload);
               if (mode === "full") window.soonyDesktop?.syncSettings?.(msg.payload);
@@ -446,7 +488,9 @@ export function useSoonyStore(mode: StoreMode = "full") {
             } else if (mode !== "full") {
               return;
             } else if (msg.type === "health") {
-              setHealth((prev) => ({ ...(prev || {}), ...msg.payload }));
+              setHealth((prev) =>
+                isHealthPatchEqual(prev, msg.payload) ? prev : { ...(prev || {}), ...msg.payload }
+              );
             } else if (msg.type === "log") {
               setLogs((prev) => [msg.payload, ...prev].slice(0, 300));
             } else if (msg.type === "audio_devices") {

@@ -6,6 +6,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from typing import Any
 
 import psutil
@@ -14,8 +15,9 @@ _log = logging.getLogger("soony.resource_governor")
 
 DEFAULT_MAX_CPU_PERCENT = 1.0
 DEFAULT_MAX_RAM_MB = 900.0
-SOFT_RAM_TRIM_MB = 520.0
-HARD_RAM_EVICT_MB = 760.0
+SOFT_RAM_TRIM_MB = 680.0
+HARD_RAM_EVICT_MB = 820.0
+MIN_WS_TRIM_INTERVAL_SEC = 120.0
 
 _JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION = 15
 _JOB_OBJECT_CPU_RATE_CONTROL_ENABLE = 0x1
@@ -115,12 +117,53 @@ class ResourceGovernor:
         self._trim_count = 0
         self._last_error: str | None = None
         self._last_electron_rss_mb: float = 0.0
+        self._last_ws_trim_ts: float = 0.0
+        self._burst_until: float = 0.0
+        self._mode: str = "idle_1pct"
 
-    def _ensure_job_object_locked(self) -> bool:
+    def _set_cpu_rate_locked(self, enable_cap: bool) -> bool:
+        if sys.platform != "win32" or not self._job_handle:
+            return False
+        try:
+            k32 = _load_kernel32()
+            if enable_cap:
+                rate = max(100, min(10000, int(round(self.max_cpu_percent * 100))))
+                info = _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION(
+                    ControlFlags=_JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | _JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                    CpuRate=rate,
+                )
+            else:
+                info = _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION(
+                    ControlFlags=0,
+                    CpuRate=0,
+                )
+            ok = k32.SetInformationJobObject(
+                self._job_handle,
+                _JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            )
+            if not ok:
+                err = ctypes.get_last_error()
+                self._last_error = f"SetInformationJobObject(enable={enable_cap}) failed (err={err})"
+                _log.warning(self._last_error)
+                return False
+            self._last_error = None
+            return True
+        except Exception as exc:
+            self._last_error = f"SetInformationJobObject(enable={enable_cap}) error: {exc}"
+            _log.warning(self._last_error)
+            return False
+
+    def _ensure_job_object_locked(self, apply_cap: bool = True) -> bool:
         if sys.platform != "win32":
             self._last_error = "Windows Job Object CPU cap is only supported on win32"
             return False
         if self._job_handle:
+            if apply_cap and not self._job_cap_active:
+                if not self._set_cpu_rate_locked(enable_cap=True):
+                    return False
+                self._job_cap_active = True
             return True
         try:
             k32 = _load_kernel32()
@@ -131,26 +174,16 @@ class ResourceGovernor:
                 _log.warning(self._last_error)
                 return False
 
-            rate = max(100, min(10000, int(round(self.max_cpu_percent * 100))))
-            info = _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION(
-                ControlFlags=_JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | _JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
-                CpuRate=rate,
-            )
-            ok = k32.SetInformationJobObject(
-                job,
-                _JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION,
-                ctypes.byref(info),
-                ctypes.sizeof(info),
-            )
-            if not ok:
-                err = ctypes.get_last_error()
-                k32.CloseHandle(job)
-                self._last_error = f"SetInformationJobObject failed (err={err})"
-                _log.warning(self._last_error)
-                return False
-
             self._job_handle = job
-            self._job_cap_active = True
+            if apply_cap:
+                if not self._set_cpu_rate_locked(enable_cap=True):
+                    k32.CloseHandle(job)
+                    self._job_handle = None
+                    return False
+                self._job_cap_active = True
+                self._mode = "capped"
+            else:
+                self._job_cap_active = False
             self._last_error = None
             return True
         except Exception as exc:
@@ -158,28 +191,84 @@ class ResourceGovernor:
             _log.warning(self._last_error)
             return False
 
+    def enter_active_burst(self, ttl_sec: float = 12.0) -> bool:
+        """Temporarily lifts the 1% CPU cap (<0.2ms) for responsive startup and user interaction."""
+        ttl = max(0.5, float(ttl_sec))
+        with self._lock:
+            self._burst_until = max(self._burst_until, time.monotonic() + ttl)
+            if not self._job_handle or sys.platform != "win32":
+                self._job_cap_active = False
+                self._mode = "active_burst"
+                return True
+            if self._job_cap_active or self._mode != "active_burst":
+                if not self._set_cpu_rate_locked(enable_cap=False):
+                    return False
+            self._job_cap_active = False
+            self._mode = "active_burst"
+            return True
+
+    def engage_idle_cpu_cap(self, force: bool = False) -> bool:
+        """Re-engages the strict 1% CPU hard cap once the active burst TTL has expired (or immediately if force=True)."""
+        with self._lock:
+            if not force and time.monotonic() < self._burst_until:
+                return False
+            if sys.platform != "win32" or not self._job_handle:
+                return False
+            if self._job_cap_active and self._mode == "idle_1pct":
+                return True
+            if not self._set_cpu_rate_locked(enable_cap=True):
+                return False
+            self._job_cap_active = True
+            self._mode = "idle_1pct"
+            return True
+
+    def start_adaptive_governor(self, startup_burst_sec: float = 12.0) -> bool:
+        """Attaches the backend process to the Job Object in active_burst mode so startup is instant, then auto-caps to 1% when idle."""
+        with self._lock:
+            if not self._ensure_job_object_locked(apply_cap=False):
+                return False
+            cur_pid = os.getpid()
+            if cur_pid not in self._attached_pids:
+                try:
+                    k32 = _load_kernel32()
+                    ok = k32.AssignProcessToJobObject(self._job_handle, k32.GetCurrentProcess())
+                    if not ok:
+                        err = ctypes.get_last_error()
+                        self._last_error = f"AssignProcessToJobObject(current) failed (err={err})"
+                        _log.warning(self._last_error)
+                        return False
+                    self._attached_pids.add(cur_pid)
+                except Exception as exc:
+                    self._last_error = f"AssignProcessToJobObject(current) error: {exc}"
+                    _log.warning(self._last_error)
+                    return False
+            return self.enter_active_burst(startup_burst_sec)
+
     def apply_os_cpu_hard_cap(self, attach_current: bool = True) -> bool:
         """Creates a Windows Job Object with a hard CPU rate cap and optionally attaches the current process."""
         with self._lock:
-            if not self._ensure_job_object_locked():
+            if not self._ensure_job_object_locked(apply_cap=True):
                 return False
+            self._job_cap_active = True
+            self._mode = "capped"
             if not attach_current:
                 return True
-            try:
-                k32 = _load_kernel32()
-                ok = k32.AssignProcessToJobObject(self._job_handle, k32.GetCurrentProcess())
-                if not ok:
-                    err = ctypes.get_last_error()
-                    self._last_error = f"AssignProcessToJobObject(current) failed (err={err})"
+            cur_pid = os.getpid()
+            if cur_pid not in self._attached_pids:
+                try:
+                    k32 = _load_kernel32()
+                    ok = k32.AssignProcessToJobObject(self._job_handle, k32.GetCurrentProcess())
+                    if not ok:
+                        err = ctypes.get_last_error()
+                        self._last_error = f"AssignProcessToJobObject(current) failed (err={err})"
+                        _log.warning(self._last_error)
+                        return False
+                    self._attached_pids.add(cur_pid)
+                    self._last_error = None
+                except Exception as exc:
+                    self._last_error = f"AssignProcessToJobObject(current) error: {exc}"
                     _log.warning(self._last_error)
                     return False
-                self._attached_pids.add(os.getpid())
-                self._job_cap_active = True
-                self._last_error = None
-            except Exception as exc:
-                self._last_error = f"AssignProcessToJobObject(current) error: {exc}"
-                _log.warning(self._last_error)
-                return False
 
         # Lower process priority to BELOW_NORMAL_PRIORITY_CLASS so foreground apps stay responsive.
         try:
@@ -305,7 +394,6 @@ class ResourceGovernor:
         if soft_triggered:
             gc.collect()
             self._shrink_sqlite(db)
-            _empty_working_set_win32()
             with self._lock:
                 self._trim_count += 1
 
@@ -324,8 +412,20 @@ class ResourceGovernor:
                         _log.debug("stt.unload_idle_models failed: %s", exc)
             self._evict_tts_cache(tts)
             gc.collect(2)
-            _empty_working_set_win32()
             trim_electron_requested = True
+
+        if hard_triggered or force_trim:
+            now = time.monotonic()
+            with self._lock:
+                can_ws_trim = (
+                    force_trim
+                    or self._last_ws_trim_ts <= 0.0
+                    or (now - self._last_ws_trim_ts) >= MIN_WS_TRIM_INTERVAL_SEC
+                )
+                if can_ws_trim:
+                    self._last_ws_trim_ts = now
+            if can_ws_trim:
+                _empty_working_set_win32()
 
         st = self.status(electron_rss_mb=elec_mb)
         st["trimmed"] = bool(soft_triggered)
@@ -345,12 +445,14 @@ class ResourceGovernor:
         with self._lock:
             attached = sorted(self._attached_pids)
             active = bool(self._job_cap_active)
+            mode = str(self._mode)
             trims = int(self._trim_count)
             last_err = self._last_error
         return {
             "cpu_cap_pct": self.max_cpu_percent,
             "ram_cap_mb": self.max_ram_mb,
             "job_cap_active": active,
+            "mode": mode,
             "attached_pids": attached,
             "backend_rss_mb": backend_mb,
             "electron_rss_mb": round(elec_mb, 1),

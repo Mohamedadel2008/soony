@@ -190,3 +190,68 @@ def test_health_and_electron_telemetry_expose_resource_governor_fields(monkeypat
         assert t_data["within_ram_budget"] is True
         assert "trim_memory" in t_data
         assert "total_ram_mb" in t_data
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object adaptive mode test requires win32")
+def test_adaptive_governor_dynamic_burst_and_idle_cap_switching() -> None:
+    """Proves ResourceGovernor switches dynamically between active_burst and idle_1pct on a Windows Job Object."""
+    gov = ResourceGovernor(max_cpu_percent=1.0, max_ram_mb=900.0)
+    try:
+        assert gov.apply_os_cpu_hard_cap(attach_current=False) is True
+        assert gov.enter_active_burst(ttl_sec=10.0) is True
+        st_burst = gov.status()
+        assert st_burst["mode"] == "active_burst"
+        assert st_burst["job_cap_active"] is False
+
+        # Without force=True, still inside active burst TTL -> stays active_burst
+        assert gov.engage_idle_cpu_cap(force=False) is False
+        assert gov.status()["mode"] == "active_burst"
+
+        # With force=True -> immediately re-engages 1% idle CPU cap
+        assert gov.engage_idle_cpu_cap(force=True) is True
+        st_idle = gov.status()
+        assert st_idle["mode"] == "idle_1pct"
+        assert st_idle["job_cap_active"] is True
+    finally:
+        gov.close()
+
+
+def test_soft_ram_trim_skips_empty_working_set_and_telemetry_never_attaches_electron_pids(monkeypatch) -> None:
+    """Proves soft RAM trim skips EmptyWorkingSet and POST /telemetry/electron never attaches electron_pids to Job Object."""
+    gov = ResourceGovernor(max_cpu_percent=DEFAULT_MAX_CPU_PERCENT, max_ram_mb=DEFAULT_MAX_RAM_MB)
+    ws_trim_calls: list[bool] = []
+    sqlite_cmds: list[str] = []
+
+    class _FakeDB:
+        def execute(self, sql: str) -> None:
+            sqlite_cmds.append(sql)
+
+    monkeypatch.setattr(rg_mod, "_empty_working_set_win32", lambda: ws_trim_calls.append(True))
+    monkeypatch.setattr(gov, "_read_backend_rss_mb", lambda: 260.0)
+
+    # Soft pressure: 260 + 440 = 700 MB (>= SOFT_RAM_TRIM_MB=680, < HARD_RAM_EVICT_MB=820)
+    soft = gov.enforce_ram_budget(electron_rss_mb=440.0, db=_FakeDB())
+    assert soft["trimmed"] is True
+    assert soft["evicted"] is False
+    assert "PRAGMA shrink_memory" in sqlite_cmds
+    assert ws_trim_calls == [], "EmptyWorkingSet must NOT be called during soft RAM trim"
+
+    # Verify POST /telemetry/electron does not call resource_governor.attach_pid even if electron_pids are sent
+    monkeypatch.setattr(main_mod.voice_mgr, "start", lambda _loop: None)
+    monkeypatch.setattr(main_mod.voice_mgr, "stop", lambda: None)
+    monkeypatch.setattr(main_mod.scheduler, "start", lambda: None)
+    monkeypatch.setattr(main_mod.scheduler, "stop", lambda: None)
+
+    attach_calls: list[int] = []
+    monkeypatch.setattr(main_mod.resource_governor, "attach_pid", lambda pid: attach_calls.append(pid) or True)
+
+    headers = {"X-Soony-Token": main_mod.app.state.api_token}
+    with TestClient(main_mod.app) as client:
+        res = client.post(
+            "/telemetry/electron",
+            headers=headers,
+            json={"electron_rss_mb": 215.0, "electron_pids": [999991, 999992]},
+        )
+        assert res.status_code == 200
+        assert attach_calls == [], "POST /telemetry/electron must NOT attach electron_pids to Job Object"
+

@@ -353,7 +353,7 @@ export function LogsHealthView({
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] opacity-85">
-                  <span>السقف: ≤ 1% CPU · &lt; 1 GB RAM</span>
+                  <span>≤ 1% CPU خمول · سلس عند الاستخدام · &lt; 1 GB RAM</span>
                   <span>الفعلي: {health ? `${health.total_soony_ram_mb} MB` : "..."}</span>
                 </div>
               </div>

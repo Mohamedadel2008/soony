@@ -1835,6 +1835,49 @@ async def test_v1420_strict_full_name_wake_and_anti_hallucination(
     hub.close()
 
 
+@pytest.mark.asyncio
+async def test_v1421_local_mic_control_commands_handled_without_cua(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from audio.manager import match_mic_control_command
+
+    assert match_mic_control_command("افتحي المايك") == "unmute"
+    assert match_mic_control_command("اقفلي المايك") == "mute"
+    assert match_mic_control_command("unmute mic") == "unmute"
+    assert match_mic_control_command("mute the microphone") == "mute"
+    assert should_trigger_voice_agent("افتحي المايك") is False
+    assert should_trigger_voice_agent("اقفلي المايك") is False
+
+    hub = EventHub(log_dir=tmp_path / "logs")
+    mgr = SettingsManager(data_dir=tmp_path)
+    mgr.update({"mic_muted": True})
+    db = SoonyDB(tmp_path / "mic_control.db")
+    router = LLMRouter(hub)
+    agent = ComputerUseAgent(hub=hub, router=router, safety=SafetyGate(hub))
+    vm = VoiceManager(mgr, hub, db, router, agent=agent)
+
+    async def _fail_agent(*_a, **_kw):
+        raise AssertionError("CUA screen agent must NOT be launched for local mic control commands")
+
+    monkeypatch.setattr(agent, "execute_goal", _fail_agent)
+
+    # Unmute mic locally
+    res_unmute = await vm.dispatch_direct_intent("افتحي المايك", mgr.current)
+    assert res_unmute is not None
+    assert res_unmute[1] == "soony-system" and res_unmute[2] == "mic-unmute"
+    assert mgr.current.mic_muted is False
+
+    # Mute mic locally
+    res_mute = await vm.dispatch_direct_intent("اقفلي المايك", mgr.current)
+    assert res_mute is not None
+    assert res_mute[1] == "soony-system" and res_mute[2] == "mic-mute"
+    assert mgr.current.mic_muted is True
+
+    db.close()
+    hub.close()
+
+
+
 
 
 

@@ -586,5 +586,87 @@ async def test_v1419_strict_language_lock_and_fast_budget_groq_race(
     hub.close()
 
 
+@pytest.mark.asyncio
+async def test_v1421_transient_timeout_short_cooldown_and_gemini_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import time
+    from router.llm_router import TRANSIENT_TIMEOUT_COOLDOWN_SEC
+
+    assert TRANSIENT_TIMEOUT_COOLDOWN_SEC <= 25.0
+
+    hub = EventHub()
+    router = LLMRouter(hub)
+    cfg = SoonySettings(
+        gemini_api_key="fake-key",
+        groq_api_key="",
+        openrouter_api_key="",
+        ollama_enabled=True,
+    )
+
+    # 1. Single transient timeout in generate_from_voice_clip sets a short cooldown (<= 25s, NOT 300s)
+    class _TimeoutVoiceModels:
+        async def generate_content(self, **_kwargs):
+            raise asyncio.TimeoutError()
+
+    class _TimeoutVoiceClient:
+        aio = type("Aio", (), {"models": _TimeoutVoiceModels()})()
+
+    monkeypatch.setattr(router, "_get_gemini_client", lambda _k: _TimeoutVoiceClient())
+    before = time.monotonic()
+    res_none = await router.generate_from_voice_clip(b"RIFF0000", settings=cfg)
+    assert res_none is None
+    assert router._model_cooldowns, "Expected transient timeout cooldown to be recorded"
+    for model_name, until in router._model_cooldowns.items():
+        remaining = until - before
+        assert 0.0 < remaining <= 25.0, f"Transient timeout cooldown for {model_name} too long: {remaining:.1f}s"
+        assert router._model_cooldown_reasons.get(model_name) == "timeout"
+
+    # 2. Exhausting all Gemini candidates due to transient timeouts recovers & retries Gemini instead of dropping to Ollama
+    now = time.monotonic()
+    candidates = ["gemini-3.1-flash-lite", "gemini-flash-lite-latest"]
+    for m in candidates:
+        router._model_cooldowns[m] = now + TRANSIENT_TIMEOUT_COOLDOWN_SEC
+        router._model_cooldown_reasons[m] = "timeout"
+
+    gemini_calls: list[str] = []
+    ollama_calls: list[str] = []
+
+    async def fake_call_gemini(*_a, model_name: str = "", **_kw):
+        gemini_calls.append(model_name)
+        return "أهلاً يا محمد، سوني معاك على طول!"
+
+    async def fake_call_ollama(*_a, **_kw):
+        ollama_calls.append("ollama")
+        return "Ollama fallback"
+
+    monkeypatch.setattr(router, "_call_gemini", fake_call_gemini)
+    monkeypatch.setattr(router, "_call_ollama", fake_call_ollama)
+
+    errors: list[str] = []
+    recovered_reply = await router._try_gemini_candidates(
+        candidates=candidates,
+        prompt="ازيك يا سوني",
+        system_prompt="sys",
+        history=None,
+        screen=None,
+        extra_image_bytes=None,
+        extra_image_mime=None,
+        api_key="fake-key",
+        speed_tier="fast",
+        req_timeout=10.0,
+        has_groq=False,
+        started=time.perf_counter(),
+        errors=errors,
+    )
+    assert recovered_reply is not None
+    assert recovered_reply.provider == "gemini"
+    assert gemini_calls, "Expected transient-timeout recovery to retry Gemini"
+    assert ollama_calls == [], "Must NOT drop to Ollama when only transient timeouts blocked Gemini"
+    hub.close()
+
+
+
 
 

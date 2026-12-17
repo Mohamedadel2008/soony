@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import {
   AudioWaveform,
   Camera,
@@ -49,7 +49,7 @@ interface Props {
   onShowToast?: (msg: string) => void;
 }
 
-export function OrbHeroCard({
+export const OrbHeroCard = memo(function OrbHeroCard({
   settings,
   health,
   phase,
@@ -185,7 +185,9 @@ export function OrbHeroCard({
             return (
               <span
                 key={idx}
-                className={`w-[2.5px] rounded-full transition-all duration-150 ${
+                className={`w-[2.5px] rounded-full ${
+                  active ? "transition-[height,opacity] duration-150" : ""
+                } ${
                   phase === "listening" || phase === "speaking" ? "soony-wave-bar" : ""
                 }`}
                 style={{
@@ -433,4 +435,4 @@ export function OrbHeroCard({
       )}
     </section>
   );
-}
+});

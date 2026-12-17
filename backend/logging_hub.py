@@ -282,6 +282,7 @@ class EventHub:
             "cpu_cap_pct": gov_status.get("cpu_cap_pct", 1.0),
             "ram_cap_mb": gov_status.get("ram_cap_mb", 900.0),
             "job_cap_active": bool(gov_status.get("job_cap_active", False)),
+            "governor_mode": gov_status.get("mode", "idle_1pct"),
             "within_ram_budget": bool(gov_status.get("within_ram_budget", total_app_ram_mb < 1024.0)),
             "backend_cpu_pct": round(self._process.cpu_percent(interval=None), 1),
             "system_cpu_pct": round(psutil.cpu_percent(interval=None), 1),

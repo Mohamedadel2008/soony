@@ -17,13 +17,12 @@ const crypto = require("crypto");
 const fs = require("fs");
 const { spawn } = require("child_process");
 
-// Enforce strict memory and raster caps to keep total Soony RAM well below 1 GB and CPU <= 1%
-app.commandLine.appendSwitch("js-flags", "--max-old-space-size=80");
-app.commandLine.appendSwitch("renderer-process-limit", "1");
-app.commandLine.appendSwitch("num-raster-threads", "1");
-app.commandLine.appendSwitch("disk-cache-size", "10485760");
-app.commandLine.appendSwitch("media-cache-size", "4194304");
-app.commandLine.appendSwitch("enable-low-end-device-mode");
+// Balanced memory and raster settings: smooth GPU compositing while keeping total Soony RAM < 1 GB
+app.commandLine.appendSwitch("js-flags", "--max-old-space-size=256");
+app.commandLine.appendSwitch("renderer-process-limit", "2");
+app.commandLine.appendSwitch("num-raster-threads", "2");
+app.commandLine.appendSwitch("disk-cache-size", "20971520");
+app.commandLine.appendSwitch("media-cache-size", "8388608");
 app.commandLine.appendSwitch("disable-gpu-shader-disk-cache");
 app.commandLine.appendSwitch("proxy-bypass-list", "127.0.0.1;localhost;<local>");
 
@@ -1115,19 +1114,22 @@ if (!gotLock) {
       }
     }, 4500);
 
-    // Report true Electron combined RAM working set & PIDs every 15 seconds
+    // Report Electron combined RAM working set every 15 seconds (never lock Electron/GPU into 1% CPU cap)
+    let lastCacheClearAt = 0;
+    const CACHE_CLEAR_COOLDOWN_MS = 120000;
     telemetryTimer = setInterval(() => {
       const metrics = app.getAppMetrics();
       const totalKb = metrics.reduce((acc, m) => acc + (m.memory?.workingSetSize || 0), 0);
       const totalMb = Math.round((totalKb / 1024) * 10) / 10;
-      const electronPids = Array.from(
-        new Set([process.pid, ...metrics.map((m) => m.pid).filter(Boolean)])
-      );
       apiRequest("POST", "/telemetry/electron", {
         electron_rss_mb: totalMb,
-        electron_pids: electronPids,
       }).then((res) => {
-        if (totalMb >= 550 || (res && res.data && res.data.trim_memory === true)) {
+        const now = Date.now();
+        if (
+          (totalMb >= 740 || (res && res.data && res.data.trim_memory === true)) &&
+          now - lastCacheClearAt >= CACHE_CLEAR_COOLDOWN_MS
+        ) {
+          lastCacheClearAt = now;
           for (const win of BrowserWindow.getAllWindows()) {
             try {
               if (!win.isDestroyed() && win.webContents?.session) {

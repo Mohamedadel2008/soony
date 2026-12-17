@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import soonyOrbImg from "../../assets/soony-icon.png";
 import type { SoonyPhase, TtsLipState } from "../types";
 
@@ -17,7 +17,7 @@ interface Props {
 
 const DEFAULT_LIP: TtsLipState = { level: 0, open: 0, wide: 0, round: 0 };
 
-export function SoonyAvatar3D({
+export const SoonyAvatar3D = memo(function SoonyAvatar3D({
   phase,
   micLevel,
   lipSync = DEFAULT_LIP,
@@ -27,7 +27,19 @@ export function SoonyAvatar3D({
   sizeClass,
 }: Props) {
   const [tilt, setTilt] = useState({ x: 0, y: 0 });
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const pendingTiltRef = useRef<{ x: number; y: number } | null>(null);
+  const rafRef = useRef<number | null>(null);
   const isJsdom = typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent || "");
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, []);
 
   const dimCls = sizeClass || (compact ? "w-10 h-10" : "w-28 h-28");
 
@@ -66,16 +78,15 @@ export function SoonyAvatar3D({
         transition: "transform 140ms ease-out",
       }}
     >
-      {/* Layer 1: Multi-layered warm breathing ambient halo */}
+      {/* Layer 1: Multi-layered warm breathing ambient halo (zero blur repaint) */}
       <span
         aria-hidden="true"
         className={`absolute inset-0 rounded-full pointer-events-none ${active ? "animate-orb-breathe" : ""}`}
         style={{
           background:
-            "radial-gradient(circle, rgba(255, 128, 32, 0.52) 0%, rgba(255, 84, 0, 0.22) 52%, transparent 76%)",
+            "radial-gradient(circle, rgba(255, 128, 32, 0.44) 0%, rgba(255, 92, 0, 0.22) 38%, rgba(255, 84, 0, 0.08) 62%, transparent 78%)",
           opacity: outerAuraOpacity,
-          transform: `scale(${(compact ? 1.18 : 1.32 + reactiveLevel * 0.14).toFixed(3)})`,
-          filter: compact ? "blur(3px)" : "blur(8px)",
+          transform: `scale(${(compact ? 1.24 : 1.38 + reactiveLevel * 0.14).toFixed(3)})`,
         }}
       />
 
@@ -147,13 +158,37 @@ export function SoonyAvatar3D({
   );
 
   const handleMove = (clientX: number, clientY: number, rect: DOMRect) => {
+    const prev = lastPointerRef.current;
+    if (prev && Math.abs(clientX - prev.x) < 2 && Math.abs(clientY - prev.y) < 2) {
+      return;
+    }
+    lastPointerRef.current = { x: clientX, y: clientY };
     const nx = ((clientX - rect.left) / Math.max(1, rect.width) - 0.5) * 2;
     const ny = ((clientY - rect.top) / Math.max(1, rect.height) - 0.5) * 2;
-    setTilt({ x: nx, y: ny });
+    pendingTiltRef.current = { x: nx, y: ny };
+
+    if (typeof requestAnimationFrame !== "function") {
+      setTilt(pendingTiltRef.current);
+      return;
+    }
+    if (rafRef.current === null) {
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        if (pendingTiltRef.current) {
+          setTilt(pendingTiltRef.current);
+        }
+      });
+    }
   };
 
   const handleLeave = () => {
-    setTilt({ x: 0, y: 0 });
+    lastPointerRef.current = null;
+    pendingTiltRef.current = null;
+    if (rafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    setTilt((cur) => (cur.x === 0 && cur.y === 0 ? cur : { x: 0, y: 0 }));
   };
 
   if (!onClick) {
@@ -181,4 +216,4 @@ export function SoonyAvatar3D({
       {body}
     </button>
   );
-}
+});
