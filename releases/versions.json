@@ -1,5 +1,12 @@
 [
   {
+    "version": "v1.4.22",
+    "message": "chore(soony): incremental update and release",
+    "details": "",
+    "source_zip": "releases/soony-src-v1.4.22.zip",
+    "created_at": "2026-12-18T00:10:00.812238+02:00"
+  },
+  {
     "version": "v1.4.19",
     "message": "release(soony): v1.4.19 zero-leak TTS, instant wake, sub-5s multilang brain, 100 cloud codes, logo UI",
     "details": "",
