@@ -1874,7 +1874,10 @@ async def test_v1417_cua_grounded_honesty_guards(
     monkeypatch.setattr("agent.cua.web_search_and_fact_check", empty_ws)
     srch_msg = await agent2._run_single_step("chrome_google_search", {"query": "Soony benchmark"}, cfg)
     assert agent2._last_research_text == ""
-    assert "تعذر استخلاص ملخص نصي مؤكد" in srch_msg
+    assert (
+        "could not extract a verified text summary" in srch_msg
+        or "تعذر استخلاص ملخص نصي مؤكد" in srch_msg
+    )
 
     hub.close()
 

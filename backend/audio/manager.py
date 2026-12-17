@@ -45,7 +45,7 @@ from audio.stt import (
     float32_to_wav_bytes,
     preprocess_speech_audio,
 )
-from audio.tts import TTSEngine, _strip_ai_instructions_for_speech
+from audio.tts import TTSEngine, _strip_ai_instructions_for_speech, detect_speech_language
 from audio.vad import SileroVadONNX, compute_aec_human_speech, subtract_speaker_echo
 from audio.wake_word import LocalWakeWordDetector
 from config import SettingsManager
@@ -69,6 +69,202 @@ from vision.privacy import check_screen_privacy
 from workspace.memory_engine import extract_explicit_memory_from_prompt
 from workspace.routines import activate_routine
 from workspace.scheduler import parse_natural_due_at
+
+def _localized_voice_msg(lang: str, key: str, **kwargs: Any) -> str:
+    """Returns a short natural system/status message matching the speaker's detected language."""
+    lc = (lang or "ar").lower()
+    if lc not in {"ar", "en", "fr", "es", "de", "it", "tr", "ru", "ja", "ko", "zh"}:
+        lc = "en"
+    user_name = str(kwargs.get("user_name") or "").strip()
+    target = str(kwargs.get("target") or "").strip()
+    reason = str(kwargs.get("reason") or "").strip()
+    templates: dict[str, dict[str, str]] = {
+        "retry": {
+            "ar": "معلش مسمعتكش بوضوح، ممكن تقولها تاني؟",
+            "en": "Sorry, I couldn't hear you clearly — could you say that once more?",
+            "fr": "Désolée, je ne t'ai pas bien entendue — tu peux répéter ?",
+            "es": "Perdón, no te escuché bien — ¿puedes repetirlo?",
+            "de": "Entschuldigung, ich habe dich nicht klar verstanden — kannst du das wiederholen?",
+            "it": "Scusa, non ti ho sentito bene — puoi ripeterlo?",
+            "tr": "Kusura bakma, seni net duyamadım — tekrar söyler misin?",
+            "ru": "Извини, я плохо расслышала — можешь повторить?",
+            "ja": "すみません、よく聞き取れませんでした。もう一度言ってもらえますか？",
+            "ko": "죄송해요, 잘 못 들었어요. 다시 한번 말씀해 주시겠어요?",
+            "zh": "不好意思，我没听清，能再说一遍吗？",
+        },
+        "retry_toast": {
+            "ar": "مسمعتكش بوضوح — جرب تقولي تاني",
+            "en": "I couldn't hear you clearly — please try again",
+            "fr": "Je n'ai pas bien entendu — réessaie",
+            "es": "No te escuché bien — inténtalo de nuevo",
+            "de": "Nicht klar verstanden — bitte erneut versuchen",
+            "it": "Non ho sentito bene — riprova",
+            "tr": "Net duyamadım — lütfen tekrar dene",
+            "ru": "Плохо слышно — попробуй ещё раз",
+            "ja": "よく聞き取れませんでした — もう一度お試しください",
+            "ko": "잘 안 들렸어요 — 다시 시도해 주세요",
+            "zh": "没听清 — 请再试一次",
+        },
+        "listen_again": {
+            "ar": "قولي تاني...",
+            "en": "Say that again...",
+            "fr": "Je t'écoute...",
+            "es": "Dime de nuevo...",
+            "de": "Sag es nochmal...",
+            "it": "Dimmi pure...",
+            "tr": "Tekrar söyle...",
+            "ru": "Повтори, пожалуйста...",
+            "ja": "もう一度どうぞ...",
+            "ko": "다시 말씀해 주세요...",
+            "zh": "请再说一遍...",
+        },
+        "thinking": {
+            "ar": "جاري الفهم والرد...",
+            "en": "Thinking...",
+            "fr": "Réflexion...",
+            "es": "Pensando...",
+            "de": "Denke nach...",
+            "it": "Sto pensando...",
+            "tr": "Düşünüyorum...",
+            "ru": "Думаю...",
+            "ja": "考えています...",
+            "ko": "생각 중...",
+            "zh": "思考中...",
+        },
+        "app_quit": {
+            "ar": f"حاضر يا {user_name}، بقفل تطبيق سوني بالكامل دلوقتي. مع السلامة!" if user_name else "حاضر، بقفل تطبيق سوني بالكامل دلوقتي. مع السلامة!",
+            "en": "Got it, closing Soony completely now. Goodbye!",
+            "fr": "Compris, je ferme Soony complètement maintenant. À bientôt !",
+            "es": "Entendido, cierro Soony por completo ahora. ¡Hasta luego!",
+            "de": "Verstanden, ich schließe Soony jetzt komplett. Tschüss!",
+            "it": "Capito, chiudo Soony completamente adesso. A presto!",
+            "tr": "Tamam, Soony'yi tamamen kapatıyorum. Görüşürüz!",
+            "ru": "Поняла, полностью закрываю Soony. До встречи!",
+            "ja": "わかりました、Soonyを完全に終了します。またね！",
+            "ko": "알겠어요, Soony를 완전히 종료할게요. 안녕히 계세요!",
+            "zh": "好的，现在完全关闭 Soony。再见！",
+        },
+        "app_quit_spoken": {
+            "ar": "حاضر، بقفل سوني دلوقتي.",
+            "en": "Got it, closing Soony now.",
+            "fr": "Compris, je ferme Soony maintenant.",
+            "es": "Entendido, cierro Soony ahora.",
+            "de": "Verstanden, ich schließe Soony jetzt.",
+            "it": "Capito, chiudo Soony adesso.",
+            "tr": "Tamam, Soony'yi kapatıyorum.",
+            "ru": "Поняла, закрываю Soony.",
+            "ja": "わかりました、Soonyを終了します。",
+            "ko": "알겠어요, Soony를 종료할게요.",
+            "zh": "好的，正在关闭 Soony。",
+        },
+        "stopped": {
+            "ar": "حاضر، وقفت الصوت والطلب حالياً.",
+            "en": "Got it, stopped speaking and cancelled the current request.",
+            "fr": "Compris, j'ai arrêté et annulé la demande en cours.",
+            "es": "Entendido, detuve la voz y cancelé la solicitud actual.",
+            "de": "Verstanden, ich habe angehalten und die aktuelle Anfrage abgebrochen.",
+            "it": "Capito, ho fermato la voce e annullato la richiesta.",
+            "tr": "Tamam, sesi durdurdum ve isteği iptal ettim.",
+            "ru": "Поняла, остановила озвучку и отменила текущий запрос.",
+            "ja": "わかりました、音声と現在のリクエストを停止しました。",
+            "ko": "알겠어요, 음성과 현재 요청을 멈췄어요.",
+            "zh": "好的，已停止语音并取消当前请求。",
+        },
+        "camera_incognito": {
+            "ar": "الوضع الخفي شغال دلوقتي — مقدرش أفتح الكاميرا لحماية خصوصيتك.",
+            "en": "Incognito mode is active — I can't open the camera to protect your privacy.",
+            "fr": "Le mode incognito est actif — je ne peux pas ouvrir la caméra pour protéger ta vie privée.",
+            "es": "El modo incógnito está activo — no puedo abrir la cámara para proteger tu privacidad.",
+            "de": "Der Inkognito-Modus ist aktiv — ich kann die Kamera zum Schutz deiner Privatsphäre nicht öffnen.",
+            "it": "La modalità incognito è attiva — non posso aprire la fotocamera per proteggere la tua privacy.",
+            "tr": "Gizli mod açık — gizliliğini korumak için kamerayı açamıyorum.",
+            "ru": "Включён режим инкогнито — я не могу открыть камеру ради твоей конфиденциальности.",
+            "ja": "シークレットモードが有効なため、プライバシー保護のためカメラを開けません。",
+            "ko": "시크릿 모드가 켜져 있어서 개인정보 보호를 위해 카메라를 열 수 없어요.",
+            "zh": "隐身模式已开启，为保护隐私无法打开摄像头。",
+        },
+        "camera_unavailable": {
+            "ar": "ملقيتش كاميرا متاحة أو الكاميرا مشغولة ببرنامج تاني دلوقتي.",
+            "en": "No camera is available right now, or another app is using it.",
+            "fr": "Aucune caméra n'est disponible ou une autre application l'utilise.",
+            "es": "No hay cámara disponible o otra aplicación la está usando.",
+            "de": "Keine Kamera verfügbar oder sie wird gerade von einer anderen App verwendet.",
+            "it": "Nessuna fotocamera disponibile o è usata da un'altra app.",
+            "tr": "Kullanılabilir kamera yok veya başka bir uygulama kullanıyor.",
+            "ru": "Камера недоступна или занята другим приложением.",
+            "ja": "利用可能なカメラが見つからないか、他のアプリが使用中です。",
+            "ko": "사용 가능한 카메라가 없거나 다른 앱에서 사용 중이에요.",
+            "zh": "没有可用的摄像头，或者正被其他应用占用。",
+        },
+        "agent_started": {
+            "ar": f"تمام يا {user_name}، بدأت أنفذ طلبك قدامك على الشاشة وهقولك النتيجة الحقيقية أول ما يخلص." if user_name else "تمام، بدأت أنفذ طلبك قدامك على الشاشة وهقولك النتيجة أول ما يخلص.",
+            "en": "Got it, I'm running your request on screen right now and I'll tell you as soon as it's done.",
+            "fr": "C'est parti, j'exécute ta demande à l'écran et je te préviens dès que c'est fini.",
+            "es": "Listo, estoy ejecutando tu solicitud en pantalla y te aviso en cuanto termine.",
+            "de": "Alles klar, ich führe deine Aufgabe jetzt auf dem Bildschirm aus und melde mich, sobald sie fertig ist.",
+            "it": "Perfetto, sto eseguendo la tua richiesta sullo schermo e ti avviso appena finisce.",
+            "tr": "Tamam, isteğini ekranda hemen yapıyorum, bitince haber vereceğim.",
+            "ru": "Хорошо, выполняю твой запрос прямо на экране и сразу сообщу результат.",
+            "ja": "わかりました、画面上で実行しています。終わったらすぐお知らせします。",
+            "ko": "알겠어요, 화면에서 바로 실행하고 끝나면 알려드릴게요.",
+            "zh": "好的，我正在屏幕上执行你的请求，完成后马上告诉你。",
+        },
+        "agent_done": {
+            "ar": "خلصتلك المهمة قدامك على الشاشة أهو!",
+            "en": "All done! I finished the task on your screen.",
+            "fr": "C'est fait ! J'ai terminé la tâche à l'écran.",
+            "es": "¡Listo! Terminé la tarea en tu pantalla.",
+            "de": "Fertig! Ich habe die Aufgabe auf deinem Bildschirm abgeschlossen.",
+            "it": "Fatto! Ho completato l'attività sullo schermo.",
+            "tr": "Tamamlandı! Görevi ekranında bitirdim.",
+            "ru": "Готово! Я выполнила задачу на экране.",
+            "ja": "完了しました！画面上のタスクを終えました。",
+            "ko": "완료했어요! 화면에서 작업을 마쳤습니다.",
+            "zh": "完成了！我已经在屏幕上完成了任务。",
+        },
+        "agent_failed": {
+            "ar": f"معرفتش أكمل المهمة دي، السبب إن {reason[:120]}" if reason else "معرفتش أكمل المهمة دي.",
+            "en": f"I couldn't finish that task: {reason[:120]}" if reason else "I couldn't finish that task.",
+            "fr": f"Je n'ai pas pu terminer cette tâche : {reason[:120]}" if reason else "Je n'ai pas pu terminer cette tâche.",
+            "es": f"No pude completar esa tarea: {reason[:120]}" if reason else "No pude completar esa tarea.",
+            "de": f"Ich konnte die Aufgabe nicht abschließen: {reason[:120]}" if reason else "Ich konnte die Aufgabe nicht abschließen.",
+            "it": f"Non sono riuscita a completare l'attività: {reason[:120]}" if reason else "Non sono riuscita a completare l'attività.",
+            "tr": f"Bu görevi tamamlayamadım: {reason[:120]}" if reason else "Bu görevi tamamlayamadım.",
+            "ru": f"Не получилось завершить задачу: {reason[:120]}" if reason else "Не получилось завершить задачу.",
+            "ja": f"タスクを完了できませんでした: {reason[:120]}" if reason else "タスクを完了できませんでした。",
+            "ko": f"작업을 완료하지 못했어요: {reason[:120]}" if reason else "작업을 완료하지 못했어요.",
+            "zh": f"无法完成该任务：{reason[:120]}" if reason else "无法完成该任务。",
+        },
+        "agent_confirm": {
+            "ar": f"حاضر يا {user_name}، طالع لك نافذة التأكيد لتنفيذ {target}." if user_name else f"حاضر، طالع لك نافذة التأكيد لتنفيذ {target}.",
+            "en": f"Please confirm on screen to run {target}.",
+            "fr": f"Confirme à l'écran pour exécuter {target}.",
+            "es": f"Confirma en pantalla para ejecutar {target}.",
+            "de": f"Bitte auf dem Bildschirm bestätigen, um {target} auszuführen.",
+            "it": f"Conferma sullo schermo per eseguire {target}.",
+            "tr": f"{target} işlemini çalıştırmak için ekrandan onayla.",
+            "ru": f"Подтверди на экране запуск: {target}.",
+            "ja": f"{target} を実行するには画面で確認してください。",
+            "ko": f"{target} 실행을 화면에서 확인해 주세요.",
+            "zh": f"请在屏幕上确认以执行 {target}。",
+        },
+        "clarification_cancelled": {
+            "ar": "تم إلغاء الطلب.",
+            "en": "Request cancelled.",
+            "fr": "Demande annulée.",
+            "es": "Solicitud cancelada.",
+            "de": "Anfrage abgebrochen.",
+            "it": "Richiesta annullata.",
+            "tr": "İstek iptal edildi.",
+            "ru": "Запрос отменён.",
+            "ja": "リクエストをキャンセルしました。",
+            "ko": "요청이 취소되었어요.",
+            "zh": "请求已取消。",
+        },
+    }
+    bucket = templates.get(key) or {}
+    return bucket.get(lc) or bucket.get("en") or bucket.get("ar") or ""
+
 
 _ARABIC_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670]")
 
@@ -1476,7 +1672,8 @@ class VoiceManager:
                     break
 
     _CONFIRMED_WAKE_RE = re.compile(
-        r"(?:سوني|صوني|سواني|صواني|سونه|سونة|سونا|صونا|ياسوني|ياصوني|soony|sony|sooni|soonie|suni)",
+        r"(?:سوني|صوني|سني|صني|سنى|سون|ثوني|زوني|سواني|صواني|سونه|سونة|سونا|صونا|ياسوني|ياصوني|"
+        r"soony|sony|sunny|sooni|soonie|suni|soney|soni)",
         flags=re.I,
     )
 
@@ -1506,31 +1703,40 @@ class VoiceManager:
         return " ".join(seg.text.strip() for seg in segments if getattr(seg, "text", "").strip()).strip()
 
     def _confirm_wake_utterance(self, clip_f32: np.ndarray, hit_lang: str, settings: Any) -> bool:
-        """Confirms a Vosk/OWW wake candidate via local faster-whisper so background Arabic TV/Quran never falsely wakes Soony."""
-        if clip_f32.size < int(self.SAMPLE_RATE * 0.25):
-            return True
-        model_id = str(getattr(settings, "offline_stt_model", "base") or "base").strip()
-        already_loaded = self.stt._whisper_model is not None
-        if not already_loaded and not self.stt.is_whisper_ready(model_id):
+        """Accepts Vosk/CustomWake immediately in normal room mode; uses fast 1.1s fail-open Whisper gate only in noisy_room_mode."""
+        if clip_f32.size < int(self.SAMPLE_RATE * 0.20):
             return True
 
         flat = np.asarray(clip_f32, dtype=np.float32).flatten()
         flat = flat - float(np.mean(flat))
         peak = float(np.max(np.abs(flat))) if flat.size else 0.0
-        if peak < 0.008:
+        if peak < 0.005:
             return False
+
+        # In normal room mode, trust Vosk/CustomWake + human voice energy immediately without blocking CPU Whisper
+        noisy_mode = bool(getattr(settings, "noisy_room_mode", False))
+        if not noisy_mode:
+            return True
+
+        model_id = str(getattr(settings, "offline_stt_model", "base") or "base").strip()
+        already_loaded = self.stt._whisper_model is not None
+        if not already_loaded and not self.stt.is_whisper_ready(model_id):
+            return True
+
         if peak < 0.7:
             flat = np.clip(flat * min(18.0, 0.7 / max(peak, 1e-4)), -1.0, 1.0)
 
-        timeout_sec = 2.8 if already_loaded else 4.5
         try:
             fut = self._wake_confirm_exec.submit(
                 self._run_whisper_wake_check_sync, flat, hit_lang, model_id
             )
-            transcript = fut.result(timeout=timeout_sec)
+            transcript = fut.result(timeout=1.1)
+        except concurrent.futures.TimeoutError:
+            self.hub.log("system", "wake", "مهلة تأكيد النداء السريعة انتهت — قبول النداء فوراً")
+            return True
         except Exception as exc:
-            self.hub.log("system", "wake", f"تجاهل تنبيه غير مؤكد ({type(exc).__name__}: {exc})")
-            return False
+            self.hub.log("system", "wake", f"تخطي تأكيد النداء وقبول فوري ({type(exc).__name__}: {exc})")
+            return True
 
         norm = _normalize_ar(transcript)
         if norm and self._CONFIRMED_WAKE_RE.search(norm):
@@ -1546,10 +1752,20 @@ class VoiceManager:
         self.wake.reset()
         self.custom_wake.reset()
         if not self._confirm_wake_utterance(ring_clip, hit_lang, settings):
-            self._false_wake_cooldown_until = time.monotonic() + 1.5
+            self._false_wake_cooldown_until = time.monotonic() + 0.35
             wake_ring.clear()
             return False
         wake_ring.clear()
+        if self._is_agent_busy():
+            # Gracefully interrupt active background agent when user explicitly calls "سوني"
+            if self.agent and self.agent.is_running:
+                self.agent.cancel()
+            self._agent_task_active = False
+            self.tts.stop_speaking()
+            self.hub.log("system", "wake", "تمت مقاطعة المهمة الجارية بنداء «سوني» للاستماع لك فوراً")
+        elif self.tts.is_speaking:
+            self._barge_in_triggered = True
+            self.tts.stop_speaking()
         self.hub.log("ai", "wake", "تم سماع كلمة التنبيه: سوني")
         self._safe_run_conversation_session(wake_lang=hit_lang)
         return True
@@ -1567,8 +1783,12 @@ class VoiceManager:
             settings = self.settings_mgr.current
             if self._manual_wake_event.is_set():
                 self._manual_wake_event.clear()
-                if not self._is_agent_busy():
-                    self._safe_run_conversation_session()
+                if self._is_agent_busy():
+                    if self.agent and self.agent.is_running:
+                        self.agent.cancel()
+                    self._agent_task_active = False
+                    self.tts.stop_speaking()
+                self._safe_run_conversation_session()
                 speech_hangover = 0
                 was_active = False
                 hp_state = [0.0, 0.0]
@@ -1583,7 +1803,6 @@ class VoiceManager:
 
             if (
                 settings.mic_muted
-                or self._is_agent_busy()
                 or time.monotonic() < max(self._post_task_wake_cooldown, self._false_wake_cooldown_until)
             ):
                 if settings.mic_muted:
@@ -1600,7 +1819,7 @@ class VoiceManager:
 
             raw_dc_zero = frame - float(np.mean(frame))
             raw_rms = self._compute_rms(raw_dc_zero, settings.mic_gain)
-            above_idle_gate = was_active or speech_hangover > 0 or raw_rms > max(0.0022, self._noise_floor * 2.5)
+            above_idle_gate = was_active or speech_hangover > 0 or raw_rms > max(0.0014, self._noise_floor * 1.8)
             hp_frame = self._highpass_75hz(frame, hp_state) if above_idle_gate else raw_dc_zero
             rms = self._compute_rms(hp_frame, settings.mic_gain) if above_idle_gate else raw_rms
             self._emit_mic_level(min(1.0, (rms * 14.0) ** 0.72))
@@ -1619,8 +1838,8 @@ class VoiceManager:
 
             if settings.wake_mode in {"both", "voice"} and (self.wake.is_ready or self.custom_wake.is_ready):
                 sens = max(0.15, min(0.98, settings.wake_sensitivity))
-                gate_mult = (1.28 if settings.noisy_room_mode else 1.06) * (1.22 - sens * 0.24)
-                speech_gate = max(0.00040, self._noise_floor * gate_mult)
+                gate_mult = (1.24 if settings.noisy_room_mode else 1.02) * (1.20 - sens * 0.24)
+                speech_gate = max(0.00035, self._noise_floor * gate_mult)
 
                 def _to_vosk_pcm(raw_f: np.ndarray, env: float) -> bytes:
                     agc = min(42.0, max(1.0, 0.18 / max(env, self._noise_floor * 1.8, 0.0018)))
@@ -1648,10 +1867,10 @@ class VoiceManager:
                     else 0.0
                 )
                 voiced = (
-                    (vad_prob >= 0.40)
-                    or (rms > max(speech_gate * 5.0, 0.007) and vad_prob >= 0.18)
+                    (vad_prob >= 0.30)
+                    or (rms > max(speech_gate * 4.0, 0.005) and vad_prob >= 0.15)
                     if self.vad.is_ready
-                    else (rms > speech_gate * 1.8)
+                    else (rms > speech_gate * 1.5)
                 )
 
                 if voiced:
@@ -1982,19 +2201,20 @@ class VoiceManager:
             sample_rate=self.SAMPLE_RATE,
             noisy_room=bool(settings.noisy_room_mode),
         )
+        wake_lang = getattr(self.wake, "last_wake_language", "ar") or "ar"
         clip_rms = float(np.sqrt(float(np.mean(cleaned_audio * cleaned_audio)) + 1e-12)) if cleaned_audio.size else 0.0
         if not has_speech or clip_rms < 0.0055 or self._cancel_turn.is_set():
             if not has_speech and is_retry_hint:
-                self.hub.broadcast("toast", {"kind": "warn", "text": "مسمعتكش بوضوح — جرب تقولي تاني"})
+                self.hub.broadcast("toast", {"kind": "warn", "text": _localized_voice_msg(wake_lang, "retry_toast")})
             if not self._is_agent_busy():
                 self.hub.set_phase("standby")
             return False
 
-        self.hub.set_phase("thinking", "جاري الفهم والرد...")
+        self.hub.set_phase("thinking", _localized_voice_msg(wake_lang, "thinking"))
 
         wav_bytes = float32_to_wav_bytes(cleaned_audio, sample_rate=self.SAMPLE_RATE)
 
-        # Capture screen concurrently while preparing request
+        # Capture screen concurrently with a hard 0.45s ceiling so thinking latency stays <5s
         def _cap_screen():
             priv = check_screen_privacy(settings)
             if priv.allowed:
@@ -2004,24 +2224,31 @@ class VoiceManager:
                 )
             return priv, None
 
-        privacy_task = asyncio.to_thread(_cap_screen)
+        privacy_task = asyncio.create_task(asyncio.to_thread(_cap_screen))
         existing_sid = self._active_voice_session_id
         pre_history = [] if (settings.incognito or not existing_sid) else self.db.get_messages(existing_sid, limit=8)
         memories = [] if settings.incognito else self.db.list_memories(limit=12)
 
-        privacy, snapshot = await privacy_task
+        try:
+            privacy, snapshot = await asyncio.wait_for(asyncio.shield(privacy_task), timeout=0.45)
+        except asyncio.TimeoutError:
+            privacy = check_screen_privacy(settings)
+            snapshot = None
         if self._cancel_turn.is_set():
             return False
         if snapshot is None and not settings.incognito and not settings.screen_awareness:
             try:
                 priv_retry = check_screen_privacy(settings, force_screen=True)
                 if priv_retry.allowed:
-                    snapshot = await asyncio.to_thread(
-                        capture_active_screen,
-                        active_process=priv_retry.active_process,
-                        window_title=priv_retry.window_title,
+                    snapshot = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            capture_active_screen,
+                            active_process=priv_retry.active_process,
+                            window_title=priv_retry.window_title,
+                        ),
+                        timeout=0.45,
                     )
-            except TypeError:
+            except (TypeError, asyncio.TimeoutError):
                 pass
         if not privacy.allowed and settings.screen_awareness and "حماية الخصوصية" in privacy.reason:
             self.hub.log("warn", "privacy", privacy.reason)
@@ -2069,11 +2296,12 @@ class VoiceManager:
                 and not self._cancel_turn.is_set()
             ):
                 self._voice_retry_prompted = True
-                wants_english = getattr(self.wake, "last_wake_language", "ar") == "en"
-                if wants_english:
-                    retry_line = "Sorry, I couldn't hear you clearly — could you say that once more?"
-                else:
-                    retry_line = "معلش مسمعتكش بوضوح، ممكن تقولها تاني؟"
+                retry_lang = (
+                    detect_speech_language(transcript)
+                    if (transcript or "").strip()
+                    else (getattr(self.wake, "last_wake_language", "ar") or "ar")
+                )
+                retry_line = _localized_voice_msg(retry_lang, "retry")
                 if not self._cancel_turn.is_set():
                     try:
                         if not settings.incognito:
@@ -2114,29 +2342,32 @@ class VoiceManager:
                         self.hub.log("warn", "audio", f"تعذر حفظ رسالة إعادة المحاولة الصوتية: {exc}")
                 if getattr(settings, "voice_reply_enabled", False) and not self._cancel_turn.is_set():
                     try:
-                        self.hub.set_phase("speaking", "مسمعتكش بوضوح...")
+                        self.hub.set_phase("speaking", retry_line[:60])
                         await self.tts.speak(retry_line, settings)
                     except Exception as exc:
                         self.hub.log("warn", "audio", f"تعذر نطق رسالة إعادة المحاولة الصوتية: {exc}")
                     finally:
                         self._drain_frames()
                 if not self._is_agent_busy():
-                    self.hub.set_phase("listening", "قولي تاني...")
+                    self.hub.set_phase("listening", _localized_voice_msg(retry_lang, "listen_again"))
                 del cleaned_audio, wav_bytes, snapshot
                 return True
             if is_retry_hint and not self._voice_retry_prompted:
-                self.hub.log("warn", "stt", "الصوت مكانش واضح — جرب تقولي تاني")
-                self.hub.broadcast("toast", {"kind": "warn", "text": "مسمعتكش بوضوح — جرب تقولي تاني"})
+                toast_msg = _localized_voice_msg(wake_lang, "retry_toast")
+                self.hub.log("warn", "stt", toast_msg)
+                self.hub.broadcast("toast", {"kind": "warn", "text": toast_msg})
             if not self._is_agent_busy():
                 self.hub.set_phase("standby")
             del cleaned_audio, wav_bytes, snapshot
             return False
 
+        turn_lang = detect_speech_language(transcript)
         self.hub.log("ai", "stt", f"أنت قلت: «{transcript}»")
         if is_app_quit_command(transcript):
             if self.agent and self.agent.is_running:
                 self.agent.cancel()
-            farewell = f"حاضر يا {settings.user_name}، بقفل تطبيق سوني بالكامل دلوقتي. مع السلامة!"
+            farewell = _localized_voice_msg(turn_lang, "app_quit", user_name=settings.user_name)
+            spoken_farewell = _localized_voice_msg(turn_lang, "app_quit_spoken")
             if not settings.incognito:
                 try:
                     sid = self._active_voice_session_id or self.db.get_or_create_default_session()["id"]
@@ -2157,8 +2388,8 @@ class VoiceManager:
                     self.hub.log("warn", "audio", f"تعذر حفظ رسالة إغلاق التطبيق: {exc}")
             if getattr(settings, "voice_reply_enabled", False):
                 try:
-                    self.hub.set_phase("speaking", "بقفل سوني دلوقتي...")
-                    await self.tts.speak("حاضر، بقفل سوني دلوقتي.", settings)
+                    self.hub.set_phase("speaking", spoken_farewell)
+                    await self.tts.speak(spoken_farewell, settings)
                 except Exception as exc:
                     self.hub.log("warn", "audio", f"تعذر نطق رسالة الوداع: {exc}")
             self._trigger_app_quit(f"أمر صوتي بإغلاق التطبيق بالكامل: {transcript}")
@@ -2254,18 +2485,23 @@ class VoiceManager:
         camera_image_bytes: bytes | None = None
         if is_camera_vision_query(transcript):
             if settings.incognito:
-                reply_text = "الوضع الخفي شغال دلوقتي — مقدرش أفتح الكاميرا لحماية خصوصيتك."
+                reply_text = _localized_voice_msg(turn_lang, "camera_incognito")
                 provider, model_used, speed_tier, latency_ms = "privacy-guard", "incognito", "fast", 2.0
             else:
                 cam_snap = await asyncio.to_thread(capture_webcam_frame)
                 if cam_snap is None:
-                    reply_text = "ملقيتش كاميرا متاحة أو الكاميرا مشغولة ببرنامج تاني دلوقتي."
+                    reply_text = _localized_voice_msg(turn_lang, "camera_unavailable")
                     provider, model_used, speed_tier, latency_ms = "camera", "none", "fast", 5.0
                 else:
                     camera_image_bytes = cam_snap.jpeg_bytes
                     self.hub.log("ai", "camera", f"التقطت لقطة حية من الكاميرا ({cam_snap.device_name})")
+                    cam_prompt_prefix = (
+                        f"[صورة مرفقة الآن من كاميرا الويب {cam_snap.device_name}]"
+                        if turn_lang == "ar"
+                        else f"[Live webcam photo attached from {cam_snap.device_name}]"
+                    )
                     reply = await self.router.generate(
-                        prompt=f"[صورة مرفقة الآن من كاميرا الويب {cam_snap.device_name}] {transcript}",
+                        prompt=f"{cam_prompt_prefix} {transcript}",
                         settings=settings,
                         history=history,
                         screen=None,
@@ -2285,7 +2521,31 @@ class VoiceManager:
             direct = await self.dispatch_direct_intent(transcript, settings, session_id=session_id)
             if direct is not None:
                 reply_text, provider, model_used, speed_tier, latency_ms = direct
-            elif any(k in low_t for k in ("حقيقي", "هل ده صح", "ابحثي", "ابحث عن", "ابحث في النت", "دوري في النت", "دور في النت", "اتاكد", "تاكدي", "fact check", "verify ", "search online")):
+            elif any(
+                k in low_t
+                for k in (
+                    "حقيقي",
+                    "هل ده صح",
+                    "ابحثي",
+                    "ابحث عن",
+                    "ابحث في النت",
+                    "دوري في النت",
+                    "دور في النت",
+                    "اتاكد",
+                    "تاكدي",
+                    "fact check",
+                    "verify ",
+                    "search online",
+                    "search the web",
+                    "look up ",
+                    "cherche sur internet",
+                    "rechercher sur le web",
+                    "busca en internet",
+                    "suche im internet",
+                    "internette ara",
+                    "найди в интернете",
+                )
+            ):
                 ws_res = await web_search_and_fact_check(
                     transcript,
                     settings=settings,
@@ -2325,8 +2585,9 @@ class VoiceManager:
 
         if _is_uncomprehended_voice_reply(reply_text, transcript):
             if is_retry_hint:
-                self.hub.log("warn", "stt", "الصوت مكانش واضح — جرب تقولي تاني")
-                self.hub.broadcast("toast", {"kind": "warn", "text": "مسمعتكش بوضوح — جرب تقولي تاني"})
+                toast_msg = _localized_voice_msg(turn_lang, "retry_toast")
+                self.hub.log("warn", "stt", toast_msg)
+                self.hub.broadcast("toast", {"kind": "warn", "text": toast_msg})
             if not self._is_agent_busy():
                 self.hub.set_phase("standby")
             del cleaned_audio, wav_bytes, snapshot
@@ -2337,9 +2598,9 @@ class VoiceManager:
         cleaned_reply, exec_goal = extract_exec_goal_tag(reply_text)
         if exec_goal and self.agent and provider not in {"soony-agent", "soony-skills", "soony-presentation"}:
             self._agent_task_active = True
-            self.hub.set_phase("thinking", f"بدأت تنفيذ: {exec_goal[:45]}")
+            self.hub.set_phase("thinking", f"{exec_goal[:45]}")
             asyncio.create_task(self._run_agent_and_notify(exec_goal, settings, session_id=session_id))
-            reply_text = cleaned_reply or f"تمام يا {settings.user_name}، بدأت أنفذ طلبك قدامك على الشاشة وهقولك النتيجة الحقيقية أول ما يخلص."
+            reply_text = cleaned_reply or _localized_voice_msg(turn_lang, "agent_started", user_name=settings.user_name)
             provider, model_used, speed_tier = "soony-agent", "cua-escalated", "deep"
         elif provider not in {"soony-agent", "soony-skills", "soony-presentation", "soony-workflows"}:
             reply_text = enforce_honest_execution_claims(cleaned_reply or reply_text, transcript, agent_ran=self._is_agent_busy())
@@ -2495,15 +2756,20 @@ class VoiceManager:
             if ok and out_path:
                 self.hub.broadcast("workspace_updated", {"kind": "outputs", "path": out_path})
             if ok:
-                summary_msg = raw_msg if out_path in raw_msg or not out_path else f"{raw_msg}\nالملف: {out_path}"
-                voice_say = "خلصتلك المهمة قدامك على الشاشة أهو!"
-                if ".docx" in out_path.lower() or "Word" in raw_msg or "وورد" in raw_msg:
-                    voice_say = "خلاص كتبتلك التقرير في الوورد ونسّقته قدامك أهو!"
-                elif "مصادر" in raw_msg or "مواقع" in raw_msg:
-                    voice_say = "خلصت رحلة البحث في المواقع وطلّعتلك أفضل نتيجة أهو!"
+                summary_msg = raw_msg if out_path in raw_msg or not out_path else f"{raw_msg}\n{out_path}"
+                goal_lang = detect_speech_language(goal)
+                if goal_lang == "ar":
+                    voice_say = "خلصتلك المهمة قدامك على الشاشة أهو!"
+                    if ".docx" in out_path.lower() or "Word" in raw_msg or "وورد" in raw_msg:
+                        voice_say = "خلاص كتبتلك التقرير في الوورد ونسّقته قدامك أهو!"
+                    elif "مصادر" in raw_msg or "مواقع" in raw_msg:
+                        voice_say = "خلصت رحلة البحث في المواقع وطلّعتلك أفضل نتيجة أهو!"
+                else:
+                    voice_say = _localized_voice_msg(goal_lang, "agent_done")
             else:
-                summary_msg = f"للأسف المهمة ما كملتش: {raw_msg}"
-                voice_say = f"معرفتش أكمل المهمة دي، السبب إن {raw_msg[:120]}"
+                goal_lang = detect_speech_language(goal)
+                summary_msg = f"للأسف المهمة ما كملتش: {raw_msg}" if goal_lang == "ar" else f"{raw_msg}"
+                voice_say = _localized_voice_msg(goal_lang, "agent_failed", reason=raw_msg)
 
             try:
                 target_sid = (
@@ -2553,7 +2819,7 @@ class VoiceManager:
                         self.hub.set_phase("standby")
         finally:
             self._agent_task_active = False
-            self._post_task_wake_cooldown = time.monotonic() + 0.45
+            self._post_task_wake_cooldown = time.monotonic() + 0.25
             self._drain_frames()
             if not (self.agent and self.agent.is_running) and self.hub.phase in {"thinking", "researching"}:
                 self.hub.set_phase("standby")
@@ -2562,13 +2828,14 @@ class VoiceManager:
         self, text: str, settings: Any, session_id: str | None = None
     ) -> tuple[str, str, str, str, float] | None:
         """Handles stop commands, pending clarifications, workspace intents, workflows, skills, and autonomous CUA goals."""
+        text_lang = detect_speech_language(text)
         if is_stop_command(text):
             if self.agent and self.agent.pending_clarification:
                 pid = self.agent.pending_clarification.id
                 self.agent.pending_clarification = None
                 self.hub.broadcast("agent_clarification_cleared", {"id": pid})
             self.cancel_current_turn()
-            return "حاضر، وقفت الصوت والطلب حالياً.", "soony-system", "stopped", "fast", 2.0
+            return _localized_voice_msg(text_lang, "stopped"), "soony-system", "stopped", "fast", 2.0
 
         if self.agent and self.agent.pending_clarification:
             pid = self.agent.pending_clarification.id
@@ -2576,7 +2843,7 @@ class VoiceManager:
             self.hub.broadcast("agent_clarification_cleared", {"id": pid})
             if c_res.get("action") == "cancel":
                 return (
-                    str(c_res.get("reply_text") or "تم إلغاء الطلب."),
+                    str(c_res.get("reply_text") or _localized_voice_msg(text_lang, "clarification_cancelled")),
                     "soony-agent-question",
                     "cancelled",
                     "fast",
@@ -2585,10 +2852,10 @@ class VoiceManager:
             if c_res.get("action") == "execute" and c_res.get("resolved_goal"):
                 resolved_goal = str(c_res["resolved_goal"])
                 self._agent_task_active = True
-                self.hub.set_phase("thinking", f"بدأت تنفيذ: {resolved_goal[:45]}")
+                self.hub.set_phase("thinking", f"{resolved_goal[:45]}")
                 asyncio.create_task(self._run_agent_and_notify(resolved_goal, settings, session_id=session_id))
                 return (
-                    f"تمام يا {settings.user_name}، فهمت اختيارك وبنفذ دلوقتي قدامك على الشاشة وهقولك أول ما أخلص!",
+                    _localized_voice_msg(text_lang, "agent_started", user_name=settings.user_name),
                     "soony-agent",
                     "cua",
                     "deep",
@@ -2610,7 +2877,7 @@ class VoiceManager:
                 self.agent.cancel()
             self._trigger_app_quit(f"طلب المستخدم إغلاق التطبيق بالكامل: {text[:60]}")
             return (
-                f"حاضر يا {settings.user_name}، بقفل تطبيق سوني بالكامل وكل خدماته دلوقتي. مع السلامة!",
+                _localized_voice_msg(text_lang, "app_quit", user_name=settings.user_name),
                 "soony-system",
                 "app-quit",
                 "fast",
@@ -2676,7 +2943,12 @@ class VoiceManager:
                 self._agent_task_active = True
                 asyncio.create_task(self._run_agent_and_notify(text, settings, session_id=session_id))
                 return (
-                    f"حاضر يا {settings.user_name}، طالع لك نافذة التأكيد لتنفيذ {spec.title_ar}.",
+                    _localized_voice_msg(
+                        text_lang,
+                        "agent_confirm",
+                        user_name=settings.user_name,
+                        target=(spec.title_ar if text_lang == "ar" else skill_id),
+                    ),
                     "soony-skills",
                     skill_id,
                     "fast",
@@ -2709,10 +2981,10 @@ class VoiceManager:
                 msg = steps_txt or str(res.get("message") or "تم التنفيذ.")
                 return msg[:400], "soony-agent", "cua-app", "fast", 40.0
             self._agent_task_active = True
-            self.hub.set_phase("thinking", f"بدأت تنفيذ: {text[:45]}")
+            self.hub.set_phase("thinking", f"{text[:45]}")
             asyncio.create_task(self._run_agent_and_notify(text, settings, session_id=session_id))
             return (
-                f"يلا بينا يا {settings.user_name}، بدأت شغل في المهمة قدامك على الشاشة وهقولك أول ما أخلصها بالظبط.",
+                _localized_voice_msg(text_lang, "agent_started", user_name=settings.user_name),
                 "soony-agent",
                 "cua",
                 "deep",
@@ -2722,15 +2994,22 @@ class VoiceManager:
         return None
 
     async def _watch_barge_in(self) -> None:
-        """Stops TTS immediately (~120ms) when human speech rises above AEC speaker leakage + Silero VAD."""
-        await asyncio.sleep(0.10)
+        """Stops TTS immediately (~120ms) when human speech or wake word 'سوني' rises above AEC speaker leakage + Silero VAD."""
+        await asyncio.sleep(0.08)
         self._drain_frames()
         consecutive_speech = 0
+        self.wake.reset()
+        self.custom_wake.reset()
 
         while self.tts.is_speaking and not self._cancel_turn.is_set():
             await asyncio.sleep(0.03)
-            gain = self.settings_mgr.current.mic_gain
-            noisy = bool(self.settings_mgr.current.noisy_room_mode)
+            settings = self.settings_mgr.current
+            if settings.mic_muted:
+                consecutive_speech = 0
+                continue
+            gain = settings.mic_gain
+            noisy = bool(settings.noisy_room_mode)
+            sens = max(0.15, min(0.98, settings.wake_sensitivity))
             speaker_ref = self.tts.recent_speaker_rms(0.28)
             speaker_pcm = self.tts.recent_speaker_pcm(5600)
             while not self._frame_queue.empty():
@@ -2752,6 +3031,21 @@ class VoiceManager:
                     noisy_room=noisy,
                     noise_floor=self._noise_floor,
                 )
+                # Also allow explicit "سوني / Soony" wake-word barge-in on echo-cancelled speech frames
+                if (human_interrupt or (vad_prob >= 0.32 and effective_rms > max(0.004, self._noise_floor * 2.0))) and (
+                    self.wake.is_ready or self.custom_wake.is_ready
+                ):
+                    pcm16_b = (np.clip(aec_frame, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
+                    wake_hit = (self.wake.is_ready and self.wake.feed_int16(pcm16_b, settings.wake_variants)) or (
+                        self.custom_wake.is_ready
+                        and self.custom_wake.feed_int16(pcm16_b, settings.wake_variants, sensitivity=sens)
+                    )
+                    if wake_hit:
+                        self._barge_in_triggered = True
+                        self.tts.stop_speaking()
+                        self.wake.reset()
+                        self.custom_wake.reset()
+                        return
                 if human_interrupt:
                     consecutive_speech += 1
                     if consecutive_speech >= 4:  # ~120ms instant interruption

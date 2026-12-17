@@ -319,7 +319,9 @@ def test_egyptian_female_defaults_and_hybrid_wake_enrollment(tmp_path: Path) -> 
     assert 0.70 <= cfg.wake_sensitivity <= 0.85
     assert cfg.wake_cue_text == "معاك يا حبي"
     assert all("أؤمرني" not in v and "اوؤمرني" not in v for v in cfg.wake_cue_variants)
-    assert "صوني" not in cfg.wake_variants
+    assert "صوني" in cfg.wake_variants
+    assert "يا سوني" in cfg.wake_variants
+    assert "sunny" in cfg.wake_variants
     g_v, e_v, p_v = _resolve_tts_voice(cfg)
     assert g_v == "Leda" and e_v == "ar-EG-SalmaNeural" and p_v == "arabic-female"
     assert _resolve_tts_voice(cfg, text="Bonjour mon ami")[1] == "fr-FR-DeniseNeural"
@@ -723,15 +725,26 @@ def test_wake_confirmation_gate_rejects_background_arabic_speech(
     speech_chunk = (0.08 * np.sin(2 * np.pi * 220 * t_w)).astype(np.float32)
     ring = deque([speech_chunk.copy() for _ in range(32)], maxlen=45)
 
+    # In noisy_room_mode=True, Whisper confirmation rejects background Arabic speech
+    cfg_noisy = cfg.model_copy(update={"noisy_room_mode": True})
     for fake_bg in ("يا رسول الله اليكم", "ولا يتمنوه أبداً", "سوف تتعلم بشكل مفتحة"):
         monkeypatch.setattr(vm, "_run_whisper_wake_check_sync", lambda *_a, txt=fake_bg, **_kw: txt)
-        assert vm._handle_wake_candidate(deque(ring), "ar", cfg) is False
+        assert vm._handle_wake_candidate(deque(ring), "ar", cfg_noisy) is False
         assert vm._false_wake_cooldown_until > time.monotonic() - 0.5
         assert len(called) == 0
 
     monkeypatch.setattr(vm, "_run_whisper_wake_check_sync", lambda *_a, **_kw: "يا سوني قولي الساعة كام")
-    assert vm._handle_wake_candidate(deque(ring), "ar", cfg) is True
+    assert vm._handle_wake_candidate(deque(ring), "ar", cfg_noisy) is True
     assert len(called) == 1
+
+    # In normal mode (noisy_room_mode=False), wake accepts immediately without blocking on CPU Whisper
+    def _boom_whisper(*_a, **_kw):
+        raise AssertionError("CPU Whisper should not block normal-mode wake confirmation")
+
+    monkeypatch.setattr(vm, "_run_whisper_wake_check_sync", _boom_whisper)
+    vm._false_wake_cooldown_until = 0.0
+    assert vm._handle_wake_candidate(deque(ring), "ar", cfg.model_copy(update={"noisy_room_mode": False})) is True
+    assert len(called) == 2
     db.close()
 
 
@@ -1600,9 +1613,9 @@ def test_v1417_tts_egyptian_pronunciation_deharsh_and_v10_cache(tmp_path: Path) 
         polish_vocal_pcm,
     )
 
-    # Preserve v10 cache key versioning
+    # Preserve v11 cache key versioning
     src_key = inspect.getsource(TTSEngine._cue_cache_key)
-    assert "v10|" in src_key
+    assert "v11|" in src_key
 
     # Egyptian pronunciation + breath pauses + tech acronyms + prefix separation
     msa_bridge = "لا أعرف إذا كان هناك حل، بالطبع بكل سرور!"
@@ -1639,6 +1652,72 @@ def test_v1417_tts_egyptian_pronunciation_deharsh_and_v10_cache(tmp_path: Path) 
     assert np.all(np.isfinite(polished))
     assert float(np.max(np.abs(polished))) <= 0.961
     assert abs(float(np.mean(polished))) < 0.02
+
+
+def test_v1419_tts_clean_text_only_and_instant_wake_while_busy(tmp_path: Path, monkeypatch) -> None:
+    import inspect
+    from collections import deque
+    from audio.tts import TTSEngine, _resolve_tts_voice, _strip_ai_instructions_for_speech
+
+    # 1. Gemini TTS sends clean stripped text only (no # AUDIO PROFILE / Audio performance direction) and passes text to _resolve_tts_voice
+    stream_src = inspect.getsource(TTSEngine._speak_streamed_gemini)
+    synth_src = inspect.getsource(TTSEngine._synthesize_gemini_audio)
+    for src in (stream_src, synth_src):
+        assert "_build_gemini_director_prompt" not in src
+        assert "_build_gemini_tts_prompt" in src
+        assert "_resolve_tts_voice(settings, text=" in src
+    assert "v11|" in inspect.getsource(TTSEngine._cue_cache_key)
+
+    leaked_sample = (
+        "# AUDIO PROFILE: Soony\n"
+        "# DIRECTOR'S NOTES\n"
+        "Audio performance direction: warm Cairo voice\n"
+        "#### TRANSCRIPT\n"
+        "أهلاً يا محمد، إزيك النهاردة؟"
+    )
+    cleaned = _strip_ai_instructions_for_speech(leaked_sample)
+    assert "AUDIO PROFILE" not in cleaned
+    assert "DIRECTOR" not in cleaned
+    assert "Audio performance" not in cleaned
+    assert "أهلاً يا محمد" in cleaned
+
+    cfg = SoonySettings()
+    assert _resolve_tts_voice(cfg, text="Hello world, how are you?")[1].startswith("en-")
+    assert _resolve_tts_voice(cfg, text="أهلاً بك يا صديقي")[1] == "ar-EG-SalmaNeural"
+
+    # 2. Instant wake works in normal mode without CPU Whisper and even while agent is busy (cancels active agent cleanly)
+    hub = EventHub()
+    db = SoonyDB(tmp_path / "wake_busy_v1419.db")
+    mgr = SettingsManager(tmp_path)
+    mgr.update({"noisy_room_mode": False})
+    cancelled_agent: list[bool] = []
+    started_sessions: list[str] = []
+
+    class _FakeBusyAgent:
+        is_running = True
+
+        def cancel(self) -> None:
+            self.is_running = False
+            cancelled_agent.append(True)
+
+    fake_agent = _FakeBusyAgent()
+    vm = VoiceManager(mgr, hub, db, LLMRouter(hub), agent=fake_agent)  # type: ignore[arg-type]
+    vm._agent_task_active = True
+    monkeypatch.setattr(vm, "_safe_run_conversation_session", lambda wake_lang="ar": started_sessions.append(wake_lang))
+    monkeypatch.setattr(vm, "_run_whisper_wake_check_sync", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("no cpu whisper")))
+
+    t_w = np.linspace(0, 0.03, 480, endpoint=False)
+    speech_chunk = (0.08 * np.sin(2 * np.pi * 220 * t_w)).astype(np.float32)
+    ring = deque([speech_chunk.copy() for _ in range(32)], maxlen=45)
+
+    assert vm._handle_wake_candidate(deque(ring), "ar", mgr.current) is True
+    assert len(cancelled_agent) == 1
+    assert vm._agent_task_active is False
+    assert started_sessions == ["ar"]
+
+    db.close()
+    hub.close()
+
 
 
 

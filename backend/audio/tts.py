@@ -467,19 +467,26 @@ _LEAKED_META_TAG_RE = re.compile(
 )
 _GENERIC_META_BRACKET_RE = re.compile(r"\[(?!sfx:)[^\]\n]{2,140}\](?!\()")
 _LEAKED_AI_LINE_RE = re.compile(
-    r"(?im)^[ \t]*(?:CRITICAL\s+VOICE\s+RULES|VOICE\s+CARD|Audio\s+performance\s+direction(?:\s*\([^)]*\))?|"
-    r"SYSTEM\s+INSTRUCTIONS?|STRICT\s+ACTIVE\s+TURN\s+LANGUAGE\s+MIRRORING|IDENTITY\s+RULE|TRUTH\s+RULE)\s*:.*$"
+    r"(?im)^[ \t]*(?:CRITICAL\s+VOICE\s+RULES|VOICE\s+CARD|Audio\s+performance(?:\s+direction)?(?:\s*\([^)]*\))?|"
+    r"SYSTEM\s+INSTRUCTIONS?|STRICT\s+ACTIVE\s+TURN\s+LANGUAGE\s+MIRRORING|IDENTITY\s+RULE|TRUTH\s+RULE|"
+    r"SCENE)\s*:.*$"
 )
 _LEAKED_AI_RULE_LINE_RE = re.compile(
     r"(?im)^[ \t]*(?:\d+\.\s*)?(?:Read\s+aloud\s+ONLY\b|Speak\s+in\s+100%\s+authentic\b|"
     r"Delivery\s+mood\s*:|You\s+are\s+a\s+charming\s+young\s+Cairo\b|"
     r"You\s+are\s+a\s+native\s+Cairo\b|You\s+are\s+Soony,\s+a\s+young\s+woman\b|"
+    r"A\s+(?:sweet,\s+gentle|friendly,\s+relaxed)(?:,\s+(?:charming|chill))?\s+young\s+(?:Cairo\s+Egyptian\s+)?(?:woman|man)\b|"
+    r"A\s+(?:warm,\s+relaxed|relaxed|casual,\s+helpful)\s+one-on-one\s+(?:chat|conversation)\b|"
     r"Speak\s+aloud\s+verbatim\s*:?).*$"
 )
 _LEAKED_AI_INLINE_RE = re.compile(
     r"(?i)(?:CRITICAL\s+VOICE\s+RULES\s*:.*?(?=\n\n|$)|"
-    r"VOICE\s+CARD\s*:.*?(?=\n\n|$)|"
-    r"Audio\s+performance\s+direction(?:\s*\([^)]*\))?\s*:[^\n]*|"
+    r"VOICE\s+CARD\b[^\n]*|"
+    r"Audio\s+performance(?:\s+direction)?(?:\s*\([^)]*\))?\s*:?[^\n]*|"
+    r"#{0,6}\s*AUDIO\s+PROFILE\b[^\n]*|"
+    r"#{0,6}\s*DIRECTOR'?S\s+NOTES\b[^\n]*|"
+    r"#{1,6}\s*SCENE\b[^\n]*|"
+    r"#{1,6}\s*TRANSCRIPT\b\s*:?|"
     r"SYSTEM\s+INSTRUCTIONS?\s*:[^\n]*|"
     r"Read\s+aloud\s+ONLY[^\n.?!]*[.?!]?|"
     r"You\s+are\s+a\s+charming\s+young\s+Cairo[^\n.?!]*[.?!]?|"
@@ -487,10 +494,25 @@ _LEAKED_AI_INLINE_RE = re.compile(
 )
 
 
+_LEAKED_DIRECTOR_BLOCK_RE = re.compile(
+    r"(?is)#{0,6}\s*AUDIO\s+PROFILE\b.*?#{0,6}\s*TRANSCRIPT\s*:?[ \t]*\n?"
+)
+_LEAKED_DIRECTOR_HEADING_RE = re.compile(
+    r"(?im)^[ \t]*#{0,6}[ \t]*(?:AUDIO\s+PROFILE|SCENE|DIRECTOR'?S\s+NOTES|TRANSCRIPT|VOICE\s+CARD)\b(?:\s*[:\-][^\n]*|[ \t]*)$"
+)
+_LEAKED_DIRECTOR_NOTE_LINE_RE = re.compile(
+    r"(?im)^[ \t]*(?:Spoken\s+Language\s*:\s*(?:Native|Everyday)|Phonetics\s*:\s*100%|"
+    r"Pacing\s*&\s*Breath\s*:|Code-Switching\s*:\s*Pronounce|Delivery\s*:\s*(?:Young|Brotherly|Natural))[^\n]*$"
+)
+
+
 def _strip_ai_instructions_for_speech(text: str) -> str:
     """Removes any leaked system/prompt/meta instructions or <<EXEC_GOAL>> tags before speech synthesis."""
     if not text:
         return ""
+    text = _LEAKED_DIRECTOR_BLOCK_RE.sub(" ", text)
+    text = _LEAKED_DIRECTOR_HEADING_RE.sub(" ", text)
+    text = _LEAKED_DIRECTOR_NOTE_LINE_RE.sub(" ", text)
     cleaned = re.sub(r"<<EXEC_GOAL>>[\s\S]*?<</EXEC_GOAL>>", " ", text, flags=re.I)
     cleaned = re.sub(r"<<EXEC_GOAL>>[^\n]*", " ", cleaned, flags=re.I)
     cleaned = cleaned.replace("<</EXEC_GOAL>>", " ")
@@ -581,16 +603,16 @@ def _format_egyptian_tts_text(text: str, *, for_engine: str = "gemini") -> str:
     if not stripped:
         return ""
     lang = detect_speech_language(stripped)
+    if lang != "ar":
+        return stripped
     if for_engine == "gemini":
         return _smooth_tts_breath_pauses(stripped, lang, for_engine="gemini")
     out = stripped
     if for_engine == "edge":
-        comma = "، " if lang == "ar" else ", "
+        comma = "، "
         out = re.sub(r"(?:\.{2,}|…+)\s*$", ".", out)
         out = re.sub(r"\s*(?:\.{2,}|…+)\s*", comma, out)
     out = _smooth_tts_breath_pauses(out, lang, for_engine=for_engine)
-    if lang != "ar":
-        return out
     # Separate glued Arabic prefixes from inline English terms (e.g., الـAPI / بPython / وDocker)
     out = re.sub(r"((?:^|[\s،,.?!؟])(?:ب|ل|و|ف)?الـ?|[،,\s](?:بـ?|لـ?|فـ?|و))(?=[A-Za-z]{2,})", r"\1 ", out)
     for pattern, rep in _AR_TECH_ACRONYMS_FOR_EDGE:
@@ -769,7 +791,7 @@ def _ordered_gemini_tts_models(text: str = "") -> tuple[str, ...]:
 def _build_gemini_tts_prompt(text: str, settings: SoonySettings) -> str:
     """Returns clean verbatim text for gemini-*-tts callers without leaking inline prose instructions."""
     _ = settings
-    return (text or "").strip()
+    return _strip_ai_instructions_for_speech((text or "").strip())
 
 
 def _build_gemini_director_prompt(text: str, settings: SoonySettings) -> str:
@@ -1359,7 +1381,7 @@ class TTSEngine:
         v_style = getattr(settings, "voice_style", "soft-lively")
         v_rate = getattr(settings, "tts_rate", "+6%")
         v_pitch = getattr(settings, "tts_pitch", "+2Hz")
-        raw = f"v10|{phrase}|{settings.tts_engine}|{getattr(settings, 'voice_gender', 'female')}|{v_style}|{v_rate}|{v_pitch}|{g_v}|{e_v}|{p_v}"
+        raw = f"v11|{phrase}|{settings.tts_engine}|{getattr(settings, 'voice_gender', 'female')}|{v_style}|{v_rate}|{v_pitch}|{g_v}|{e_v}|{p_v}"
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
     async def warm_wake_cue(self, settings: SoonySettings) -> None:
@@ -1620,7 +1642,7 @@ class TTSEngine:
                 try:
                     pcm, sr = await asyncio.to_thread(
                         self._synthesize_piper_pcm_sync,
-                        _format_egyptian_tts_text(spoken_text, for_engine="piper"),
+                        _format_egyptian_tts_text(spoken_text, for_engine="piper") if seg_lang == "ar" else spoken_text,
                         piper_id,
                     )
                     if self._is_aborted(gen_token):
@@ -1698,7 +1720,8 @@ class TTSEngine:
                 return False
 
         # 3. Pipelined Cairo Egyptian / Native World Language Microsoft Edge TTS
-        sentences = split_tts_sentences(_format_egyptian_tts_text(spoken_text, for_engine="edge"))
+        edge_prepared = _format_egyptian_tts_text(spoken_text, for_engine="edge") if seg_lang == "ar" else spoken_text
+        sentences = split_tts_sentences(edge_prepared)
         next_task: asyncio.Task[tuple[np.ndarray, int]] | None = None
         try:
             next_task = asyncio.create_task(
@@ -1748,7 +1771,7 @@ class TTSEngine:
             try:
                 pcm, sr = await asyncio.to_thread(
                     self._synthesize_piper_pcm_sync,
-                    _format_egyptian_tts_text(spoken_text, for_engine="piper"),
+                    _format_egyptian_tts_text(spoken_text, for_engine="piper") if seg_lang == "ar" else spoken_text,
                     piper_id,
                 )
                 if self._is_aborted(gen_token):
@@ -2076,7 +2099,7 @@ class TTSEngine:
     def _live_connect_config(
         self, text: str, settings: SoonySettings, model_name: str
     ) -> types.LiveConnectConfig:
-        voice_name, _, _ = _resolve_tts_voice(settings)
+        voice_name, _, _ = _resolve_tts_voice(settings, text=text)
         cfg_kwargs: dict[str, Any] = {
             "response_modalities": [types.Modality.AUDIO],
             "temperature": 0.6,
@@ -2479,7 +2502,7 @@ class TTSEngine:
         if gen_token is None:
             gen_token = self._current_gen()
         client = self._get_gemini_client(settings.gemini_api_key)
-        voice_name, _, _ = _resolve_tts_voice(settings)
+        voice_name, _, _ = _resolve_tts_voice(settings, text=text)
         now = time.monotonic()
         last_err: Exception | None = None
 
@@ -2489,7 +2512,9 @@ class TTSEngine:
             if self._model_cooldowns.get(model_name, 0.0) > now:
                 continue
 
-            prompt_text = _build_gemini_director_prompt(text, settings)
+            prompt_text = _strip_ai_instructions_for_speech(_build_gemini_tts_prompt(text, settings))
+            if not prompt_text:
+                return False
 
             audio_q: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=256)
             self._register_queue(audio_q)
@@ -2502,7 +2527,7 @@ class TTSEngine:
             stream_state: dict[str, Any] = {}
             try:
                 first_chunk = True
-                ttfa_deadline = time.monotonic() + 10.0
+                ttfa_deadline = time.monotonic() + 5.5
                 stream = await asyncio.wait_for(
                     client.aio.models.generate_content_stream(
                         model=model_name,
@@ -2516,7 +2541,7 @@ class TTSEngine:
                             ),
                         ),
                     ),
-                    timeout=10.0,
+                    timeout=8.5,
                 )
                 async_iter = stream.__aiter__()
                 while True:
@@ -2596,8 +2621,13 @@ class TTSEngine:
     ) -> tuple[np.ndarray, int]:
         _, e_voice, _ = _resolve_tts_voice(settings, text=chunk_text)
         rate, pitch = _resolve_edge_rate_pitch(settings, text=chunk_text)
+        edge_chunk = (
+            _format_egyptian_tts_text(chunk_text, for_engine="edge")
+            if detect_speech_language(chunk_text) == "ar"
+            else chunk_text
+        )
         mp3_bytes = await self._synthesize_edge_mp3(
-            _format_egyptian_tts_text(chunk_text, for_engine="edge"),
+            edge_chunk,
             voice=e_voice,
             rate=rate,
             pitch=pitch,
@@ -2613,7 +2643,7 @@ class TTSEngine:
 
     async def _synthesize_gemini_audio(self, text: str, settings: SoonySettings) -> tuple[bytes, str]:
         client = self._get_gemini_client(settings.gemini_api_key)
-        voice_name, _, _ = _resolve_tts_voice(settings)
+        voice_name, _, _ = _resolve_tts_voice(settings, text=text)
         now = time.monotonic()
         last_err: Exception | None = None
 
@@ -2623,7 +2653,9 @@ class TTSEngine:
             if self._model_cooldowns.get(model_name, 0.0) > now:
                 continue
 
-            prompt_text = _build_gemini_director_prompt(text, settings)
+            prompt_text = _strip_ai_instructions_for_speech(_build_gemini_tts_prompt(text, settings))
+            if not prompt_text:
+                return b"", ""
             try:
                 resp = await asyncio.wait_for(
                     client.aio.models.generate_content(
@@ -2640,7 +2672,7 @@ class TTSEngine:
                             ),
                         ),
                     ),
-                    timeout=24.0,
+                    timeout=8.5,
                 )
                 candidates = getattr(resp, "candidates", None) or []
                 if not candidates:

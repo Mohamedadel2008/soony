@@ -41,7 +41,7 @@ from agent.downloader import (
     search_winget_packages,
 )
 from agent.launcher import discover_installed_apps, open_anything_on_device
-from agent.safety import SafetyGate
+from agent.safety import SafetyGate, requires_confirmation
 from agent.web_search import web_search_and_fact_check
 from audio.manager import VoiceManager, is_app_quit_command, is_camera_vision_query, is_stop_command
 from audio.tts import split_tts_sentences
@@ -1308,11 +1308,63 @@ def _build_stop_chat_response(req: ChatRequest, session_id: str, cfg: Any) -> di
     return {"session_id": session_id, "message": ai_msg, "privacy_note": "", "stopped": True}
 
 
+_CHAT_AUTO_WEB_SEARCH_RE = re.compile(
+    r"(?:"
+    r"ابحث\s*(?:لي|لى|عن|في\s*(?:النت|الإنترنت|الانترنت|جوجل|الويب))|"
+    r"ابحثي\s*(?:لي|لى|عن|في\s*(?:النت|الإنترنت|الانترنت|جوجل|الويب))|"
+    r"دور(?:ي)?\s*(?:لي|لى)?\s*(?:في|على)\s*(?:النت|الإنترنت|الانترنت|جوجل|الويب)|"
+    r"تحقق\s+من\s+صحة|هل\s+ده\s+صح|هل\s+هذا\s+صحيح|حقيقي\s+ولا\s+(?:إشاعة|اشاعة|كذب)|"
+    r"\b(?:search\s+(?:online|the\s+web|internet|google)\s+(?:for|about)?|"
+    r"web\s+search\s+(?:for|about)?|look\s+up\s+online|"
+    r"fact[\s-]?check|verify\s+(?:online|this\s+claim|whether)|"
+    r"cherche(?:r)?\s+en\s+ligne|recherche\s+sur\s+(?:le\s+web|internet|google)|"
+    r"buscar?\s+en\s+(?:internet|la\s+web|google)|suche\s+im\s+(?:internet|web)|"
+    r"поиск\s+в\s+интернете|найди\s+в\s+интернете|オンラインで検索|ネットで検索|在网上搜索|搜索一下)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_CHAT_FACT_CHECK_RE = re.compile(
+    r"(?:تحقق\s+من\s+صحة|هل\s+ده\s+صح|هل\s+هذا\s+صحيح|حقيقي|\bfact[\s-]?check\b|\bverify\b)",
+    re.IGNORECASE,
+)
+
+
+def _should_auto_web_search_in_chat(prompt: str) -> tuple[bool, bool]:
+    """Detects explicit online search or fact-check requests in any language."""
+    p = (prompt or "").strip()
+    if not p or len(p) > 420:
+        return False, False
+    if not _CHAT_AUTO_WEB_SEARCH_RE.search(p):
+        return False, False
+    return True, bool(_CHAT_FACT_CHECK_RE.search(p))
+
+
+def _format_web_search_chat_reply(ws_res: dict[str, Any], prompt: str) -> str:
+    answer = str(ws_res.get("answer") or "").strip()
+    sources = ws_res.get("sources") or []
+    if not answer:
+        return ""
+    if sources and "http" not in answer:
+        prompt_lang = detect_dominant_input_language(prompt)
+        src_header = "المصادر:" if prompt_lang == "ar" else "Sources:"
+        lines = [
+            f"- [{str(s.get('title') or s.get('url') or 'Source').strip()[:90]}]({str(s.get('url') or '').strip()})"
+            for s in sources[:4]
+            if isinstance(s, dict) and str(s.get("url") or "").strip().startswith(("http://", "https://"))
+        ]
+        if lines:
+            answer = f"{answer}\n\n{src_header}\n" + "\n".join(lines)
+    return answer
+
+
 async def _prepare_chat_context(req: ChatRequest, session_id: str, cfg: Any, validated_b64: str | None) -> dict[str, Any]:
-    history = [] if cfg.incognito else db.get_messages(session_id, limit=24)
-    if cfg.incognito:
-        memories = []
-    else:
+    def _load_history() -> list[dict[str, Any]]:
+        return [] if cfg.incognito else db.get_messages(session_id, limit=24)
+
+    def _load_memories() -> list[dict[str, Any]]:
+        if cfg.incognito:
+            return []
         all_mems = db.list_memories(limit=120) or []
         excluded_cats = {
             "reflection",
@@ -1337,24 +1389,67 @@ async def _prepare_chat_context(req: ChatRequest, session_id: str, cfg: Any, val
             and str(m.get("category") or "").lower() not in excluded_cats
             and str(m.get("app_context") or "").lower() != "islam"
         ]
-        memories = (core_mems[:8] + working_mems[:4])[:12]
+        return (core_mems[:8] + working_mems[:4])[:12]
 
-    snapshot = None
-    privacy_note = ""
-    if not req.disable_screen:
+    def _load_religious_ctx() -> dict[str, Any]:
+        return _lookup_religion(req.prompt, max_items=2 if req.speak_reply else 4)
+
+    async def _capture_screen_fast() -> tuple[Any, str]:
+        if req.disable_screen:
+            return None, ""
         low_p = req.prompt.lower()
         explicit_screen_q = req.force_screen or any(
-            k in low_p for k in ("الشاشة", "الشاشه", "شايف", "قدامي", "screen")
-        )
-        privacy = check_screen_privacy(cfg, force_screen=explicit_screen_q)
-        if privacy.allowed:
-            snapshot = capture_active_screen(
-                active_process=privacy.active_process,
-                window_title=privacy.window_title,
+            k in low_p
+            for k in (
+                "الشاشة",
+                "الشاشه",
+                "شايف",
+                "قدامي",
+                "screen",
+                "screenshot",
+                "on my screen",
+                "what do you see",
+                "écran",
+                "pantalla",
+                "bildschirm",
+                "экран",
             )
-        elif "حماية الخصوصية" in privacy.reason:
-            privacy_note = privacy.reason
-            hub.log("warn", "privacy", privacy_note)
+        )
+        try:
+            privacy = await asyncio.wait_for(
+                asyncio.to_thread(check_screen_privacy, cfg, force_screen=explicit_screen_q),
+                timeout=0.35,
+            )
+        except Exception:
+            return None, ""
+        if privacy.allowed:
+            try:
+                snap = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        capture_active_screen,
+                        active_process=privacy.active_process,
+                        window_title=privacy.window_title,
+                    ),
+                    timeout=0.45,
+                )
+                return snap, ""
+            except asyncio.TimeoutError:
+                _log.debug("Screen capture timed out after 0.45s; continuing without screen snapshot")
+                return None, ""
+            except Exception:
+                return None, ""
+        if "حماية الخصوصية" in privacy.reason:
+            hub.log("warn", "privacy", privacy.reason)
+            return None, privacy.reason
+        return None, ""
+
+    history, memories, screen_res, religious_ref = await asyncio.gather(
+        asyncio.to_thread(_load_history),
+        asyncio.to_thread(_load_memories),
+        _capture_screen_fast(),
+        asyncio.to_thread(_load_religious_ctx),
+    )
+    snapshot, privacy_note = screen_res
 
     effective_prompt = req.prompt
     extra_img_bytes: bytes | None = None
@@ -1414,6 +1509,31 @@ async def _prepare_chat_context(req: ChatRequest, session_id: str, cfg: Any, val
         if not validated_b64
         else None
     )
+    if direct_hit is None and not validated_b64:
+        wants_web, is_fc = _should_auto_web_search_in_chat(req.prompt)
+        if wants_web:
+            try:
+                ws_t0 = time.perf_counter()
+                ws_res = await web_search_and_fact_check(
+                    query=req.prompt,
+                    settings=cfg,
+                    router=router,
+                    hub=hub,
+                    fact_check=is_fc,
+                )
+                formatted_ws = _format_web_search_chat_reply(ws_res or {}, req.prompt)
+                if formatted_ws:
+                    ws_lat = round((time.perf_counter() - ws_t0) * 1000.0, 1)
+                    direct_hit = (
+                        formatted_ws,
+                        str((ws_res or {}).get("provider") or "web-search"),
+                        "web-search",
+                        "balanced",
+                        ws_lat,
+                    )
+            except Exception as exc:
+                _log.debug("Chat auto web search fallback to LLM: %s", exc)
+
     return {
         "history": history,
         "memories": memories,
@@ -1423,6 +1543,7 @@ async def _prepare_chat_context(req: ChatRequest, session_id: str, cfg: Any, val
         "extra_img_bytes": extra_img_bytes,
         "extra_img_mime": extra_img_mime,
         "direct_hit": direct_hit,
+        "religious_ref": religious_ref if isinstance(religious_ref, dict) else {},
     }
 
 
@@ -2394,8 +2515,11 @@ async def list_skills(family: str = "all", q: str = "") -> dict[str, Any]:
 
 @app.post("/skills/run")
 async def run_skill_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
+    _raise_if_app_locked()
     _record_user_order_activity()
     skill_id = str(payload.get("skill_id") or "").strip()
+    if skill_id == "app.install":
+        skill_id = "apps.install_package"
     args = payload.get("args")
     if isinstance(args, str):
         args = {"input": args}
@@ -3802,30 +3926,38 @@ async def search_winget_endpoint(q: str = "") -> dict[str, Any]:
 
 @app.post("/downloads/fetch")
 async def fetch_download_or_install(payload: dict[str, Any]) -> dict[str, Any]:
+    _raise_if_app_locked()
+    _record_user_order_activity()
+    cfg = settings_mgr.current
     url = str(payload.get("url") or "").strip()
-    package = str(payload.get("package") or payload.get("query") or "").strip()
+    package = str(payload.get("package") or payload.get("query") or payload.get("app") or "").strip()
     filename = str(payload.get("filename") or "").strip() or None
     visible = bool(payload.get("visible", False))
+    pre_confirmed = bool(payload.get("confirm", False))
 
     if url:
         risky = needs_download_confirmation(url, filename)
-        approved = await safety_gate.request_confirmation(
-            action_type="download_file",
-            summary=f"تنزيل ملف {'تنفيذي ' if risky else ''}من الإنترنت إلى Downloads",
-            detail=f"الرابط: {url}",
-        )
-        if not approved:
-            return {"ok": False, "text": "تم إلغاء التنزيل بناءً على رفضك."}
+        need_confirm, reason = requires_confirmation("download_file", {"target": url, "path": filename or ""}, cfg)
+        if need_confirm and not pre_confirmed:
+            approved = await safety_gate.request_confirmation(
+                action_type="download_file",
+                summary=f"تنزيل ملف {'تنفيذي ' if risky else ''}من الإنترنت إلى Downloads",
+                detail=f"الرابط: {url}" + (f" ({reason})" if reason else ""),
+            )
+            if not approved:
+                return {"ok": False, "text": "تم إلغاء التنزيل بناءً على رفضك."}
         return await download_file_from_url(url=url, filename=filename, hub=hub)
 
     if package:
-        approved = await safety_gate.request_confirmation(
-            action_type="install_app",
-            summary=f"تنزيل وتثبيت برنامج عبر winget: {package}",
-            detail=f"سيتم البحث وتثبيت الحزمة «{package}» على جهازك.",
-        )
-        if not approved:
-            return {"ok": False, "text": "تم إلغاء التثبيت بناءً على رفضك."}
+        need_confirm, reason = requires_confirmation("install_app", {"target": package}, cfg)
+        if need_confirm and not pre_confirmed:
+            approved = await safety_gate.request_confirmation(
+                action_type="install_app",
+                summary=f"تنزيل وتثبيت برنامج عبر winget: {package}",
+                detail=f"سيتم البحث وتثبيت الحزمة «{package}» على جهازك." + (f" ({reason})" if reason else ""),
+            )
+            if not approved:
+                return {"ok": False, "text": "تم إلغاء التثبيت بناءً على رفضك."}
         return await install_winget_package(package, hub=hub, visible=visible)
 
     return {"ok": False, "text": "أرسلي رابط `url` أو اسم البرنامج `package` للتنزيل."}

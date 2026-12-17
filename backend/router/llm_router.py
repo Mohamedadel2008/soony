@@ -377,7 +377,7 @@ def _detect_explicit_target_language(
     )
 
     ar_lang_cues = (
-        ("en", ("بالانجليزي", "انجليزي", "بالانجليزيه", "انجليزيه", "english")),
+        ("en", ("بالانجليزي", "انجليزي", "بالانجليزيه", "انجليزيه", "english", "انجلش", "بالانجلش")),
         ("fr", ("بالفرنساوي", "بالفرنسي", "بالفرنسيه", "فرنساوي")),
         ("de", ("بالالماني", "بالالمانيه", "الماني")),
         ("es", ("بالاسباني", "بالاسبانيه", "اسباني")),
@@ -395,7 +395,8 @@ def _detect_explicit_target_language(
         for v in (
             "كمل", "كملي", "اتكلم", "اتكلمي", "تكلم", "تكلمي", "رد", "ردي",
             "اشرح", "اشرحي", "ترجم", "ترجمي", "اكتب", "اكتبي", "قول", "قولي",
-            "بالانجليزي", "بالفرنساوي", "بالالماني", "بالاسباني", "بالتركي",
+            "خليك", "خليكي", "استمر", "استمري",
+            "بالانجليزي", "بالانجلش", "بالفرنساوي", "بالالماني", "بالاسباني", "بالتركي",
             "بالايطالي", "بالبرتغالي", "بالياباني", "بالكوري", "بالصيني", "بالروسي",
             "بالعربي", "بالمصري",
         )
@@ -405,27 +406,42 @@ def _detect_explicit_target_language(
                 return code
 
     m = re.search(
-        r"\b(?:continue|reply|answer|respond|speak|talk|explain|write|translate(?:\s+\S+){0,4})\s+"
-        r"(?:in|into|to)\s+"
+        r"\b(?:continue|keep\s+speaking|reply|answer|respond|speak|talk|explain|write|translate(?:\s+\S+){0,4}|"
+        r"parle|r[ée]ponds|explique|continuez|habla|responde|explica|sprich|antworte|erkl[äa]re|konu[şs]|a[çc][ıi]kla)\s+"
+        r"(?:in|into|to|en|auf)\s+"
         r"(english|arabic|egyptian\s+arabic|french|français|francais|spanish|español|espanol|"
         r"german|deutsch|turkish|türkçe|turkce|italian|italiano|portuguese|português|portugues|"
-        r"japanese|korean|chinese|russian)\b",
+        r"japanese|korean|chinese|russian|anglais|arabe|allemand|espagnol|ingl[ée]s|franc[ée]s|alem[áa]n|englisch|arabisch|franz[öo]sisch)\b",
         low,
     )
     if m:
         name = m.group(1)
         mapping = {
             "english": "en",
+            "anglais": "en",
+            "inglés": "en",
+            "ingles": "en",
+            "englisch": "en",
             "arabic": "ar",
             "egyptian arabic": "ar",
+            "arabe": "ar",
+            "arabisch": "ar",
             "french": "fr",
             "français": "fr",
             "francais": "fr",
+            "francés": "fr",
+            "frances": "fr",
+            "französisch": "fr",
+            "franzosisch": "fr",
             "spanish": "es",
             "español": "es",
             "espanol": "es",
+            "espagnol": "es",
             "german": "de",
             "deutsch": "de",
+            "allemand": "de",
+            "alemán": "de",
+            "aleman": "de",
             "turkish": "tr",
             "türkçe": "tr",
             "turkce": "tr",
@@ -458,6 +474,23 @@ def _detect_explicit_target_language(
                 return detect_dominant_input_language(content)
 
     return None
+
+
+def resolve_reply_language(
+    prompt: str,
+    history: list[dict[str, Any]] | None = None,
+) -> tuple[str, bool]:
+    """Resolves (target_lang, is_explicit_override) for the active turn strictly.
+
+    Never allows replying in a different language than the user's current message UNLESS the
+    current message explicitly asks to explain/translate/continue in a specific or previous
+    language (e.g. 'كملي بالإنجليزي', 'كملي باللغة دي', 'continue in English', 'keep speaking in this language').
+    """
+    detected = detect_dominant_input_language(prompt)
+    explicit = _detect_explicit_target_language(prompt, history=history)
+    if explicit:
+        return explicit, True
+    return detected, False
 
 
 def enforce_honest_execution_claims(text: str, prompt: str = "", agent_ran: bool = False) -> str:
@@ -500,11 +533,17 @@ _IDENTITY_LEAK_RE = re.compile(
 
 _LEAKED_META_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\[ACTIVE\s+TURN\s+LOCK\b[^\]]*\][^\n]*(?:\n|$)", re.I),
+    re.compile(r"\[STRICT\s+TURN\s+LANGUAGE\s+LOCK\b[^\]]*\][^\n]*(?:\n|$)", re.I),
     re.compile(r"\[System\s+Override\b[^\]]*\][^\n]*(?:\n|$)", re.I),
     re.compile(r"\[(?:SILENT|NOISE|INAUDIBLE|unk)\]", re.I),
     re.compile(
+        r"(?:^|\n)\s*#{1,6}\s*(?:AUDIO\s+PROFILE|DIRECTOR['’`]?S\s+NOTES|THE\s+SCENE|SCENE|TRANSCRIPT|STYLE\s+INSTRUCTIONS|PACING|ACCENT)\b[^\n]*",
+        re.I,
+    ),
+    re.compile(
         r"(?:^|\n)\s*(?:CRITICAL\s+VOICE\s+RULES|VOICE\s+CARD|EGYPTIAN\s+VOICE\s+CARD(?:[^\n]*)|"
-        r"STRICT\s+ACTIVE\s+TURN\s+LANGUAGE\s+MIRRORING|STRICT\s+EXECUTION\s*&\s*HONESTY\s+RULE|"
+        r"STRICT\s+ACTIVE\s+TURN\s+LANGUAGE\s+MIRRORING|STRICT\s+TURN\s+LANGUAGE\s+LOCK|"
+        r"STRICT\s+EXECUTION\s*&\s*HONESTY\s+RULE|"
         r"SYSTEM\s+INSTRUCTIONS|Audio\s+performance\s+direction|Read\s+aloud\s+ONLY|"
         r"Do\s+NOT\s+speak\s+these\s+instructions|You\s+are\s+a\s+charming\s+young\s+Cairo)"
         r"[^\n]*",
@@ -697,8 +736,7 @@ def build_system_prompt(
     turn_lock_block = ""
     if (user_prompt or "").strip():
         detected = detect_dominant_input_language(user_prompt)
-        explicit_target = _detect_explicit_target_language(user_prompt, history=history)
-        target_lang = explicit_target or detected
+        target_lang, is_explicit_override = resolve_reply_language(user_prompt, history=history)
         target_label = _LANG_LABELS.get(target_lang, target_lang)
         if target_lang == "ar":
             dialect_gender_note = (
@@ -707,18 +745,18 @@ def build_system_prompt(
                 else "بصيغة المؤنث القاهرية الدافية («أنا جاهزة»، «عملتلك»، «معاك يا حبي») بدون أي فصحى متكلفة"
             )
             turn_lock_block = (
-                f"[ACTIVE TURN LOCK] (HIGHEST PRIORITY): رسالة المستخدم الحالية تستوجب الرد 100% بالعامية المصرية القاهرية فقط {dialect_gender_note}، "
+                f"[ACTIVE TURN LOCK] [STRICT TURN LANGUAGE LOCK: {target_lang}] (HIGHEST PRIORITY): رسالة المستخدم الحالية تستوجب الرد 100% بالعامية المصرية القاهرية فقط {dialect_gender_note}، "
                 "وممنوع التحول للإنجليزية أو أي لغة أخرى حتى لو كان سجل المحادثة السابق أو صياغة الطلب بلغة تانية.\n"
             )
-        elif explicit_target and explicit_target != detected:
+        elif is_explicit_override and target_lang != detected:
             turn_lock_block = (
-                f"[ACTIVE TURN LOCK] (HIGHEST PRIORITY): Even though the user phrased the request in another script, "
+                f"[ACTIVE TURN LOCK] [STRICT TURN LANGUAGE LOCK: {target_lang}] (HIGHEST PRIORITY): Even though the user phrased the request in another script, "
                 f"they EXPLICITLY asked to continue/reply in {target_label}. "
                 f"Respond 100% natively in {target_label} ONLY, with ZERO Arabic characters or Arabic words anywhere.\n"
             )
         else:
             turn_lock_block = (
-                f"[ACTIVE TURN LOCK] (HIGHEST PRIORITY): The user's CURRENT turn targets {target_label}. "
+                f"[ACTIVE TURN LOCK] [STRICT TURN LANGUAGE LOCK: {target_lang}] (HIGHEST PRIORITY): The user's CURRENT turn targets {target_label}. "
                 f"Respond 100% natively in {target_label} ONLY, with ZERO Arabic characters or Arabic words mixed in (ignore any Arabic in system text, memories, or earlier history).\n"
             )
     status_block = f"\nحالة الوكيل التنفيذي الحقيقية دلوقتي:\n{agent_status.strip()}\n" if agent_status and agent_status.strip() else ""
@@ -854,6 +892,10 @@ async def ensure_ollama_running(base_url: str, data_dir: Path | str | None = Non
     return False
 
 
+FAST_THINK_BUDGET_SEC = 4.2
+FAST_HEDGE_DELAY_SEC = 0.85
+SLOW_MODEL_COOLDOWN_SEC = 300.0
+
 UNRESPONSIVE_GEMINI_MODELS = frozenset(
     {
         "gemini-3.5-flash",
@@ -876,7 +918,7 @@ def _thinking_config_for(model_name: str, tier: str) -> types.ThinkingConfig | N
         level = "LOW" if tier == "deep" else "MINIMAL"
         return types.ThinkingConfig(thinking_level=level)
     if name.startswith(("gemini-2.5-", "gemini-3.1-")) and "-tts" not in name and "-image" not in name:
-        if tier in {"fast", "balanced"}:
+        if tier in {"fast", "balanced", "auto"}:
             return types.ThinkingConfig(thinking_budget=0)
         if name.startswith("gemini-3.1-"):
             return types.ThinkingConfig(thinking_level="LOW")
@@ -1012,6 +1054,7 @@ class LLMRouter:
 
         instruction = (
             "اسمع التسجيل الصوتي المرفق فقط بدقة بأي لغة عالمية (مصري/عربي، إنجليزي، فرنساوي، ألماني، إسباني، تركي، إلخ)، وافهم قصد المتكلم من العامية المصرية السريعة أو الجمل المركبة أو المزج العربي/الإنجليزي التقني بذكاء.\n"
+            "[STRICT TURN LANGUAGE LOCK: active-audio-turn]:\n"
             "STRICT ACTIVE TURN LANGUAGE MIRRORING:\n"
             "- Mirror ONLY the language spoken in THIS audio clip (TRANSCRIPT) and completely ignore the language of earlier chat history!\n"
             "- If THIS spoken turn is purely Arabic (and does NOT explicitly ask to translate/speak/continue in another language), REPLY MUST be 100% in natural Cairo Egyptian Arabic.\n"
@@ -1025,7 +1068,7 @@ class LLMRouter:
             "ولو الكلام مسموع بس ناقص أو مبهم، ممنوع تأليف إجابة للتمويه — انسخ الجزء المسموع فقط واطلب توضيحاً هادئاً («ممكن توضّح قصدك بالظبط عشان ما أقولكش معلومة غلط؟»)، ولو السؤال عن حقيقة أو رقم أو رابط مش متأكد منه قول بصراحة «معنديش معلومة مؤكدة عن دي دلوقتي» أو شغّل أداة البحث/الوكيل الحقيقي.\n"
             "ورد فقط في سطرين بالظبط:\n"
             "TRANSCRIPT: الكلام اللي المستخدم نطقه فعلياً في التسجيل فقط (أو [SILENT])\n"
-            "REPLY: ردك الذكي الدقيق المختصر (1-2 جملة بحد أقصى إلا لو طلب شرحاً مفصلاً) بنفس لغة هذا التسجيل فقط. لو طلب تنفيذ أي فعل (برنامج/موقع/ملف/عرض/شيت/تقرير 50-300+ صفحة/استكمال أو توسيع بحث أو ملف سابق مثل «كملي على آخر بحث» أو «زودي عليه 30 صفحة»/صورة/فيديو/أمر/اختبار/فحص/مهام/InstaBox/بحث) لا تحاضر ولا ترفض ولا تدّعِ التنفيذ — اكتب تأكيداً فورياً قصيراً وأضف <<EXEC_GOAL>>{\"goal\": \"FULL detailed multi-step request verbatim\"}<</EXEC_GOAL>>."
+            "REPLY: ردك الذكي الدقيق المختصر (1-2 جملة بحد أقصى إلا لو طلب شرحاً مفصلاً) بنفس لغة هذا التسجيل فقط. لو طلب تنفيذ أي فعل في أي لغة (فتح/قفل/تنزيل/تثبيت برنامج/موقع/ملف/عرض/شيت/تقرير 50-300+ صفحة/استكمال أو توسيع بحث أو ملف سابق مثل «كملي على آخر بحث» أو «زودي عليه 30 صفحة»/صورة/فيديو/أمر/اختبار/فحص/مهام/InstaBox/بحث) لا تحاضر ولا ترفض ولا تدّعِ التنفيذ — اكتب تأكيداً فورياً قصيراً بنفس لغة المستخدم وأضف <<EXEC_GOAL>>{\"goal\": \"FULL detailed multi-step request verbatim\"}<</EXEC_GOAL>>."
         )
         parts: list[Any] = [
             types.Part.from_text(text=instruction),
@@ -1061,9 +1104,9 @@ class LLMRouter:
             if self._model_cooldowns.get(model_name, 0.0) > now:
                 continue
             elapsed = time.perf_counter() - started
-            if elapsed >= 3.2:
+            if elapsed >= min(3.2, FAST_THINK_BUDGET_SEC - 0.8):
                 break
-            attempt_timeout = 2.6 if elapsed < 0.6 else max(1.5, 3.4 - elapsed)
+            attempt_timeout = 2.4 if elapsed < 0.5 else max(1.4, FAST_THINK_BUDGET_SEC - elapsed - 0.5)
             try:
                 cfg_kwargs: dict[str, Any] = {
                     "system_instruction": system_prompt,
@@ -1114,6 +1157,35 @@ class LLMRouter:
                     )
                 if transcript and reply_text:
                     reply_text = enforce_soony_identity(reply_text, prompt=transcript)
+                    target_lang, _ = resolve_reply_language(transcript, history=history)
+                    # Enforce strict non-Arabic output when the spoken clip is clearly non-Arabic
+                    if target_lang != "ar" and re.search(r"[\u0600-\u06FF]", reply_text) and settings.groq_api_key.strip():
+                        fixed = await self._try_groq(
+                            settings=settings,
+                            system_prompt=build_system_prompt(
+                                settings,
+                                is_voice=True,
+                                has_screen=screen is not None,
+                                memories=memories,
+                                agent_status=self._get_agent_status_text(),
+                                accounts_summary=self._get_accounts_summary_text(),
+                                user_prompt=transcript,
+                                history=history,
+                            ),
+                            prompt=(
+                                f"{transcript}\n\n[STRICT TURN LANGUAGE LOCK: {target_lang}] "
+                                f"Reply 100% natively in {_LANG_LABELS.get(target_lang, target_lang)} ONLY with ZERO Arabic words."
+                            ),
+                            history=history,
+                            screen=screen,
+                            speed_tier="fast",
+                            started=started,
+                            errors=[],
+                            hedged=True,
+                            temperature=0.35,
+                        )
+                        if fixed is not None and fixed.text.strip():
+                            return transcript, fixed
                     latency = (time.perf_counter() - started) * 1000.0
                     self.hub.record_ai_metrics("gemini", latency)
                     self.hub.log("ai", "router", f"1-Call Voice [{model_name}] ({latency:.0f}ms)")
@@ -1127,8 +1199,8 @@ class LLMRouter:
             except Exception as exc:
                 is_timeout = isinstance(exc, (asyncio.TimeoutError, TimeoutError))
                 err_s = str(exc).strip() or (f"Timeout after {attempt_timeout:.1f}s" if is_timeout else type(exc).__name__)
-                if is_timeout or "429" in err_s or "503" in err_s or "UNAVAILABLE" in err_s:
-                    cd = 1800.0 if ("PerDay" in err_s or "RESOURCE_EXHAUSTED" in err_s) else (180.0 if is_timeout else 60.0)
+                if is_timeout or "429" in err_s or "503" in err_s or "404" in err_s or "NOT_FOUND" in err_s or "UNAVAILABLE" in err_s:
+                    cd = 1800.0 if ("PerDay" in err_s or "RESOURCE_EXHAUSTED" in err_s) else SLOW_MODEL_COOLDOWN_SEC
                     self._model_cooldowns[model_name] = time.monotonic() + cd
                 self.hub.log("warn", "router", f"1-Call Voice fallback ({model_name}): {err_s}")
                 continue
@@ -1153,17 +1225,18 @@ class LLMRouter:
         temperature: float | None = None,
     ) -> LLMReply | None:
         now = time.monotonic()
-        for model_name in candidates:
+        for idx, model_name in enumerate(candidates):
             if self._model_cooldowns.get(model_name, 0.0) > now:
                 continue
             elapsed = time.perf_counter() - started
-            if speed_tier in {"fast", "balanced"} and elapsed >= 3.8 and has_groq:
+            if speed_tier in {"fast", "balanced", "auto"} and elapsed >= (FAST_THINK_BUDGET_SEC - 0.6) and has_groq:
                 break
-            attempt_timeout = (
-                min(req_timeout, 2.5)
-                if (speed_tier in {"fast", "balanced"} and elapsed >= 3.5)
-                else req_timeout
-            )
+            if speed_tier in {"fast", "balanced", "auto"}:
+                first_cap = 2.2 if speed_tier == "fast" else 2.6
+                remaining = max(1.2, FAST_THINK_BUDGET_SEC - elapsed)
+                attempt_timeout = min(req_timeout, first_cap if idx == 0 else remaining)
+            else:
+                attempt_timeout = req_timeout
             try:
                 text = await self._call_gemini(
                     api_key=api_key,
@@ -1195,8 +1268,8 @@ class LLMRouter:
                 is_timeout = isinstance(exc, (asyncio.TimeoutError, TimeoutError))
                 err_s = str(exc).strip() or (f"Timeout after {attempt_timeout:.1f}s" if is_timeout else type(exc).__name__)
                 err = f"Gemini ({model_name}) failed: {err_s}"
-                if is_timeout or "429" in err_s or "503" in err_s or "UNAVAILABLE" in err_s:
-                    cd = 1800.0 if ("PerDay" in err_s or "RESOURCE_EXHAUSTED" in err_s) else (180.0 if is_timeout else 60.0)
+                if is_timeout or "429" in err_s or "503" in err_s or "404" in err_s or "NOT_FOUND" in err_s or "UNAVAILABLE" in err_s:
+                    cd = 1800.0 if ("PerDay" in err_s or "RESOURCE_EXHAUSTED" in err_s) else SLOW_MODEL_COOLDOWN_SEC
                     self._model_cooldowns[model_name] = time.monotonic() + cd
                 errors.append(err)
                 self.hub.log("warn", "router", err)
@@ -1220,9 +1293,9 @@ class LLMRouter:
         if not groq_key:
             return None
         groq_model = (
-            settings.groq_fast_model
+            (settings.groq_fast_model or "llama-3.1-8b-instant")
             if speed_tier == "fast"
-            else settings.groq_balanced_model
+            else (settings.groq_balanced_model or "llama-3.3-70b-versatile")
         )
         groq_prompt = (
             f"{prompt}\n[Active Window: {screen.active_process} — {screen.window_title}]"
@@ -1239,7 +1312,7 @@ class LLMRouter:
                 history=history,
                 screen=None,
                 extra_image_bytes=None,
-                timeout_sec=3.0 if (hedged or speed_tier == "fast") else (4.5 if speed_tier == "balanced" else 12.0),
+                timeout_sec=2.6 if (hedged or speed_tier == "fast") else (3.4 if speed_tier in {"balanced", "auto"} else 12.0),
                 temperature=temperature,
             )
             latency = (time.perf_counter() - started) * 1000.0
@@ -1297,26 +1370,31 @@ class LLMRouter:
             self_directives="" if settings.incognito else self._get_self_directives_text(),
         )
         detected_lang = detect_dominant_input_language(prompt)
-        explicit_target = _detect_explicit_target_language(prompt, history=history)
+        target_lang, is_explicit_override = resolve_reply_language(prompt, history=history)
         model_prompt = prompt
-        if explicit_target and explicit_target != detected_lang:
-            target_label = _LANG_LABELS.get(explicit_target, explicit_target)
-            if explicit_target == "ar":
+        if is_explicit_override and target_lang != detected_lang:
+            target_label = _LANG_LABELS.get(target_lang, target_lang)
+            if target_lang == "ar":
                 model_prompt = (
-                    f"{prompt}\n\n[System Override: Respond 100% in Cairo Egyptian Arabic ONLY (بالعامية المصرية القاهرية فقط).]"
+                    f"{prompt}\n\n[System Override: [STRICT TURN LANGUAGE LOCK: ar] Respond 100% in Cairo Egyptian Arabic ONLY (بالعامية المصرية القاهرية فقط).]"
                 )
             else:
                 model_prompt = (
-                    f"{prompt}\n\n[System Override: The user explicitly asked to continue/reply in {target_label}. "
+                    f"{prompt}\n\n[System Override: [STRICT TURN LANGUAGE LOCK: {target_lang}] The user explicitly asked to continue/reply in {target_label}. "
                     f"Reply 100% natively in {target_label} ONLY. Do NOT reply in Arabic or use any Arabic characters.]"
                 )
+        elif target_lang != "ar":
+            target_label = _LANG_LABELS.get(target_lang, target_lang)
+            model_prompt = (
+                f"{prompt}\n\n[STRICT TURN LANGUAGE LOCK: {target_lang}] Reply 100% natively in {target_label} ONLY with ZERO Arabic characters."
+            )
         errors: list[str] = []
         started = time.perf_counter()
         gen_temp = _resolve_generation_temperature(prompt)
         has_gemini = bool(settings.gemini_api_key.strip())
         has_groq = bool(settings.groq_api_key.strip())
 
-        # 1. Google Gemini (Primary, with fast parallel Groq hedge after 1.15s on fast voice / 2.0s otherwise)
+        # 1. Google Gemini (Primary, with strict FAST_THINK_BUDGET_SEC=4.2 and 0.85s parallel Groq hedge)
         groq_already_tried = False
         if has_gemini:
             bal_cfg = (
@@ -1342,15 +1420,15 @@ class LLMRouter:
             candidates = list(
                 dict.fromkeys(m for m in tier_map[decision.tier] if m and m not in UNRESPONSIVE_GEMINI_MODELS)
             )
-            timeout_map = {"fast": 4.2, "balanced": 4.8, "deep": 10.0}
-            req_timeout = timeout_map.get(decision.tier, 4.8)
+            timeout_map = {"fast": 2.2, "balanced": 2.6, "deep": 10.0}
+            req_timeout = timeout_map.get(decision.tier, 2.6)
 
             low_p = (prompt or "").lower()
             explicit_visual_q = extra_image_bytes is not None or (
                 screen is not None
                 and any(k in low_p for k in ("screen", "شاش", "شايف", "قدامي", "كاميرا", "camera", "صورة", "لقطة"))
             )
-            can_hedge = has_groq and decision.tier in {"fast", "balanced"} and not explicit_visual_q
+            can_hedge = has_groq and decision.tier in {"fast", "balanced", "auto"} and not explicit_visual_q
 
             if not can_hedge:
                 gem_reply = await self._try_gemini_candidates(
@@ -1390,7 +1468,7 @@ class LLMRouter:
                         temperature=gen_temp,
                     )
                 )
-                done, _ = await asyncio.wait({gem_task}, timeout=(1.15 if (is_voice and decision.tier == "fast") else 2.0))
+                done, _ = await asyncio.wait({gem_task}, timeout=FAST_HEDGE_DELAY_SEC)
                 if gem_task in done:
                     gem_reply = gem_task.result()
                     if gem_reply is not None:

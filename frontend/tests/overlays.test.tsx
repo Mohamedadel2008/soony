@@ -4,6 +4,7 @@ import { ConfirmModalOverlay } from "../src/components/ConfirmModalOverlay";
 import { CropOverlay } from "../src/components/CropOverlay";
 import { MiniOrbOverlay } from "../src/components/MiniOrbOverlay";
 import { SilentAskOverlay } from "../src/components/SilentAskOverlay";
+import { SoonyAvatar3D } from "../src/components/SoonyAvatar3D";
 
 describe("Overlay components unit & integration", () => {
   it("ConfirmModalOverlay approves with Enter and denies with Escape", async () => {
@@ -113,7 +114,8 @@ describe("Overlay components unit & integration", () => {
     const onCancel = vi.fn();
     const onCancelAgent = vi.fn();
     const hideOrb = vi.fn();
-    window.soonyDesktop = { hideOrb, resizeOrb: vi.fn(), openDashboard: vi.fn(), openSilentAsk: vi.fn() } as any;
+    const resizeOrb = vi.fn();
+    window.soonyDesktop = { hideOrb, resizeOrb, openDashboard: vi.fn(), openSilentAsk: vi.fn() } as any;
 
     const { rerender } = render(
       <MiniOrbOverlay
@@ -138,6 +140,11 @@ describe("Overlay components unit & integration", () => {
     );
 
     expect(screen.getByTestId("soony-avatar-fallback")).toBeInTheDocument();
+    const logoImg = screen.getByTestId("soony-avatar-logo") as HTMLImageElement;
+    expect(logoImg).toBeInTheDocument();
+    expect(logoImg.tagName).toBe("IMG");
+    expect(logoImg.getAttribute("src")).toContain("soony-icon.png");
+    expect(resizeOrb).toHaveBeenCalledWith(420, 188);
     expect(screen.getByText(/فتح Chrome والبحث في جوجل/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByLabelText("إنهاء"));
@@ -156,7 +163,27 @@ describe("Overlay components unit & integration", () => {
       />
     );
 
+    expect(resizeOrb).toHaveBeenLastCalledWith(380, 68);
     fireEvent.click(screen.getByLabelText("إنهاء"));
     expect(hideOrb).toHaveBeenCalledTimes(1);
+  });
+
+  it("SoonyAvatar3D renders official app logo medallion without any white VRM canvas", () => {
+    const { container } = render(
+      <SoonyAvatar3D
+        phase="listening"
+        micLevel={0.45}
+        lipSync={{ level: 0.6, open: 0.7, wide: 0.4, round: 0.2 }}
+        theme="superdesign-void"
+        avatarStyle="vrm"
+        avatarModelUrl="soony.vrm"
+        size={96}
+      />
+    );
+
+    const logoImg = screen.getByTestId("soony-avatar-logo") as HTMLImageElement;
+    expect(logoImg).toBeInTheDocument();
+    expect(logoImg.getAttribute("src")).toContain("soony-icon.png");
+    expect(container.querySelector("canvas")).toBeNull();
   });
 });

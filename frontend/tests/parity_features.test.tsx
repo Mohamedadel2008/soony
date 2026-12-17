@@ -188,7 +188,7 @@ describe("AYO parity features (Skills, Mermaid, Transform, Affordances, Island, 
     );
 
     expect(screen.getByText("خطوة 1/3: فتح Excel")).toBeInTheDocument();
-    expect(resizeOrb).toHaveBeenCalledWith(390, 128);
+    expect(resizeOrb).toHaveBeenCalledWith(420, 140);
     expect(screen.getByLabelText("إنهاء")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "إيقاف" }));
     expect(onCancelAgent).toHaveBeenCalledTimes(1);
@@ -636,8 +636,8 @@ describe("AYO parity features (Skills, Mermaid, Transform, Affordances, Island, 
           ok: true,
           json: async () => ({
             total_codes: 100,
-            standard_codes: 50,
-            online_codes: 50,
+            standard_codes: 0,
+            online_codes: 100,
             activated: true,
             activated_code: "AB12CD34",
             bound_ip: "192.168.1.50",
@@ -645,7 +645,7 @@ describe("AYO parity features (Skills, Mermaid, Transform, Affordances, Island, 
             needs_activation: false,
             app_locked: false,
             mismatch_attempts: 0,
-            version: "1.4.18",
+            version: "1.4.19",
           }),
         } as Response;
       }
@@ -711,9 +711,11 @@ describe("AYO parity features (Skills, Mermaid, Transform, Affordances, Island, 
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/التفعيل والترخيص - 100 كود \/ IP واحد/)).toBeInTheDocument();
+      expect(screen.getByText(/التفعيل والترخيص · 100 كود سحابي أونلاين/)).toBeInTheDocument();
       expect(screen.getByText("AB12CD34")).toBeInTheDocument();
-      expect(screen.getByTestId("license-codes-telemetry")).toHaveTextContent("100");
+      expect(screen.getByTestId("license-codes-telemetry")).toHaveTextContent("100 كود سحابي أونلاين");
+      expect(screen.getByTestId("license-codes-telemetry")).toHaveTextContent("أونلاين سحابي: 100");
+      expect(screen.getByTestId("license-codes-telemetry")).toHaveTextContent("محلي: 0");
     });
 
     fireEvent.click(screen.getByRole("button", { name: /التحقق من التحديثات/ }));

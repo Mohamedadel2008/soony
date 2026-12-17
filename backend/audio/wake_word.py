@@ -45,10 +45,12 @@ _REAL_SOONY_PREFIXES = ("soony", "sooni", "soonie", "suni", "سوني", "صون�
 
 
 def _matches_strict_sony(words: list[str]) -> bool:
-    """Allows Vosk English 'sony' ONLY when short/standalone or preceded by 'hey'/'ya', never buried in unrelated speech."""
-    if "sony" not in words:
-        return False
-    return len(words) <= 3 or words[0] in {"sony", "hey", "ya"}
+    """Allows Vosk English 'sony'/'sunny' when short/standalone or preceded by 'hey'/'ya', never buried in unrelated speech."""
+    if "sony" in words:
+        return len(words) <= 3 or words[0] in {"sony", "hey", "ya"}
+    if "sunny" in words:
+        return len(words) <= 2 or (len(words) <= 3 and words[0] in {"hey", "hi", "ok", "okay", "ya"})
+    return False
 
 
 def matches_wake_phrase(transcript: str, variants: Iterable[str]) -> bool:
@@ -61,7 +63,7 @@ def matches_wake_phrase(transcript: str, variants: Iterable[str]) -> bool:
         v = normalize_wake_text(variant)
         if not v or v in _AMBIGUOUS_WAKE_WORDS:
             continue
-        if v == "sony":
+        if v in {"sony", "sunny"}:
             if _matches_strict_sony(words):
                 return True
             continue
@@ -90,6 +92,7 @@ def matches_wake_phrase(transcript: str, variants: Iterable[str]) -> bool:
 
 _WAKE_GRAMMAR_TOKENS: tuple[str, ...] = (
     "sony",
+    "sunny",
     "so",
     "knee",
     "ni",
@@ -145,6 +148,7 @@ _WAKE_GRAMMAR_DISTRACTORS: tuple[str, ...] = (
 
 _GRAMMAR_POSITIVE_PHRASES: tuple[str, ...] = (
     "sony",
+    "sunny",
     "so knee",
     "su ni",
 )
@@ -249,8 +253,8 @@ class LocalWakeWordDetector:
             return False
         try:
             self._active_frames_fed += 1
-            # Delay partial wake checking until >=8 frames (~240ms) to filter brief Arabic syllables
-            check_partial = self._active_frames_fed >= 8 and (self._active_frames_fed % 3) == 0
+            # Check partial wake hits promptly (>=5 frames / ~150ms) for instant "سوني" response
+            check_partial = self._active_frames_fed >= 5 and (self._active_frames_fed % 2) == 0
             text = self._feed_single_recognizer(self._recognizer, pcm_int16_bytes, check_partial=check_partial)
             gram_text = (
                 self._feed_single_recognizer(self._grammar_recognizer, pcm_int16_bytes, check_partial=check_partial)

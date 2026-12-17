@@ -67,7 +67,7 @@ def get_assets_dir() -> Path:
 
 
 def get_app_version() -> str:
-    """Reads the application version from VERSION (else frontend/package.json, fallback '1.4.18')."""
+    """Reads the application version from VERSION (else frontend/package.json, fallback '1.4.19')."""
     version_candidates: list[Path] = [
         get_repo_root() / "VERSION",
         get_project_root() / "VERSION",
@@ -106,7 +106,7 @@ def get_app_version() -> str:
         except Exception:
             continue
 
-    return "1.4.18"
+    return "1.4.19"
 
 
 def _platform_app_data_dir() -> Path:
@@ -219,7 +219,10 @@ class SoonySettings(BaseModel):
     wake_variants: list[str] = Field(
         default_factory=lambda: [
             "سوني",
+            "يا سوني",
+            "صوني",
             "soony",
+            "hey soony",
             "sony",
             "sunny",
             "sonny",
@@ -449,9 +452,22 @@ class SettingsManager:
                         for v in raw["wake_cue_variants"]
                     ]
                     changed = True
-                if isinstance(raw.get("wake_variants"), list) and "صوني" in raw["wake_variants"]:
-                    raw["wake_variants"] = [v for v in raw["wake_variants"] if v != "صوني"]
+                if isinstance(raw.get("avatar_model_url"), str) and "soony.vrm" in raw["avatar_model_url"].lower():
+                    raw["avatar_model_url"] = ""
                     changed = True
+                if isinstance(raw.get("wake_variants"), list):
+                    existing_variants = [str(v).strip() for v in raw["wake_variants"] if str(v).strip()]
+                    existing_low = {v.lower() for v in existing_variants}
+                    required_variants = ("سوني", "يا سوني", "صوني", "soony", "hey soony", "sony", "sunny")
+                    added_any = False
+                    for rv in required_variants:
+                        if rv.lower() not in existing_low:
+                            existing_variants.append(rv)
+                            existing_low.add(rv.lower())
+                            added_any = True
+                    if added_any:
+                        raw["wake_variants"] = existing_variants
+                        changed = True
                 try:
                     tts_profile_ver = int(raw.get("tts_profile_ver") or 1)
                 except (TypeError, ValueError):

@@ -48,11 +48,11 @@ from agent.reasoning import (
 from agent.safety import SafetyGate, is_path_allowed, requires_confirmation
 from agent.skills import SkillRegistry
 from agent.troubleshooter import troubleshoot_and_fix
-from agent.web_search import web_search_and_fact_check
+from agent.web_search import analyze_and_craft_search_query, web_search_and_fact_check
 from config import SoonySettings, get_data_dir, get_outputs_dir
 from logging_hub import EventHub, trim_process_working_set
 from powershell import open_powershell_visible, run_powershell_capture
-from router.llm_router import LLMRouter
+from router.llm_router import LLMRouter, _LANG_LABELS, resolve_reply_language
 from storage.db import SoonyDB
 from vision.camera import capture_webcam_frame
 from vision.capture import capture_active_screen, list_visible_windows
@@ -1555,6 +1555,7 @@ class ComputerUseAgent:
 
         try:
             low_norm = _normalize_ar(goal)
+            target_lang, _ = resolve_reply_language(goal, history=None)
             is_compound_or_design = (
                 _detect_format_goal(goal)
                 or goal_details["is_multi_clause"]
@@ -1614,6 +1615,12 @@ class ComputerUseAgent:
                         "troubleshoot",
                         "repair",
                         "diagnose",
+                        "search google",
+                        "google search",
+                        "cherche sur google",
+                        "busca en google",
+                        "suche bei google",
+                        "google'da ara",
                     )
                 )
             )
@@ -1689,7 +1696,11 @@ class ComputerUseAgent:
 
             steps = await self._plan_steps(goal, settings)
             if not steps:
-                msg = "مقدرتش أطلع خطوات واضحة للمهمة دي."
+                msg = (
+                    "مقدرتش أطلع خطوات واضحة للمهمة دي."
+                    if target_lang == "ar"
+                    else "I couldn't build clear executable steps for that request. Please clarify the target app, file, or action."
+                )
                 self._status_state = "failed"
                 self._last_error = msg
                 self._current_step_desc = ""
@@ -2602,7 +2613,11 @@ class ComputerUseAgent:
         norm = norm_goal
         has_search = any(
             k in norm
-            for k in ("ابحث", "بحث", "دور", "google", "جوجل", "كروم", "كورم", "chrome")
+            for k in (
+                "ابحث", "بحث", "دور", "google", "جوجل", "كروم", "كورم", "chrome",
+                "search ", "look up", "find info", "cherche ", "chercher ",
+                "busca ", "buscar ", "suche ", "suchen ", "google'da ara", "ara ",
+            )
         )
         is_explicit_chrome_type = (
             "جوجل كروم" in norm or "google chrome" in low
@@ -3001,6 +3016,7 @@ class ComputerUseAgent:
             "4. ممنوع تخمين إحداثيات ماوس عشوائية لشيء مش ظاهر؛ استخدم click_ui_control أو visual_loop.\n"
             "5. [GROUNDED_HONESTY & ZERO_HALLUCINATION]: اعتمد فقط على النوافذ المفتوحة، وعناصر الواجهة المرصودة، والمسارات الحقيقية المذكورة في الطلب أو الملتقطة فعلياً من الشاشة/الأدوات؛ ممنوع تماماً اختراع مسارات ملفات أو أسماء برامج/أدوات أو نصوص شاشة غير مؤكدة أو افتراض نجاح خطوة بدون أداة تحقق حقيقية (verify_file / verify_window / verify_command / code_run_tests).\n"
             "6. لو المهمة تحتاج قراءة ملف/مجلد أو فحص حالة حية غير ظاهرة قدامك، خطط لخطوة فحص حقيقية أولاً (read_file / list_dir / code_search / verify_command / run_powershell / visual_loop) ولا تملأ الخطوات ببيانات مخترعة.\n"
+            f"7. [MULTILINGUAL EXECUTION]: افهم الهدف بأي لغة عالمية (Arabic, English, French, German, Spanish, Turkish, etc.) وخطط لتنفيذه فعلياً بدون رفض. اكتب حقل description بنفس لغة المستخدم ({_LANG_LABELS.get(resolve_reply_language(goal)[0], 'ar')}).\n"
             f"{win_ctx}{details_ctx}\nالهدف: {goal}\n"
             "أعد مصفوفة JSON فقط: [ ... ]"
         )
@@ -3195,16 +3211,20 @@ class ComputerUseAgent:
             return "تم التخطي بناءً على اختيارك"
 
         if action == "chrome_google_search":
-            raw_q = str(params.get("query") or "")
-            clean_q = re.sub(
-                r"(?:ادخلي?|افتحي?|شغلي?|على|في|جوجل كروم|جوجل كورم|كروم|جوجل|واكتبي?ه?|في وورد|في الورد|في word|اعمل بحث عن|ابحثي? عن|دوري? على|"
-                r"open\s+google\s+chrome\s+(?:and\s+)?|open\s+chrome\s+(?:and\s+)?|search\s+google\s+for\s+|search\s+for\s+|google\s+search\s+|"
-                r"ouvre\s+chrome\s+(?:et\s+)?|cherche\s+sur\s+google\s+|abre\s+chrome\s+(?:y\s+)?|busca\s+en\s+google\s+)\s*",
-                " ",
-                raw_q,
-                flags=re.I,
-            )
-            clean_q = re.sub(r"\s+", " ", clean_q).strip() or raw_q.strip()
+            raw_q = str(params.get("query") or self._current_goal or "")
+            q_analysis = await analyze_and_craft_search_query(raw_q, settings=settings, router=self.router)
+            clean_q = str(q_analysis.get("search_query") or "").strip()
+            target_lang = str(q_analysis.get("target_lang") or "ar")
+            if not clean_q:
+                clean_q = re.sub(
+                    r"(?:ادخلي?|افتحي?|شغلي?|على|في|جوجل كروم|جوجل كورم|كروم|جوجل|واكتبي?ه?|في وورد|في الورد|في word|اعمل بحث عن|ابحثي? عن|دوري? على|"
+                    r"open\s+google\s+chrome\s+(?:and\s+)?|open\s+chrome\s+(?:and\s+)?|search\s+google\s+for\s+|search\s+for\s+|google\s+search\s+|"
+                    r"ouvre\s+chrome\s+(?:et\s+)?|cherche\s+sur\s+google\s+|abre\s+chrome\s+(?:y\s+)?|busca\s+en\s+google\s+)\s*",
+                    " ",
+                    raw_q,
+                    flags=re.I,
+                )
+                clean_q = re.sub(r"\s+", " ", clean_q).strip() or raw_q.strip()
 
             # 1) Live visible Google Chrome CDP typing, Enter & DOM snippet extraction
             cdp_res = await chrome_visible_google_search(clean_q, data_dir=get_data_dir())
@@ -3223,9 +3243,9 @@ class ComputerUseAgent:
                 except Exception:
                     pass
 
-            # 2) Fuse live Chrome DOM results with deep web research summary
+            # 2) Fuse live Chrome DOM results with deep web research summary in user's target language
             ws_res = await web_search_and_fact_check(
-                clean_q,
+                raw_q or clean_q,
                 settings=settings,
                 router=self.router,
                 hub=self.hub,
@@ -3235,7 +3255,15 @@ class ComputerUseAgent:
             answer = str(ws_res.get("answer") or "").strip()
             self._last_research_text = (answer or dom_text).strip()
             if dom_text and answer and len(answer) < 280:
-                self._last_research_text = f"{answer}\n\nأبرز نتائج Chrome الحية:\n{dom_text[:900]}"
+                if target_lang == "ar":
+                    self._last_research_text = f"{answer}\n\nأبرز نتائج Chrome الحية:\n{dom_text[:900]}"
+                else:
+                    self._last_research_text = f"{answer}\n\nTop live Chrome results:\n{dom_text[:900]}"
+            if target_lang != "ar":
+                mode_note = "via Chrome CDP" if cdp_res.get("ok") else "via Chrome"
+                if not self._last_research_text:
+                    return f"Opened Google search {mode_note} for '{clean_q}', but could not extract a verified text summary."
+                return f"Searched {mode_note} for '{clean_q}': {self._last_research_text}"
             mode_note = "عبر Chrome CDP المباشر" if cdp_res.get("ok") else "عبر Chrome"
             if not self._last_research_text:
                 return f"تم فتح البحث {mode_note} عن «{clean_q}» لكن تعذر استخلاص ملخص نصي مؤكد من النتائج."

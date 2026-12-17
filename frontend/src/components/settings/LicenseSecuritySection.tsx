@@ -272,7 +272,7 @@ export function LicenseSecuritySection({
       <div className="space-y-1">
         <div className="font-editorial italic font-bold text-3xl tracking-tight">Soony Ai</div>
         <div className="text-xs opacity-70">
-          الإصدار {updateInfo?.current_version || effectiveLicense?.version || "1.4.18"} · ويندوز x64
+          الإصدار {updateInfo?.current_version || effectiveLicense?.version || "1.4.19"} · ويندوز x64
         </div>
       </div>
 
@@ -367,7 +367,7 @@ export function LicenseSecuritySection({
             ) : (
               <KeyRound className="w-4 h-4 text-accent" aria-hidden="true" />
             )}
-            <span>التفعيل والترخيص - 100 كود / IP واحد</span>
+            <span>التفعيل والترخيص · 100 كود سحابي أونلاين · IP واحد لكل كود</span>
           </div>
           <span
             className={`px-3 py-1 rounded-full text-[11px] font-bold border ${
@@ -455,10 +455,11 @@ export function LicenseSecuritySection({
           </div>
         </div>
 
-        <div className="text-[11px] opacity-80 flex flex-wrap gap-x-4 gap-y-1" dir="rtl" data-testid="license-codes-telemetry">
+        <div className="text-[11px] opacity-85 flex flex-wrap items-center gap-x-4 gap-y-1" dir="rtl" data-testid="license-codes-telemetry">
+          <span className="font-bold text-accent">100 كود سحابي أونلاين · IP واحد لكل كود</span>
           <span>إجمالي الأكواد: {formatArabicNumber(effectiveLicense?.total_codes ?? 100)}</span>
-          <span>عادية: {formatArabicNumber(effectiveLicense?.standard_codes ?? 50)}</span>
-          <span>أونلاين: {formatArabicNumber(effectiveLicense?.online_codes ?? 50)}</span>
+          <span>أونلاين سحابي: {formatArabicNumber(effectiveLicense?.online_codes ?? 100)}</span>
+          <span>محلي: {formatArabicNumber(effectiveLicense?.standard_codes ?? 0)}</span>
         </div>
 
         <form onSubmit={(e) => void handleActivateLicense(e)} className="flex flex-wrap items-center gap-2 text-xs">

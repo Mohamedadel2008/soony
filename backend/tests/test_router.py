@@ -534,4 +534,57 @@ async def test_v1417_grounded_honesty_low_temp_and_anti_hallucination(
     hub.close()
 
 
+@pytest.mark.asyncio
+async def test_v1419_strict_language_lock_and_fast_budget_groq_race(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import time
+    from router.llm_router import FAST_THINK_BUDGET_SEC, resolve_reply_language
+
+    assert FAST_THINK_BUDGET_SEC < 5.0
+
+    cfg = SoonySettings(
+        gemini_api_key="fake-key",
+        groq_api_key="fake-groq",
+        openrouter_api_key="",
+        ollama_enabled=False,
+    )
+
+    en_sys = build_system_prompt(cfg, is_voice=False, has_screen=False, user_prompt="How does DNS work?")
+    assert "[STRICT TURN LANGUAGE LOCK: en]" in en_sys
+
+    ar_sys = build_system_prompt(cfg, is_voice=False, has_screen=False, user_prompt="اشرحلي ازاي DNS شغال")
+    assert "[STRICT TURN LANGUAGE LOCK: ar]" in ar_sys
+
+    lang, ov = resolve_reply_language(
+        "كملي بالإنجليزي",
+        [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}],
+    )
+    assert lang == "en" and ov is True
+
+    hub = EventHub()
+    router = LLMRouter(hub)
+
+    async def slow_gemini(*_a, **_kw):
+        await asyncio.sleep(6.0)
+        return "Slow response"
+
+    async def fast_groq(*_a, **_kw):
+        await asyncio.sleep(0.02)
+        return "DNS translates domain names to IP addresses."
+
+    monkeypatch.setattr(router, "_call_gemini", slow_gemini)
+    monkeypatch.setattr(router, "_call_openai_compat", fast_groq)
+
+    t0 = time.perf_counter()
+    reply = await router.generate("How does DNS work?", settings=cfg, is_voice=False)
+    elapsed = time.perf_counter() - t0
+    assert reply.provider == "groq"
+    assert "DNS" in reply.text
+    assert elapsed < 2.0
+    hub.close()
+
+
+
 

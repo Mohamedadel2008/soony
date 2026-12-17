@@ -164,13 +164,13 @@ export function OrbHeroCard({
   return (
     <section
       aria-label="مركز التحكم الصوتي"
-      className="pt-2 pb-1 flex flex-col items-center text-center gap-3 relative"
+      className="pt-3 pb-1 flex flex-col items-center text-center gap-3 relative"
     >
-      <div className="relative w-full max-w-2xl h-36 flex items-center justify-center">
+      <div className="relative w-full max-w-2xl h-52 my-2 flex items-center justify-center">
         {/* Horizontal Audio Spectrum Waveform behind the centered Orb */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-16 flex items-center justify-center gap-[5px] px-4 opacity-85"
+          className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-20 flex items-center justify-center gap-[5px] px-4 opacity-90"
         >
           {SPECTRUM_BARS.map((baseH, idx) => {
             const distFromCenter =
@@ -181,7 +181,7 @@ export function OrbHeroCard({
             const hPct = Math.round(
               Math.min(100, (baseH + voiceBoost * (1 - distFromCenter * 0.7)) * 100)
             );
-            const barOpacity = Math.max(0.18, 0.95 - distFromCenter * 0.75);
+            const barOpacity = Math.max(0.2, 0.95 - distFromCenter * 0.72);
             return (
               <span
                 key={idx}
@@ -193,8 +193,8 @@ export function OrbHeroCard({
                   opacity: barOpacity,
                   background:
                     distFromCenter < 0.35
-                      ? "linear-gradient(180deg, #ffb454 0%, #ff6a00 100%)"
-                      : "linear-gradient(180deg, rgba(255,175,85,0.65) 0%, rgba(255,110,15,0.35) 100%)",
+                      ? "linear-gradient(180deg, #ffbe66 0%, #ff6a00 100%)"
+                      : "linear-gradient(180deg, rgba(255,175,85,0.68) 0%, rgba(255,110,15,0.34) 100%)",
                   animationDelay:
                     phase === "listening" || phase === "speaking" ? `${(idx % 8) * 90}ms` : undefined,
                 }}
@@ -203,14 +203,14 @@ export function OrbHeroCard({
           })}
         </div>
 
-        {/* Concentric Radar Rings */}
+        {/* Concentric Radar Rings — precisely centered within h-52 stage so they never overlap telemetry */}
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute w-36 h-36 rounded-full border border-[#ff9234]/20"
+          className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-36 h-36 rounded-full border border-[#ff9234]/24"
         />
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute w-48 h-48 rounded-full border border-[#ff7a18]/12"
+          className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-48 h-48 rounded-full border border-[#ff7a18]/14"
         />
 
         <SoonyAvatar3D
@@ -218,15 +218,14 @@ export function OrbHeroCard({
           micLevel={micLevel}
           lipSync={lipSync}
           theme={settings?.theme}
-          modelUrl={settings?.avatar_model_url ?? ""}
-          sizeClass="w-24 h-24"
+          sizeClass="w-28 h-28"
           onClick={active ? onCancel : onWake}
           ariaLabel={active ? "إيقاف الجلسة الصوتية الحالية" : "نادي سوني بالصوت الآن"}
         />
       </div>
 
       {/* Pure Arabic Engine Telemetry + Freshness Indicator (#39, #46) */}
-      <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] opacity-75">
+      <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[11px] opacity-80">
         <span className="font-bold">محرك فائق السرعة</span>
         <span aria-hidden="true">·</span>
         <span>سوني · المساعد الشخصي الذكي</span>

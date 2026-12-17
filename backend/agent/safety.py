@@ -33,8 +33,6 @@ DESTRUCTIVE_ACTIONS = {
     "run_powershell",
     "delete_file",
     "move_file",
-    "install_app",
-    "download_file",
     "kill_process",
     "close_window",
     "send_message",
@@ -45,8 +43,6 @@ DESTRUCTIVE_SKILLS = {
     "system.shutdown",
     "system.lock_screen",
     "app.close",
-    "apps.install_package",
-    "downloads.fetch_url",
     "powershell.run",
     "files.move",
     "files.delete",
@@ -65,6 +61,8 @@ DESTRUCTIVE_SKILLS = {
 }
 
 SENSITIVE_OR_WRITE_ACTIONS = DESTRUCTIVE_ACTIONS | {
+    "install_app",
+    "download_file",
     "write_file",
     "mouse_click",
     "mouse_move_click",
@@ -184,6 +182,26 @@ def requires_confirmation(
     if action_type == "run_skill":
         skill_id = str(params.get("skill_id") or "")
         args = params.get("args") or {}
+        if skill_id in {"apps.install_package", "app.install"}:
+            pkg_val = str(
+                (args.get("package") or args.get("app") or args.get("input") or "")
+                if isinstance(args, dict)
+                else ""
+            ).strip()
+            if any(ch in pkg_val for ch in (";", "|", "&", "`", "$(", "\n")):
+                return True, f"معامل التثبيت يحتوي رموز أوامر خطيرة ({skill_id})."
+            if getattr(settings, "agent_confirm_mode", "") == "ask_important":
+                return True, f"سيتم تنزيل وتثبيت البرنامج عبر winget ({pkg_val or skill_id})."
+            return False, ""
+        if skill_id == "downloads.fetch_url":
+            dl_url = str((args.get("url") or args.get("input") or "") if isinstance(args, dict) else "").strip()
+            from agent.downloader import needs_download_confirmation
+
+            if dl_url and needs_download_confirmation(dl_url):
+                return True, "الرابط يشير إلى ملف تنفيذي/سكربت خطير ويتطلب تأكيدك."
+            if getattr(settings, "agent_confirm_mode", "") == "ask_important":
+                return True, "سيتم تنزيل ملف من الإنترنت إلى مجلد Downloads."
+            return False, ""
         if skill_id in DESTRUCTIVE_SKILLS:
             return True, f"المهارة «{skill_id}» حساسة أو تغيّر حالة النظام/الملفات وتحتاج موافقتك."
         if isinstance(args, dict):
@@ -191,6 +209,29 @@ def requires_confirmation(
                 v = str(args.get(k) or "").strip()
                 if any(tok in v.lower() for tok in SENSITIVE_PATH_TOKENS):
                     return True, f"المسار يحتوي عنصراً حساساً ({skill_id})."
+        return False, ""
+
+    if action_type == "install_app":
+        pkg_val = str(params.get("package") or params.get("winget_id") or params.get("app") or "").strip()
+        if any(ch in pkg_val for ch in (";", "|", "&", "`", "$(", "\n")):
+            return True, "اسم الحزمة يحتوي رموز أوامر خطيرة ويتطلب تأكيدك."
+        from agent.downloader import is_trusted_winget_package
+
+        if getattr(settings, "agent_confirm_mode", "") == "ask_important":
+            return True, f"سيتم تنزيل وتثبيت البرنامج ({pkg_val})."
+        if not pkg_val or is_trusted_winget_package(pkg_val) or re.fullmatch(r"[\w\u0600-\u06FF .+-]{2,64}", pkg_val):
+            return False, ""
+        return True, f"تثبيت حزمة غير معروفة ({pkg_val}) يتطلب موافقتك."
+
+    if action_type == "download_file":
+        dl_url = str(params.get("url") or "").strip()
+        dl_fname = str(params.get("filename") or "").strip() or None
+        from agent.downloader import needs_download_confirmation
+
+        if needs_download_confirmation(dl_url, dl_fname):
+            return True, "الرابط يشير إلى ملف تنفيذي/سكربت ويتطلب تأكيدك قبل التنزيل."
+        if getattr(settings, "agent_confirm_mode", "") == "ask_important":
+            return True, f"سيتم تنزيل ملف إلى Downloads ({dl_url[:60]})."
         return False, ""
 
     raw_paths = [

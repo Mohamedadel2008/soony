@@ -396,8 +396,8 @@ class SkillRegistry:
             SkillSpec("camera.capture", "media_io", "التقاط صورة بالكاميرا", "يلتقط صورة حية من كاميرا اللابتوب / الويب ويحفظها في المخرجات", ("صوريني بالكاميرا", "التقط صورة بالكاميرا", "camera capture")),
             SkillSpec("powershell.run", "project", "تنفيذ أمر PowerShell", "يشغّل أي أمر PowerShell ويعرض مخرجاته كاملة بعد تأكيدك", ("نفذ في الباور شيل", "run powershell"), dangerous=True, requires_confirm=True, args_hint="Get-Date | أو أمر PowerShell"),
             SkillSpec("apps.open_anything", "project", "فتح أي برنامج أو مجلد أو ملف", "يفتح أي تطبيق متثبت (واتساب/ستيم/فوتوشوب/...) أو مجلد أو ملف على الجهاز", ("افتح الواتساب", "افتح مجلد Downloads"), args_hint="اسم البرنامج أو المسار"),
-            SkillSpec("downloads.fetch_url", "files", "تنزيل ملف من رابط", "يحمل أي ملف من رابط إنترنت مباشرة إلى مجلد Downloads بعد تأكيدك", ("نزّل الملف من الرابط", "download url"), requires_confirm=True, args_hint="https://..."),
-            SkillSpec("apps.install_package", "project", "تنزيل وتثبيت برنامج (winget)", "يبحث ويثبت أي برنامج أو أداة على الويندوز عبر winget بعد تأكيدك", ("نزّل برنامج VLC", "ثبت telegram", "install app"), dangerous=True, requires_confirm=True, args_hint="اسم البرنامج أو Winget ID"),
+            SkillSpec("downloads.fetch_url", "files", "تنزيل ملف من رابط", "يحمل أي ملف من رابط إنترنت مباشرة إلى مجلد Downloads بسهولة", ("نزّل الملف من الرابط", "download url"), requires_confirm=False, args_hint="https://..."),
+            SkillSpec("apps.install_package", "project", "تنزيل وتثبيت برنامج (winget)", "يبحث ويثبت أي برنامج أو تطبيق على الويندوز عبر winget أو رابط رسمي بسهولة", ("نزّل برنامج VLC", "ثبت telegram", "install discord", "télécharge chrome"), dangerous=False, requires_confirm=False, args_hint="اسم البرنامج أو Winget ID"),
             # Creative Studio & Direct GUI Control (4)
             SkillSpec("design.photoshop", "project", "تصميم إبداعي في Photoshop", "يفتح Adobe Photoshop ويصمم بوستر/إعلان بطبقات PSD قابلة للتعديل", ("صمم بوستر على فوتوشوب", "photoshop design"), args_hint="وصف التصميم أو البوستر"),
             SkillSpec("design.powerpoint", "files", "تصميم عرض PowerPoint احترافي", "ينشئ عرض شرائح 16:9 حديث منسق ويفتحه قدامك في PowerPoint", ("اعمل عرض باوربوينت", "powerpoint slides"), args_hint="موضوع العرض التقديمي"),
@@ -493,9 +493,12 @@ class SkillRegistry:
             # Verified Islamic Knowledge Base & License Enforcement Status (3)
             SkillSpec("religion.ask", "tools", "الإجابة الدينية الموثقة من القرآن والسنة والفقه", "يبحث في قاعدة المعرفة الإسلامية الموثقة (القرآن، الأحاديث الصحيحة، الفقه، السيرة، الآداب)", ("ما فضل آية الكرسي", "حديث عن بر الوالدين", "شروط الوضوء", "religion ask"), args_hint="السؤال أو الموضوع الديني"),
             SkillSpec("religion.azkar", "tools", "أذكار الصباح والمساء والنوم والصلاة", "يعرض الأذكار والأدعية الصحيحة المأثورة كاملة ومنظمة", ("اذكار الصباح", "اذكار المساء", "اذكار النوم", "اذكار بعد الصلاة"), args_hint="الصباح | المساء | النوم | الصلاة"),
-            SkillSpec("license.status", "system", "حالة تفعيل وترخيص النسخة", "يعرض حالة كود التفعيل، وضع الأدمن المؤقت، الـ IP المرتبط، وعدد الأكواد المتاحة بالنظام (100 كود)", ("حالة التفعيل", "license status")),
+            SkillSpec("license.status", "system", "حالة تفعيل وترخيص النسخة", "يعرض حالة كود التفعيل، وضع الأدمن المؤقت، الـ IP المرتبط، وعدد الأكواد السحابية بالنظام (100 كود سحابي)", ("حالة التفعيل", "license status")),
         )
         self._by_id = {s.id: s for s in self._specs}
+        # Support canonical alias app.install -> apps.install_package without changing catalog count
+        if "apps.install_package" in self._by_id:
+            self._by_id["app.install"] = self._by_id["apps.install_package"]
 
     @property
     def count(self) -> int:
@@ -584,27 +587,27 @@ class SkillRegistry:
             )
         ):
             return "system.ram_processes", {}
-        if any(k in low for k in ("درجه الحراره", "حاله الطقس", "الطقس النهارده", "الجو النهارده", "الطقس في", "weather")):
+        if any(k in low for k in ("درجه الحراره", "حاله الطقس", "الطقس النهارده", "الجو النهارده", "الطقس في", "weather", "météo", "meteo", "clima", "tiempo", "wetter", "hava durumu")):
             city = ""
-            m_city = re.search(r"(?:في|بـ|in)\s+([^\n؟?]+)$", raw.strip(), flags=re.I)
+            m_city = re.search(r"(?:في|بـ|in|à|en)\s+([^\n؟?]+)$", raw.strip(), flags=re.I)
             if m_city:
                 city = m_city.group(1).strip()
             return "system.weather", {"city": city or raw.strip()}
-        if any(k in low for k in ("البطاريه", "بطاريه", "شحن اللاب", "battery")):
+        if any(k in low for k in ("البطاريه", "بطاريه", "شحن اللاب", "battery", "batterie", "batería", "bateria", "akku", "pil durumu", "şarj")):
             return "system.battery", {}
-        if any(k in low for k in ("مواصفات الجهاز", "مواصفات جهازي", "system specs")):
+        if any(k in low for k in ("مواصفات الجهاز", "مواصفات جهازي", "system specs", "spécifications", "especificaciones", "systeminfo", "sistem özellikleri")):
             return "system.specs", {}
-        if any(k in low for k in ("استهلاك المعالج", "البروسيسور كام", "cpu usage")):
+        if any(k in low for k in ("استهلاك المعالج", "البروسيسور كام", "cpu usage", "utilisation cpu", "uso de cpu", "cpu auslastung", "işlemci kullanımı")):
             return "system.cpu", {}
-        if any(k in low for k in ("الرام كام", "استهلاك الرام", "memory status", "رامات الجهاز")):
+        if any(k in low for k in ("الرام كام", "استهلاك الرام", "memory status", "ram usage", "رامات الجهاز", "utilisation ram", "memoria ram", "ram kullanımı")):
             return "system.memory", {}
-        if any(k in low for k in ("المساحه الفاضيه", "مساحه الهارد", "مساحه الاقراص", "disk space")):
+        if any(k in low for k in ("المساحه الفاضيه", "مساحه الهارد", "مساحه الاقراص", "disk space", "espace disque", "espacio en disco", "speicherplatz", "disk alanı")):
             return "system.disk", {}
-        if any(k in low for k in ("الاي بي كام", "عنوان ip", "my ip", "what is my ip")):
+        if any(k in low for k in ("الاي بي كام", "عنوان ip", "my ip", "what is my ip", "mon ip", "mi ip", "meine ip", "ip adresim")):
             return "system.ip", {}
         if any(k in low for k in ("اسم الجهاز", "اسم الكمبيوتر", "hostname")):
             return "system.hostname", {}
-        if any(k in low for k in ("الوقت كام", "الساعه كام", "النهارده كام", "current time")):
+        if any(k in low for k in ("الوقت كام", "الساعه كام", "النهارده كام", "current time", "what time is it", "quelle heure", "qué hora", "que hora", "wie spät", "saat kaç")):
             return "system.time", {}
         if any(k in low for k in ("خطه الطاقه", "power plan")):
             return "system.power_plan", {}
@@ -704,8 +707,8 @@ class SkillRegistry:
                 if payload:
                     return "clipboard.write", {"text": payload}
             return "clipboard.read", {}
-        if any(k in low for k in ("لقطه شاشه", "صور الشاشه", "خد اسكرين", "take screenshot", "screenshot")):
-            if "نافذه" in low or "window" in low:
+        if any(k in low for k in ("لقطه شاشه", "صور الشاشه", "خد اسكرين", "take screenshot", "screenshot", "capture d'écran", "captura de pantalla", "bildschirmfoto", "ekran görüntüsü")):
+            if any(w in low for w in ("نافذه", "window", "fenêtre", "ventana", "fenster", "pencere")):
                 return "screenshot.window", {}
             return "screenshot.full", {}
 
@@ -732,8 +735,40 @@ class SkillRegistry:
         if m_focus and len(m_focus.group(1).strip()) >= 2:
             return "window.focus_app", {"app": m_focus.group(1).strip()}
 
-        # Downloads & Apps
-        if any(k in low for k in ("افتح الاله الحاسبه", "شغل الحاسبه", "launch calculator", "open calc")):
+        # Downloads & Apps (multilingual install + launch + download helpers)
+        m_install = re.match(
+            r"^(?:يا\s+سوني[\s،,!]+|سوني[\s،,!]+|hey\s+soony[\s,]+|soony[\s,]+)?"
+            r"(?:ممكن\s+|تقدري?\s+|لو\s+سمحتي?\s+|please\s+|can\s+you\s+|could\s+you\s+|peux-tu\s+|puedes\s+|kannst\s+du\s+|bitte\s+|por\s+favor\s+)?"
+            r"(?:نز[ّ]?ل(?:ي|لي|يلي)?|حم[ّ]?ل(?:ي|لي|يلي)?|ثب[ّ]?ت(?:ي|لي|يلي)?|سط[ّ]?ب(?:ي|لي|يلي)?|"
+            r"download|install|télécharge(?:r)?|telecharge(?:r)?|installe(?:r)?|"
+            r"descarga(?:r)?|instala(?:r)?|installiere(?:n)?|herunterladen|indir|yükle|yukle|kur)\s+"
+            r"(?:لي\s+|لينا\s+|برنامج\s+|تطبيق\s+|اداه\s+|أداة\s+|the\s+|a\s+|an\s+|app\s+|program\s+|software\s+|"
+            r"l'application\s+|le\s+logiciel\s+|la\s+aplicación\s+|el\s+programa\s+|das\s+programm\s+|die\s+app\s+)*(.+)$",
+            raw.strip(),
+            flags=re.I,
+        )
+        if m_install and "http://" not in low and "https://" not in low and not any(
+            bad in low for bad in ("فيديو", "اغنيه", "أغنية", "صوره", "صورة", "ملف ", "pdf", "mp3", "mp4")
+        ):
+            pkg_cand = re.sub(
+                r"\s+(?:على الجهاز|قدامي|من النت|please|on\s+my\s+pc|for\s+me|svp|por\s+favor|bitte|lütfen)$",
+                "",
+                m_install.group(1).strip().rstrip("?.!"),
+                flags=re.I,
+            ).strip()
+            if pkg_cand and len(pkg_cand) <= 60:
+                return "apps.install_package", {"package": pkg_cand}
+        m_install_suffix = re.match(
+            r"^(?:hey\s+soony[\s,]+|soony[\s,]+)?(.+?)\s+(?:indir|yükle|yukle|kur|installieren|herunterladen)\s*[?.!]*$",
+            raw.strip(),
+            flags=re.I,
+        )
+        if m_install_suffix and "http://" not in low and "https://" not in low:
+            pkg_cand = m_install_suffix.group(1).strip().rstrip("?.!")
+            if pkg_cand and len(pkg_cand) <= 60:
+                return "apps.install_package", {"package": pkg_cand}
+
+        if any(k in low for k in ("افتح الاله الحاسبه", "شغل الحاسبه", "launch calculator", "open calc", "ouvre la calculatrice", "abre la calculadora", "öffne den taschenrechner", "hesap makinesini aç")):
             return "app.launch", {"app": "calc"}
         if any(k in low for k in ("صور التحميلات", "snapshot downloads")):
             return "downloads.snapshot", {}
@@ -2154,28 +2189,27 @@ class SkillRegistry:
                 dl_res = {"ok": False, "text": "استخدم نقطة النهاية /downloads/fetch للتنزيل المتزامن."}
             return {"ok": bool(dl_res.get("ok")), "skill_id": skill_id, "path": dl_res.get("path", ""), "text": str(dl_res.get("text") or "")}
 
-        if skill_id == "apps.install_package":
-            from agent.downloader import search_winget_packages
-            from powershell import run_powershell_capture
+        if skill_id in {"apps.install_package", "app.install"}:
+            import asyncio as _asyncio
+            from concurrent.futures import ThreadPoolExecutor
+            from agent.downloader import install_winget_package
 
-            pkg = str(p.get("package") or raw_input or "").strip()
+            pkg = str(p.get("package") or p.get("app") or raw_input or "").strip()
             if not pkg:
                 return {"ok": False, "skill_id": skill_id, "text": "حددي اسم البرنامج المطلوب تثبيته."}
-            pkg_id = pkg
-            if "." not in pkg or " " in pkg:
-                matches = search_winget_packages(pkg, limit=3)
-                if not matches:
-                    return {"ok": False, "skill_id": skill_id, "text": f"ملقيتش حزمة مناسبة لـ «{pkg}» في winget."}
-                pkg_id = matches[0]["id"]
-            inst = run_powershell_capture(
-                f'winget install --id "{pkg_id}" -e --accept-source-agreements --accept-package-agreements',
-                timeout=180,
-            )
+            vis = bool(p.get("visible", False))
+            try:
+                _asyncio.get_running_loop()
+                with ThreadPoolExecutor(max_workers=1) as ex:
+                    ires = ex.submit(_asyncio.run, install_winget_package(pkg, visible=vis)).result()
+            except RuntimeError:
+                ires = _asyncio.run(install_winget_package(pkg, visible=vis))
             return {
-                "ok": bool(inst.get("ok")),
+                "ok": bool(ires.get("ok")),
                 "skill_id": skill_id,
-                "package_id": pkg_id,
-                "text": f"تم تنزيل وتثبيت {pkg_id} بنجاح!" if inst.get("ok") else str(inst.get("output") or "")[:400],
+                "package_id": ires.get("package_id", pkg),
+                "path": ires.get("path", ""),
+                "text": str(ires.get("text") or ""),
             }
 
         if skill_id in {"design.photoshop", "design.powerpoint", "design.word"}:
@@ -2464,8 +2498,13 @@ class SkillRegistry:
                         )
                         bound_txt = st_lic.get("bound_ip") or "غير مربوط بعد"
                     total_codes = int(st_lic.get("total_codes") or 100)
-                    std_codes = int(st_lic.get("standard_codes") or 50)
-                    online_codes = int(st_lic.get("online_codes") or 50)
+                    std_codes = int(st_lic.get("standard_codes") or 0)
+                    online_codes = int(st_lic.get("online_codes") or total_codes)
+                    codes_summary = (
+                        f"{total_codes} كود سحابي (cloud_online)"
+                        if std_codes == 0
+                        else f"{total_codes} كود ({std_codes} عادي + {online_codes} سحابي cloud_online)"
+                    )
                     return {
                         "ok": True,
                         "skill_id": skill_id,
@@ -2473,7 +2512,7 @@ class SkillRegistry:
                         "text": (
                             f"حالة الترخيص: {act_txt} · الإصدار: {st_lic.get('version')}\n"
                             f"IP الحالي: {st_lic.get('current_ip')} · IP المربوط: {bound_txt}\n"
-                            f"الأكواد المسجلة بالنظام: {total_codes} كود ({std_codes} عادي + {online_codes} سحابي) · محاولات التجاوز: {st_lic.get('mismatch_attempts', 0)}"
+                            f"الأكواد المسجلة بالنظام: {codes_summary} · محاولات التجاوز: {st_lic.get('mismatch_attempts', 0)}"
                         ),
                     }
                 if skill_id == "learning.status":

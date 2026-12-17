@@ -288,6 +288,8 @@ class CloudSyncManager:
                         lic_upserts[c] = {
                             "code": c,
                             "batch_index": int(lc.get("batch_index") or 0),
+                            "tier": "cloud_online",
+                            "code_hash": str(lc.get("code_hash") or ""),
                             "status": str(lc.get("status") or "bound"),
                             "bound_ip": str(lc.get("bound_ip") or ""),
                             "bound_device_id": str(lc.get("bound_device_id") or ""),
@@ -307,6 +309,8 @@ class CloudSyncManager:
                     lic_upserts[c] = {
                         "code": c,
                         "batch_index": int(pl.get("batch_index") or 0),
+                        "tier": "cloud_online",
+                        "code_hash": str(pl.get("code_hash") or ""),
                         "status": str(pl.get("status") or "bound"),
                         "bound_ip": str(pl.get("bound_ip") or ""),
                         "bound_device_id": str(pl.get("bound_device_id") or dev_id),
@@ -409,11 +413,11 @@ class CloudSyncManager:
                 if not is_valid_cohort_license_code(lc_code):
                     continue
                 stmts.append(
-                    "INSERT INTO soony_license_codes (code, batch_index, status, bound_ip, bound_device_id, failed_attempts, last_failed_ip, activated_at, locked_at, updated_at) "
-                    f"VALUES ({_sql_lit(lc_code)}, {int(pl.get('batch_index') or 0)}, {_sql_lit(pl.get('status') or 'bound')}, "
+                    "INSERT INTO soony_license_codes (code, batch_index, tier, code_hash, status, bound_ip, bound_device_id, failed_attempts, last_failed_ip, activated_at, locked_at, updated_at) "
+                    f"VALUES ({_sql_lit(lc_code)}, {int(pl.get('batch_index') or 0)}, 'cloud_online', {_sql_lit(pl.get('code_hash') or '')}, {_sql_lit(pl.get('status') or 'bound')}, "
                     f"{_sql_lit(pl.get('bound_ip') or '')}, {_sql_lit(pl.get('bound_device_id') or dev_id)}, {int(pl.get('failed_attempts') or 0)}, "
                     f"{_sql_lit(pl.get('last_failed_ip') or '')}, {_sql_lit(pl.get('activated_at') or '')}, {_sql_lit(pl.get('locked_at') or '')}, {_sql_lit(pl.get('updated_at') or now)}) "
-                    "ON CONFLICT (code) DO UPDATE SET status = EXCLUDED.status, bound_ip = EXCLUDED.bound_ip, bound_device_id = EXCLUDED.bound_device_id, failed_attempts = GREATEST(soony_license_codes.failed_attempts, EXCLUDED.failed_attempts), last_failed_ip = EXCLUDED.last_failed_ip, locked_at = EXCLUDED.locked_at, updated_at = EXCLUDED.updated_at;"
+                    "ON CONFLICT (code) DO UPDATE SET tier = 'cloud_online', code_hash = COALESCE(NULLIF(EXCLUDED.code_hash, ''), soony_license_codes.code_hash), status = EXCLUDED.status, bound_ip = EXCLUDED.bound_ip, bound_device_id = EXCLUDED.bound_device_id, failed_attempts = GREATEST(soony_license_codes.failed_attempts, EXCLUDED.failed_attempts), last_failed_ip = EXCLUDED.last_failed_ip, locked_at = EXCLUDED.locked_at, updated_at = EXCLUDED.updated_at;"
                 )
             elif ev.get("entity_type") == "license_violation" and pl.get("code"):
                 vc_code = re.sub(r"[^A-Z0-9]", "", str(pl["code"]).strip().upper())
@@ -650,6 +654,8 @@ def remote_license_binding_push(binding: dict[str, Any], settings: SoonySettings
         row = {
             "code": code,
             "batch_index": int(binding.get("batch_index") or 0),
+            "tier": "cloud_online",
+            "code_hash": str(binding.get("code_hash") or ""),
             "status": str(binding.get("status") or "bound"),
             "bound_ip": str(binding.get("bound_ip") or ""),
             "bound_device_id": dev_id,

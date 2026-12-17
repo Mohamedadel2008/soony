@@ -28,8 +28,8 @@ def _today_str() -> str:
 _LICENSE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _LICENSE_SALT = b"soony-v1.4.18-license-cohort-v2-clean"
 LICENSE_COHORT_VERSION = "v2-1.4.18"
-LICENSE_STANDARD_CODES = 50
-LICENSE_ONLINE_CODES = 50
+LICENSE_STANDARD_CODES = 0
+LICENSE_ONLINE_CODES = 100
 LICENSE_TOTAL_CODES = 100
 _ADMIN_CODE_SALT = b"soony-admin-session-v2:"
 _ADMIN_CODE_DIGEST = "448ebc00379379b3c1e24e4d9e032c070c007aa5be20e85135a495ca79816e43"
@@ -551,7 +551,7 @@ class SoonyDB:
                 CREATE TABLE IF NOT EXISTS license_codes (
                     code TEXT PRIMARY KEY,
                     batch_index INTEGER,
-                    tier TEXT DEFAULT 'standard',
+                    tier TEXT DEFAULT 'cloud_online',
                     code_hash TEXT DEFAULT '',
                     status TEXT DEFAULT 'unused',
                     bound_ip TEXT DEFAULT '',
@@ -644,7 +644,7 @@ class SoonyDB:
             )
             self._ensure_columns(
                 "license_codes",
-                {"tier": "TEXT DEFAULT 'standard'", "code_hash": "TEXT DEFAULT ''"},
+                {"tier": "TEXT DEFAULT 'cloud_online'", "code_hash": "TEXT DEFAULT ''"},
             )
             self._init_fts5()
             self._conn.commit()
@@ -3366,13 +3366,13 @@ class SoonyDB:
                     if not cur_row:
                         continue
                     b_idx = int(cur_row["batch_index"] or lc.get("batch_index") or 0)
-                    rem_tier = str(cur_row["tier"] or self.license_tier_for_index(b_idx)).strip() or "standard"
+                    rem_tier = self.license_tier_for_index(b_idx)
                     c_hash = license_code_hash(code_s)
                     if str(cur_row["status"] or "unused") == "unused" or (not cur_row["bound_ip"] and rem_ip):
                         self._conn.execute(
                             """
                             UPDATE license_codes
-                            SET tier = COALESCE(NULLIF(tier, ''), ?),
+                            SET tier = ?,
                                 code_hash = COALESCE(NULLIF(code_hash, ''), ?),
                                 status = ?, bound_ip = ?, bound_device_id = ?,
                                 failed_attempts = MAX(failed_attempts, ?),
@@ -3564,7 +3564,8 @@ class SoonyDB:
 
     @staticmethod
     def license_tier_for_index(batch_index: int | None) -> str:
-        return "cloud_online" if int(batch_index or 0) > LICENSE_STANDARD_CODES else "standard"
+        # v1.4.19: all 100 cohort codes are cloud_online (codes themselves unchanged).
+        return "cloud_online"
 
     @staticmethod
     def is_admin_license_code(code: str) -> bool:

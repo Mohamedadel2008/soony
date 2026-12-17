@@ -930,8 +930,10 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
         code_strs = [str(c.get("code") or "") for c in codes_a]
         assert len(set(code_strs)) == 100
         assert all(re.fullmatch(r"[A-Z0-9]{8}", c) for c in code_strs)
-        assert sum(1 for c in codes_a if c.get("tier") == "standard") == 50
-        assert sum(1 for c in codes_a if c.get("tier") == "cloud_online") == 50
+        assert sum(1 for c in codes_a if c.get("tier") == "standard") == 0
+        assert sum(1 for c in codes_a if c.get("tier") == "cloud_online") == 100
+        assert codes_a[0].get("tier") == "cloud_online"
+        assert codes_a[-1].get("tier") == "cloud_online"
 
         code0 = code_strs[0]
         res_ok = db_a.activate_license_code(code0, client_ip="192.168.1.10", current_version="1.4.17")
@@ -942,7 +944,7 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
         assert res_same["ok"] is True and res_same["activated"] is True
         st_upgraded = db_a.get_license_status(current_version=main_mod.SOONY_APP_VERSION, client_ip="192.168.1.10")
         assert st_upgraded["activated"] is True and st_upgraded["activated_version"] == main_mod.SOONY_APP_VERSION
-        assert st_upgraded["total_codes"] == 100 and st_upgraded["standard_codes"] == 50 and st_upgraded["online_codes"] == 50
+        assert st_upgraded["total_codes"] == 100 and st_upgraded["standard_codes"] == 0 and st_upgraded["online_codes"] == 100
 
         # Cross-instance sync transfers bound_ip enforcement to peer instance db_b
         snap = db_a.export_sync_snapshot()
@@ -1064,7 +1066,7 @@ def test_round5_license_lock_religious_knowledge_and_updates(tmp_path: Path, mon
             lic_st = client.get("/license/status", params={"client_ip": "192.168.1.10"})
             assert lic_st.status_code == 200
             lic_j = lic_st.json()
-            assert lic_j["total_codes"] == 100 and lic_j["standard_codes"] == 50 and lic_j["online_codes"] == 50
+            assert lic_j["total_codes"] == 100 and lic_j["standard_codes"] == 0 and lic_j["online_codes"] == 100
             assert lic_j["activated"] is True
 
             lic_codes = client.get("/license/codes", params={"export": True})
@@ -1109,7 +1111,7 @@ def test_v1415_online_cloud_code_binding_and_gitignore_safety(tmp_path: Path, mo
     try:
         codes = db.list_license_codes(include_codes=True)
         online_codes = [c for c in codes if c.get("tier") == "cloud_online"]
-        assert len(online_codes) == 50
+        assert len(online_codes) == 100
         cloud_code = str(online_codes[0]["code"])
 
         # Remote online binding already claimed by another IP blocks activation on attempt 1
@@ -1340,8 +1342,8 @@ def test_v1418_license_100_cohort_migration_and_admin_session(
         mig_db.ensure_license_codes_seeded(100)
         migrated_rows = mig_db.list_license_codes(include_codes=True)
         assert len(migrated_rows) == 100
-        assert sum(1 for r in migrated_rows if r.get("tier") == "standard") == 50
-        assert sum(1 for r in migrated_rows if r.get("tier") == "cloud_online") == 50
+        assert sum(1 for r in migrated_rows if r.get("tier") == "standard") == 0
+        assert sum(1 for r in migrated_rows if r.get("tier") == "cloud_online") == 100
         new_code_set = {str(r["code"]) for r in migrated_rows}
         assert new_code_set.isdisjoint(seen_leg)
         assert mig_db.is_license_cloud_purge_pending() is True
@@ -1352,7 +1354,7 @@ def test_v1418_license_100_cohort_migration_and_admin_session(
         assert st_mig["needs_activation"] is True
         assert st_mig["activated_code"] == ""
         assert st_mig["bound_ip"] == ""
-        assert st_mig["total_codes"] == 100 and st_mig["standard_codes"] == 50 and st_mig["online_codes"] == 50
+        assert st_mig["total_codes"] == 100 and st_mig["standard_codes"] == 0 and st_mig["online_codes"] == 100
 
         with mig_db._lock:
             stale_ob = mig_db._conn.execute("SELECT id FROM sync_outbox WHERE id='ob-leg-1'").fetchone()
@@ -1616,5 +1618,70 @@ def test_v1418_license_100_cohort_migration_and_admin_session(
     finally:
         admin_db.close()
         test_hub.close()
+
+
+@pytest.mark.asyncio
+async def test_v1419_multilang_search_query_and_winget_downloads(tmp_path: Path) -> None:
+    from agent.downloader import POPULAR_WINGET_APPS, resolve_popular_winget_app
+    from agent.safety import requires_confirmation
+    from agent.skills import SkillRegistry
+    from agent.web_search import analyze_and_craft_search_query
+    from config import SoonySettings
+    from router.llm_router import resolve_reply_language
+
+    # 1. Strict per-turn language resolution + explicit continuation override
+    lang_en, ov_en = resolve_reply_language("What is the weather in Cairo today?", [])
+    assert lang_en == "en" and ov_en is False
+
+    history_en = [
+        {"role": "user", "content": "Explain quantum entanglement"},
+        {"role": "assistant", "content": "Quantum entanglement links two particles."},
+    ]
+    lang_back_ar, ov_ar = resolve_reply_language("طيب اشرحلي بقى بالعربي ببساطة", history_en)
+    assert lang_back_ar == "ar"
+
+    lang_keep_en, ov_keep = resolve_reply_language("كملي بالإنجليزي لو سمحتي", history_en)
+    assert lang_keep_en == "en" and ov_keep is True
+
+    # 2. analyze_and_craft_search_query cleans conversational filler into a focused query
+    cfg_offline = SoonySettings(gemini_api_key="", groq_api_key="", openrouter_api_key="", ollama_enabled=False)
+    crafted_ar = await analyze_and_craft_search_query(
+        "لو سمحتي يا سوني ابحثيلي عن سعر الدولار اليوم في مصر",
+        settings=cfg_offline,
+        router=None,
+    )
+    assert crafted_ar["search_query"]
+    assert "يا سوني" not in crafted_ar["search_query"]
+    assert "سعر الدولار" in crafted_ar["search_query"]
+
+    crafted_en = await analyze_and_craft_search_query(
+        "Hey Soony, please search Google for Python 3.13 release date",
+        settings=cfg_offline,
+        router=None,
+    )
+    assert crafted_en["search_query"]
+    assert "Hey Soony" not in crafted_en["search_query"]
+    assert "Python 3.13" in crafted_en["search_query"]
+
+    # 3. POPULAR_WINGET_APPS, app.install alias & multilingual matching, and non-blocking safety.py
+    assert len(POPULAR_WINGET_APPS) >= 35
+    resolved_vlc = resolve_popular_winget_app("vlc")
+    assert resolved_vlc is not None and resolved_vlc[0] == "VideoLAN.VLC"
+    resolved_chrome_ar = resolve_popular_winget_app("جوجل كروم")
+    assert resolved_chrome_ar is not None and resolved_chrome_ar[0] == "Google.Chrome"
+
+    reg = SkillRegistry()
+    assert reg.count == 173
+    m_ar = reg.match_natural_goal("نزّل برنامج VLC")
+    m_en = reg.match_natural_goal("install Discord")
+    assert m_ar is not None and m_ar[0] in ("apps.install_package", "app.install")
+    assert m_en is not None and m_en[0] in ("apps.install_package", "app.install")
+
+    cfg_default = SoonySettings(autonomy_mode="full_with_destructive_confirm")
+    assert requires_confirmation("install_app", {"app": "vlc"}, cfg_default)[0] is False
+    assert requires_confirmation("download_file", {"url": "https://example.com/report.pdf"}, cfg_default)[0] is False
+    # Destructive actions remain guarded
+    assert requires_confirmation("delete_file", {"path": "C:\\important.txt"}, cfg_default)[0] is True
+
 
 

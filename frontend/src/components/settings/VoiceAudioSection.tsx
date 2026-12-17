@@ -666,7 +666,7 @@ export function VoiceAudioSection({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+      <div className="text-xs">
         <div>
           <label className="block font-semibold mb-1">التعرف الصوتي المحلي الأوفلاين (Faster-Whisper):</label>
           <div className="flex items-center gap-2">
@@ -691,29 +691,6 @@ export function VoiceAudioSection({
             </button>
           </div>
           {whisperMsg && <div className="text-[10.5px] opacity-80 mt-1">{whisperMsg}</div>}
-        </div>
-        <div>
-          <label className="block font-semibold mb-1">شكل سوني (الشكل البرتقالي الافتراضي / VRM مخصص):</label>
-          <div className="flex items-center gap-2">
-            <input
-              value={settings.avatar_model_url ?? ""}
-              onChange={(e) => safePatch({ avatar_model_url: e.target.value })}
-              aria-label="مسار نموذج Avatar المخصص"
-              placeholder="فارغ = شكل سوني البرتقالي (أو ./assets/soony.vrm)"
-              className={`flex-1 px-3 py-2 rounded-xl border ${inputCls}`}
-            />
-            <button
-              type="button"
-              onClick={() =>
-                safePatch({
-                  avatar_model_url: settings.avatar_model_url ? "" : "./assets/soony.vrm",
-                })
-              }
-              className="px-3 py-2 rounded-xl border pill-accent font-bold shrink-0 hover:brightness-110"
-            >
-              {settings.avatar_model_url ? "رجّع الشكل البرتقالي" : "VRM بشري"}
-            </button>
-          </div>
         </div>
       </div>
 

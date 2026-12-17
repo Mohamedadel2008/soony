@@ -794,7 +794,6 @@ export function ChatView({
               micLevel={micLevel}
               lipSync={lipSync}
               theme={settings?.theme}
-              modelUrl={settings?.avatar_model_url ?? ""}
             />
           </Suspense>
           <div className="min-w-0">
@@ -1015,14 +1014,14 @@ export function ChatView({
                   )}
 
                   <div
-                    className={`max-w-[82%] rounded-[22px] px-4 py-3 text-[13.5px] leading-[1.7] border ${
+                    className={`max-w-[82%] rounded-[22px] px-4 py-3 text-[13.5px] leading-[1.75] border transition-colors ${
                       m.role === "user"
-                        ? "btn-accent shadow-md"
+                        ? "btn-accent shadow-[0_10px_24px_-8px_rgba(255,94,0,0.45)]"
                         : isVoid
-                        ? "bg-[#1a1613]/90 border-white/10 text-slate-100"
+                        ? "bg-[#19130f]/94 border-[#ff9b4a]/18 text-slate-100 shadow-[0_10px_28px_-12px_rgba(0,0,0,0.75)]"
                         : isDark
-                        ? "bg-slate-900/85 border-white/12 text-slate-100"
-                        : "bg-white/95 border-white text-slate-900"
+                        ? "bg-slate-900/88 border-white/14 text-slate-100 shadow-[0_10px_28px_-12px_rgba(2,6,23,0.65)]"
+                        : "bg-white/95 border-slate-200/85 text-slate-900 shadow-sm"
                     }`}
                   >
                     <div className="whitespace-pre-wrap">
@@ -1166,7 +1165,10 @@ export function ChatView({
           </div>
 
           {/* Sticky Floating Pill Composer */}
-          <form onSubmit={handleSend} className="p-3.5 rounded-[24px] glass-card space-y-2.5 shrink-0">
+          <form
+            onSubmit={handleSend}
+            className="p-3.5 rounded-[24px] glass-card border border-white/15 shadow-[0_16px_40px_-14px_rgba(0,0,0,0.65)] space-y-2.5 shrink-0"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div
                 role="group"
@@ -1294,11 +1296,14 @@ export function ChatView({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onPaste={handlePaste}
+                dir="auto"
                 placeholder="اسأل سوني أو اتكلم معاها بحرية بأي لغة في أي موضوع، كود، صورة، أو مهمة..."
-                className={`flex-1 px-4 py-2.5 rounded-full border text-sm outline-none ${
-                  isDark
-                    ? "bg-black/40 border-white/10 text-white placeholder-slate-400"
-                    : "bg-white/95 border-slate-200/90 text-slate-900 placeholder-slate-500"
+                className={`flex-1 min-w-0 px-4 py-2.5 rounded-full border text-sm outline-none transition-all ${
+                  isVoid
+                    ? "bg-[#0d0907]/90 border-[#ff9b4a]/22 focus:border-[#ff7a18]/75 text-white placeholder-slate-400"
+                    : isDark
+                    ? "bg-black/45 border-white/15 focus:border-[var(--accent)] text-white placeholder-slate-400"
+                    : "bg-white/95 border-slate-300/90 focus:border-[var(--accent)] text-slate-900 placeholder-slate-500"
                 }`}
               />
               {busyGenerating && (

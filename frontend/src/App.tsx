@@ -497,10 +497,10 @@ export default function App() {
       )}
 
       {/* Top Floating Bar (Full Arabic RTL) */}
-      <header className="drag-region relative z-10 h-11 shrink-0 px-2 flex items-center justify-between gap-2">
-        {/* Start side (Right in RTL): Brand + Quick Tour + Guide + Shortcuts + Window Controls */}
-        <div className="no-drag flex items-center gap-1.5">
-          <div className="flex items-center gap-0.5 opacity-75 hover:opacity-100 transition-opacity">
+      <header className="drag-region relative z-10 min-h-[44px] h-11 shrink-0 px-3 flex items-center justify-between gap-2 overflow-hidden">
+        {/* Start side (Right in RTL): Window Controls + Brand + Guide + Quick Tour + Shortcuts */}
+        <div className="no-drag flex items-center gap-1.5 min-w-0 shrink">
+          <div className="flex items-center gap-1 opacity-80 hover:opacity-100 transition-opacity shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -511,7 +511,7 @@ export default function App() {
                 }
               }}
               aria-label="إخفاء سوني إلى شريط المهام"
-              className="w-7 h-7 rounded-full border border-white/10 hover:bg-rose-500/20 hover:text-rose-400 flex items-center justify-center transition-colors"
+              className="w-7 h-7 rounded-full border border-white/12 hover:bg-rose-500/20 hover:text-rose-400 flex items-center justify-center transition-colors shrink-0"
               title="إخفاء للعمل في الخلفية"
             >
               <X className="w-3 h-3" aria-hidden="true" />
@@ -534,7 +534,7 @@ export default function App() {
                 }
               }}
               aria-label="تكبير أو استعادة النافذة"
-              className="w-7 h-7 rounded-full border border-white/10 hover:bg-white/10 flex items-center justify-center transition-colors"
+              className="w-7 h-7 rounded-full border border-white/12 hover:bg-white/10 flex items-center justify-center transition-colors shrink-0"
               title="تكبير"
             >
               <Square className="w-2.5 h-2.5" aria-hidden="true" />
@@ -549,37 +549,38 @@ export default function App() {
                 }
               }}
               aria-label="تصغير النافذة"
-              className="w-7 h-7 rounded-full border border-white/10 hover:bg-white/10 flex items-center justify-center transition-colors"
+              className="w-7 h-7 rounded-full border border-white/12 hover:bg-white/10 flex items-center justify-center transition-colors shrink-0"
               title="تصغير"
             >
               <Minus className="w-3 h-3" aria-hidden="true" />
             </button>
           </div>
-          <span className="font-editorial italic font-semibold text-base tracking-tight px-2 select-none opacity-95 hidden sm:inline">
+          <span className="font-editorial italic font-semibold text-base tracking-tight px-1.5 select-none opacity-95 hidden xl:inline shrink-0">
             سوني
           </span>
           <button
             type="button"
             onClick={() => setActiveTab("guide")}
-            className="px-3 py-1.5 rounded-full text-[11px] font-bold chip-neutral inline-flex items-center gap-1.5"
+            className="h-7 px-2.5 rounded-full text-[11px] font-bold chip-neutral inline-flex items-center gap-1 whitespace-nowrap shrink-0"
           >
-            <BookOpen className="w-3 h-3 text-accent" aria-hidden="true" />
-            الدليل
+            <BookOpen className="w-3 h-3 text-accent shrink-0" aria-hidden="true" />
+            <span>الدليل</span>
           </button>
           <button
             type="button"
             onClick={() => setCharacterMode("explain")}
-            className="px-3 py-1.5 rounded-full text-[11px] font-bold chip-neutral inline-flex items-center gap-1.5"
+            className="h-7 px-2.5 rounded-full text-[11px] font-bold chip-neutral inline-flex items-center gap-1 whitespace-nowrap shrink-0"
           >
-            <Sparkles className="w-3 h-3 text-accent" aria-hidden="true" />
-            جولة سريعة
+            <Sparkles className="w-3 h-3 text-accent shrink-0" aria-hidden="true" />
+            <span className="hidden lg:inline">جولة سريعة</span>
+            <span className="lg:hidden">جولة</span>
           </button>
           <button
             type="button"
             onClick={() => setShortcutHelpOpen(true)}
             aria-label="اختصارات لوحة المفاتيح"
             title="اختصارات لوحة المفاتيح (؟)"
-            className="w-7 h-7 rounded-full chip-neutral inline-flex items-center justify-center"
+            className="w-7 h-7 rounded-full chip-neutral inline-flex items-center justify-center shrink-0"
           >
             <Keyboard className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
           </button>
@@ -590,9 +591,9 @@ export default function App() {
           type="button"
           onClick={() => (store.phase === "standby" ? store.triggerWake() : store.triggerCancel())}
           title={store.phase === "standby" ? "اضغط للتحدث مع سوني" : "إيقاف الجلسة الحالية"}
-          className={`no-drag px-4 py-1.5 rounded-full border flex items-center gap-2 text-xs font-extrabold transition-all ${
+          className={`no-drag h-8 px-3.5 rounded-full border flex items-center gap-1.5 text-xs font-extrabold transition-all min-w-0 max-w-[260px] shrink ${
             isVoid
-              ? "bg-gradient-to-l from-[#321807]/95 via-[#1c1008]/95 to-[#321807]/95 border-[#ff7a18]/50 text-white shadow-[0_0_24px_rgba(255,95,0,0.45)] hover:shadow-[0_0_32px_rgba(255,115,0,0.65)]"
+              ? "bg-gradient-to-l from-[#321807]/95 via-[#1c1008]/95 to-[#321807]/95 border-[#ff7a18]/50 text-white shadow-[0_0_22px_rgba(255,95,0,0.42)] hover:shadow-[0_0_30px_rgba(255,115,0,0.62)]"
               : isDark
               ? "bg-slate-900/80 border-white/20 text-white hover:bg-slate-800"
               : "bg-white/90 border-white text-slate-800 hover:bg-white shadow-sm"
@@ -602,13 +603,13 @@ export default function App() {
             src={soonyOrbImg}
             alt=""
             aria-hidden="true"
-            className={`w-4 h-4 object-contain ${
+            className={`w-4 h-4 object-contain shrink-0 ${
               store.phase !== "standby" || store.agentStepText ? "animate-pulse" : ""
             }`}
           />
-          <span className="text-[11px] font-bold tracking-tight">سوني</span>
-          <span className="opacity-50">·</span>
-          <span className="max-w-[200px] truncate">
+          <span className="text-[11px] font-bold tracking-tight shrink-0">سوني</span>
+          <span className="opacity-50 shrink-0">·</span>
+          <span className="truncate min-w-0">
             {store.agentStepText
               ? store.agentStepText
               : store.phase === "standby"
@@ -618,16 +619,16 @@ export default function App() {
         </button>
 
         {/* End side (Left in RTL): License/Admin Pill + Connection Status + RAM Pill */}
-        <div className="no-drag flex items-center gap-2">
+        <div className="no-drag flex items-center justify-end gap-1.5 min-w-0 shrink-0">
           {store.settings?.incognito && (
-            <span className="px-2.5 py-0.5 rounded-full border text-[10.5px] font-bold pill-accent">
+            <span className="h-7 px-2 rounded-full border text-[10.5px] font-bold pill-accent inline-flex items-center shrink-0">
               خفي
             </span>
           )}
           {licenseStatus?.admin_active ? (
             <div
               data-testid="header-admin-badge"
-              className={`px-2.5 py-1 rounded-full border inline-flex items-center gap-1.5 text-[11px] font-extrabold shrink-0 ${
+              className={`h-7 px-2 rounded-full border inline-flex items-center gap-1 text-[10.5px] font-extrabold shrink-0 ${
                 isDark
                   ? "border-amber-400/45 bg-amber-500/15 text-amber-300"
                   : "border-amber-500/50 bg-amber-100 text-amber-900"
@@ -638,9 +639,9 @@ export default function App() {
                 data-testid="header-license-btn"
                 onClick={() => setQuickLicenseOpen(true)}
                 title="إدارة وضع الأدمن أو إدخال كود (Ctrl+Shift+L)"
-                className="inline-flex items-center gap-1.5 hover:opacity-90 whitespace-nowrap"
+                className="inline-flex items-center gap-1 hover:opacity-90 whitespace-nowrap"
               >
-                <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
                 <span>وضع الأدمن · مسح الكود</span>
               </button>
               <button
@@ -650,7 +651,7 @@ export default function App() {
                 onClick={() => void handleQuickClearAdmin()}
                 aria-label="مسح كود الأدمن فوراً"
                 title="مسح كود الأدمن الآن"
-                className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold whitespace-nowrap transition-colors disabled:opacity-50 ${
+                className={`px-1.5 py-0.5 rounded-full border text-[10px] font-extrabold whitespace-nowrap transition-colors disabled:opacity-50 ${
                   isDark
                     ? "bg-rose-500/25 hover:bg-rose-500/40 text-rose-200 border-rose-400/40"
                     : "bg-rose-100 hover:bg-rose-200 text-rose-800 border-rose-300"
@@ -665,17 +666,17 @@ export default function App() {
               data-testid="header-license-btn"
               onClick={() => setQuickLicenseOpen(true)}
               title="إدخال كود التفعيل أو كود الأدمن (Ctrl+Shift+L)"
-              className="px-3 py-1.5 rounded-full chip-neutral inline-flex items-center gap-1.5 text-[11px] font-bold whitespace-nowrap hover:opacity-95"
+              className="h-7 px-2.5 rounded-full chip-neutral inline-flex items-center gap-1 text-[10.5px] font-bold whitespace-nowrap hover:opacity-95 shrink-0"
             >
               <KeyRound className="w-3 h-3 text-accent shrink-0" aria-hidden="true" />
               <span>كود التفعيل / الأدمن</span>
             </button>
           )}
           <div
-            className={`px-3 py-1.5 rounded-full border inline-flex items-center gap-1.5 text-[11px] font-bold ${connectionBadge.boxCls} ${connectionBadge.textCls}`}
+            className={`h-7 px-2.5 rounded-full border inline-flex items-center gap-1.5 text-[10.5px] font-bold whitespace-nowrap shrink-0 ${connectionBadge.boxCls} ${connectionBadge.textCls}`}
           >
             <span
-              className={`w-1.5 h-1.5 rounded-full ${connectionBadge.dotCls} ${
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${connectionBadge.dotCls} ${
                 store.connectionState === "connected" &&
                 (store.phase !== "standby" || Boolean(store.agentStepText))
                   ? "status-dot-pulse"
@@ -690,16 +691,17 @@ export default function App() {
                 store.health.electron_ram_mb,
                 1
               )} م.ب`}
-              className={`px-3 py-1.5 rounded-full border inline-flex items-center gap-2 text-[11px] font-bold ${
+              className={`h-7 px-2.5 rounded-full border inline-flex items-center gap-1.5 text-[10.5px] font-bold whitespace-nowrap shrink-0 ${
                 isVoid
-                  ? "bg-[#120d0a]/90 border-[#ff9442]/18 text-slate-200"
+                  ? "bg-[#120d0a]/92 border-[#ff9442]/22 text-slate-200"
                   : isDark
                   ? "bg-slate-900/75 border-white/15 text-slate-200"
                   : "bg-white/80 border-white text-slate-700"
               } ${store.health.within_budget ? "" : "text-rose-400"}`}
             >
-              <Activity className="w-3 h-3 opacity-60" aria-hidden="true" />
-              <span>الذاكرة: {formatArabicNumber(store.health.total_soony_ram_mb, 1)} م.ب</span>
+              <Activity className="w-3 h-3 opacity-65 shrink-0" aria-hidden="true" />
+              <span className="hidden xl:inline">الذاكرة:</span>
+              <span>{formatArabicNumber(store.health.total_soony_ram_mb, 1)} م.ب</span>
             </div>
           )}
         </div>
@@ -1309,8 +1311,8 @@ export default function App() {
               <div className="px-3 py-2 rounded-xl bg-current/5 text-[11px] opacity-85 flex items-center justify-between gap-2">
                 <span>
                   {licenseStatus?.activated
-                    ? `النسخة مفعّلة (${licenseStatus.activated_code || "100 كود"})`
-                    : "نظام 100 كود / IP واحد"}
+                    ? `النسخة مفعّلة (${licenseStatus.activated_code || "100 كود سحابي"})`
+                    : "نظام 100 كود سحابي أونلاين · IP واحد لكل كود"}
                 </span>
                 <kbd dir="ltr" className="px-2 py-0.5 rounded bg-white/10 font-mono text-[10px]">
                   Ctrl+Shift+L

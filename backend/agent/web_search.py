@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import html
 import io
+import json
 import re
 import urllib.parse
 from typing import Any
@@ -13,7 +14,7 @@ from google.genai import types
 
 from config import SoonySettings
 from logging_hub import EventHub
-from router.llm_router import LLMRouter
+from router.llm_router import LLMRouter, _LANG_LABELS, resolve_reply_language
 
 _DEFAULT_HEADERS = {
     "User-Agent": (
@@ -513,6 +514,179 @@ async def _gemini_search_grounding(
         return "", []
 
 
+_SEARCH_FILLER_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"(?:يا\s+سوني|سوني|لو\s+سمحتي?|من\s+فضلك|بعد\s+اذنك|ممكن|تقدري?|عايزك|عاوزك|عايز|عاوز|محتاج|محتاجة|ابغى|اريد|أريد)\s+|"
+    r"(?:تبحثي?لي|ابحثي?لي|ابحثي?|دوري?لي|دوري?|اعملي?\s+بحث|اعمل\s+بحث|شوفي?لي|شوفي?|هاتي?لي|هاتي?|قوليلي|قولي)\s+|"
+    r"(?:كده|كدا|بسرعه|بسرعة|دلوقتي|على\s+جوجل|في\s+جوجل|في\s+النت|على\s+النت|على\s+الإنترنت|على\s+الانترنت|في\s+جوجل\s+كروم|على\s+جوجل\s+كروم|في\s+كروم)\s+|"
+    r"(?:عن|على|عشان|بخصوص|حول)\s+|"
+    r"(?:hey\s+soony[\s,]*|soony[\s,]*|please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+|i\s+want\s+you\s+to\s+)|"
+    r"(?:open\s+(?:google\s+)?chrome\s+(?:and\s+)?|search\s+(?:google|the\s+web|online)?\s*(?:for|about)?\s*|google\s+search\s+(?:for\s+)?|look\s+up\s+|find\s+(?:me\s+)?(?:info|information|details|latest|news)?\s*(?:on|about|for)?\s*)|"
+    r"(?:ouvre\s+chrome\s+(?:et\s+)?|cherche(?:r)?\s+(?:sur\s+google\s+)?(?:des\s+infos\s+sur\s+)?)|"
+    r"(?:abre\s+chrome\s+(?:y\s+)?|busca(?:r)?\s+(?:en\s+google\s+)?(?:información\s+sobre\s+)?)|"
+    r"(?:öffne\s+chrome\s+(?:und\s+)?|suche?\s+(?:bei\s+google\s+)?(?:nach\s+)?)|"
+    r"(?:google(?:'da|da)?\s+ara\s+|ara\s+)"
+    r")+",
+    flags=re.I,
+)
+
+_SEARCH_FILLER_TAIL_RE = re.compile(
+    r"(?:\s+(?:على\s+جوجل|في\s+جوجل|في\s+النت|على\s+النت|من\s+فضلك|لو\s+سمحتي?|بسرعة|بسرعه|دلوقتي|كده|كدا|"
+    r"on\s+google|in\s+google|on\s+the\s+web|online|please|for\s+me|sur\s+google|en\s+google|bei\s+google|lütfen|bitte|por\s+favor|svp))+$",
+    flags=re.I,
+)
+
+
+def _deterministic_craft_search_query(raw_request: str, target_lang: str) -> dict[str, Any]:
+    """Fast zero-latency deterministic query analyzer & cleaner (also serves as offline fallback)."""
+    raw = (raw_request or "").strip()
+    if not raw:
+        return {"intent": "search", "search_query": "", "target_lang": target_lang, "was_refined": False}
+
+    cleaned = re.sub(r"\s+", " ", raw).strip(" ؟?!.,\"'«»")
+    # Remove conversational filler prefixes & suffixes iteratively
+    prev = ""
+    while cleaned != prev:
+        prev = cleaned
+        cleaned = _SEARCH_FILLER_PREFIX_RE.sub("", cleaned).strip(" ؟?!.,\"'«»")
+        cleaned = _SEARCH_FILLER_TAIL_RE.sub("", cleaned).strip(" ؟?!.,\"'«»")
+
+    # Strip mid-sentence filler like "ادخلي جوجل كروم وابحثي عن" / "واكتبيه في وورد"
+    cleaned = re.sub(
+        r"(?:ادخلي?|افتحي?|شغلي?)\s+(?:على\s+|في\s+)?(?:جوجل\s*كروم|جوجل\s*كورم|كروم|جوجل)\s*(?:و(?:ابحثي?|دوري?|اعملي?\s+بحث)\s*(?:لي\s+)?(?:عن|على)?)?\s*",
+        " ",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(
+        r"\s+(?:و(?:اكتب(?:ي|يه|ه)?|حط(?:ي|يه|ه)?|انسخ(?:ي|يه|ه)?)\s+(?:في|على)\s+(?:وورد|الورد|word|ملف|مستند).*)$",
+        "",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ؟?!.,\"'«»")
+
+    if len(cleaned) < 2:
+        cleaned = raw
+
+    low = cleaned.lower()
+    if any(k in low for k in ("سعر", "بكام", "price", "cost", "stock", "dollar", "دولار", "ذهب", "gold")):
+        intent = "price_or_market"
+    elif any(k in low for k in ("اخبار", "أخبار", "اخر", "آخر", "احدث", "أحدث", "latest", "news", "today", "2025", "2026")):
+        intent = "latest_news"
+    elif any(k in low for k in ("مقارن", "فرق بين", "vs", "versus", "compare", "comparison", "افضل", "أفضل", "best")):
+        intent = "comparison"
+    elif any(k in low for k in ("ازاي", "إزاي", "كيف", "طريقة", "طريقه", "how to", "tutorial", "guide", "fix", "error")):
+        intent = "how_to"
+    elif any(k in low for k in ("هل صحيح", "حقيقة", "حقيقه", "إشاعة", "اشاعة", "fact check", "is it true", "verify")):
+        intent = "fact_check"
+    else:
+        intent = "factual_lookup"
+
+    return {
+        "intent": intent,
+        "search_query": cleaned[:160],
+        "target_lang": target_lang,
+        "was_refined": cleaned.lower() != raw.lower(),
+    }
+
+
+async def analyze_and_craft_search_query(
+    raw_request: str,
+    settings: SoonySettings,
+    router: LLMRouter | None = None,
+) -> dict[str, Any]:
+    """Analyzes user intent, strips conversational filler, and crafts a crisp search query before searching.
+
+    Uses a fast bounded LLM call (timeout=1.4s, max_output_tokens=90) when online credentials exist,
+    falling back immediately to the deterministic offline analyzer so latency never spikes.
+    """
+    raw = (raw_request or "").strip()
+    target_lang, _ = resolve_reply_language(raw, history=None)
+    base = _deterministic_craft_search_query(raw, target_lang)
+    if not raw:
+        return base
+
+    # If the request is already short and clean (<= 5 words with no filler), skip network roundtrip
+    if len(base["search_query"].split()) <= 5 and not base["was_refined"] and len(raw) <= 45:
+        return base
+
+    prompt = (
+        "Extract the user's core search intent and craft ONE focused, high-precision web search query "
+        "(3-9 keywords, preserve entities, years, numbers, and language; remove all conversational filler).\n"
+        f"User request: {raw}\n"
+        'Return JSON ONLY: {"intent": "short_label", "search_query": "focused keywords"}'
+    )
+
+    api_key = (getattr(settings, "gemini_api_key", "") or "").strip()
+    groq_key = (getattr(settings, "groq_api_key", "") or "").strip()
+    raw_json_text = ""
+
+    try:
+        if groq_key and router is not None and hasattr(router, "_call_openai_compat"):
+            groq_model = getattr(settings, "groq_fast_model", "") or "llama-3.1-8b-instant"
+            raw_json_text = await asyncio.wait_for(
+                router._call_openai_compat(
+                    url="https://api.groq.com/openai/v1/chat/completions",
+                    api_key=groq_key,
+                    model_name=groq_model,
+                    system_prompt="You are a search query optimizer. Output valid compact JSON only.",
+                    prompt=prompt,
+                    history=[],
+                    screen=None,
+                    timeout_sec=1.35,
+                    temperature=0.1,
+                ),
+                timeout=1.4,
+            )
+        elif api_key:
+            client = (
+                router._get_gemini_client(api_key)
+                if (router is not None and hasattr(router, "_get_gemini_client"))
+                else genai.Client(api_key=api_key, http_options=types.HttpOptions(api_version="v1beta"))
+            )
+            fast_model = getattr(settings, "gemini_fast_model", "") or "gemini-3.1-flash-lite"
+            if fast_model in {"gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-flash-latest", "gemini-2.5-flash-lite"}:
+                fast_model = "gemini-3.1-flash-lite"
+            cfg_kw: dict[str, Any] = {
+                "temperature": 0.1,
+                "max_output_tokens": 90,
+            }
+            if fast_model.startswith(("gemini-2.5-", "gemini-3.1-", "gemini-3.5-")):
+                cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+            resp = await asyncio.wait_for(
+                client.aio.models.generate_content(
+                    model=fast_model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(**cfg_kw),
+                ),
+                timeout=1.4,
+            )
+            raw_json_text = (resp.text or "").strip()
+    except Exception:
+        raw_json_text = ""
+
+    if raw_json_text:
+        m = re.search(r"\{[\s\S]*\}", raw_json_text)
+        if m:
+            try:
+                parsed = json.loads(m.group(0))
+                if isinstance(parsed, dict):
+                    q_out = str(parsed.get("search_query") or "").strip().strip('"').strip("'")
+                    intent_out = str(parsed.get("intent") or base["intent"]).strip()
+                    if 2 <= len(q_out) <= 160:
+                        return {
+                            "intent": intent_out or base["intent"],
+                            "search_query": q_out,
+                            "target_lang": target_lang,
+                            "was_refined": q_out.lower() != raw.lower(),
+                        }
+            except Exception:
+                pass
+
+    return base
+
+
 async def web_search_and_fact_check(
     query: str,
     settings: SoonySettings,
@@ -520,10 +694,16 @@ async def web_search_and_fact_check(
     hub: EventHub,
     fact_check: bool = False,
 ) -> dict[str, Any]:
-    """Performs live web search or claim verification with clickable sources and full-page reading fallback."""
-    hub.set_phase("researching", "جاري البحث على الإنترنت...")
+    """Performs live web search or claim verification with smart query crafting, clickable sources, and language locking."""
+    hub.set_phase("researching", "جاري تحليل الطلب والبحث على الإنترنت...")
     sources: list[dict[str, str]] = []
-    has_ar = bool(re.search(r"[\u0600-\u06FF]", query or ""))
+    analysis = await analyze_and_craft_search_query(query or "", settings=settings, router=router)
+    crafted_query = str(analysis.get("search_query") or (query or "")).strip()
+    target_lang = str(analysis.get("target_lang") or "ar")
+    target_label = _LANG_LABELS.get(target_lang, target_lang)
+    is_ar = target_lang == "ar"
+    if analysis.get("was_refined") and crafted_query:
+        hub.log("ai", "web", f"Smart Search Query [{analysis.get('intent', 'search')}]: {crafted_query}")
 
     try:
         if settings.gemini_api_key.strip():
@@ -534,15 +714,25 @@ async def web_search_and_fact_check(
                 )
                 if fact_check:
                     prompt = (
-                        f"تحقق من صحة هذا الادعاء بدقة بالاعتماد على البحث الحي، واذكر الحكم بوضوح (صحيح / غير دقيق / مضلل) بالعامية المصرية:\n{query}"
-                        if has_ar
-                        else f"Fact-check this claim rigorously using live search and state a clear verdict (True / Inaccurate / Misleading) with evidence:\n{query}"
+                        f"تحقق من صحة هذا الادعاء بدقة بالاعتماد على البحث الحي، واذكر الحكم بوضوح (صحيح / غير دقيق / مضلل) بالعامية المصرية:\n"
+                        f"الطلب الأصلي: {query}\nاستعلام البحث: {crafted_query}"
+                        if is_ar
+                        else (
+                            f"[STRICT TURN LANGUAGE LOCK: {target_lang}] Fact-check this claim rigorously using live search "
+                            f"and state a clear verdict with evidence 100% natively in {target_label} ONLY (ZERO Arabic words):\n"
+                            f"Original request: {query}\nFocused search query: {crafted_query}"
+                        )
                     )
                 else:
                     prompt = (
-                        f"ابحث عن أحدث المعلومات حول هذا الموضوع وأجب بإيجاز ووضوح بالعامية المصرية:\n{query}"
-                        if has_ar
-                        else f"Search for the latest verified information on this topic and answer clearly and concisely:\n{query}"
+                        f"ابحث عن أحدث المعلومات حول هذا الموضوع وأجب بإيجاز ووضوح بالعامية المصرية:\n"
+                        f"الطلب الأصلي: {query}\nاستعلام البحث: {crafted_query}"
+                        if is_ar
+                        else (
+                            f"[STRICT TURN LANGUAGE LOCK: {target_lang}] Search for the latest verified information on this topic "
+                            f"and answer clearly and concisely 100% natively in {target_label} ONLY (ZERO Arabic words):\n"
+                            f"Original request: {query}\nFocused search query: {crafted_query}"
+                        )
                     )
                 search_model = (
                     "gemini-3-flash-preview"
@@ -555,13 +745,15 @@ async def web_search_and_fact_check(
                 }
                 if search_model in {"gemini-3-flash-preview", "gemini-3.6-flash"}:
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="MINIMAL")
+                elif search_model.startswith(("gemini-2.5-", "gemini-3.1-", "gemini-3.5-")):
+                    cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
                 resp = await asyncio.wait_for(
                     client.aio.models.generate_content(
                         model=search_model,
                         contents=prompt,
                         config=types.GenerateContentConfig(**cfg_kw),
                     ),
-                    timeout=12.0,
+                    timeout=4.5,
                 )
                 grounding = getattr(resp.candidates[0], "grounding_metadata", None) if resp.candidates else None
                 if grounding and getattr(grounding, "grounding_chunks", None):
@@ -577,18 +769,25 @@ async def web_search_and_fact_check(
                 answer = (resp.text or "").strip()
                 if answer:
                     hub.log("ai", "web", f"تم البحث بنجاح ({len(sources)} مصادر)")
-                    return {"answer": answer, "sources": sources, "provider": "gemini-search"}
+                    return {
+                        "answer": answer,
+                        "sources": sources,
+                        "provider": "gemini-search",
+                        "search_query": crafted_query,
+                        "intent": analysis.get("intent", ""),
+                        "target_lang": target_lang,
+                    }
             except Exception as exc:
                 hub.log("warn", "web", f"تعذر بحث Gemini المباشر، جاري التحويل للبحث المفتوح: {exc}")
 
         async with httpx.AsyncClient(
-            timeout=12.0,
+            timeout=4.5,
             follow_redirects=True,
             headers=_DEFAULT_HEADERS,
         ) as http_client:
             ddg_res, bing_res = await asyncio.gather(
-                _duckduckgo_search(query, max_results=6, client=http_client),
-                _bing_html_search(query, max_results=6, client=http_client),
+                _duckduckgo_search(crafted_query or query, max_results=6, client=http_client),
+                _bing_html_search(crafted_query or query, max_results=6, client=http_client),
                 return_exceptions=True,
             )
             results: list[dict[str, str]] = []
@@ -613,13 +812,13 @@ async def web_search_and_fact_check(
         for idx, r in enumerate(results[:6]):
             extra_txt = ""
             if idx < len(top_fetch) and isinstance(top_fetch[idx], dict) and top_fetch[idx].get("ok"):
-                extra_txt = f"\n  محتوى الصفحة: {top_fetch[idx]['text'][:1800]}"
+                extra_txt = f"\n  Page excerpt: {top_fetch[idx]['text'][:1800]}"
             context_parts.append(f"- {r['title']} ({r['url']}): {r['snippet']}{extra_txt}")
         context = "\n".join(context_parts)
 
-        if has_ar:
+        if is_ar:
             synth_prompt = (
-                f"الطلب: {query}\n\nنتائج البحث الحية:\n{context or 'لم تتوفر نتائج كافية.'}\n\n"
+                f"الطلب: {query}\nاستعلام البحث المركّز: {crafted_query}\n\nنتائج البحث الحية:\n{context or 'لم تتوفر نتائج كافية.'}\n\n"
                 + (
                     "أعط حكماً واضحاً على صحة المعلومة مع ذكر الأدلة بإيجاز بالعامية المصرية."
                     if fact_check
@@ -628,14 +827,22 @@ async def web_search_and_fact_check(
             )
         else:
             synth_prompt = (
-                f"Request: {query}\n\nLive search findings:\n{context or 'No sufficient results.'}\n\n"
+                f"[STRICT TURN LANGUAGE LOCK: {target_lang}]\n"
+                f"Request: {query}\nFocused search query: {crafted_query}\n\nLive search findings:\n{context or 'No sufficient results.'}\n\n"
                 + (
-                    "Provide a clear verdict on the claim with concise supporting evidence."
+                    f"Provide a clear verdict on the claim with concise supporting evidence 100% natively in {target_label} ONLY (ZERO Arabic words)."
                     if fact_check
-                    else "Summarize the up-to-date answer accurately and concisely."
+                    else f"Summarize the up-to-date answer accurately and concisely 100% natively in {target_label} ONLY (ZERO Arabic words)."
                 )
             )
-        reply = await router.generate(synth_prompt, settings=settings, speed_override="balanced")
-        return {"answer": reply.text, "sources": sources, "provider": reply.provider}
+        reply = await router.generate(synth_prompt, settings=settings, speed_override="fast")
+        return {
+            "answer": reply.text,
+            "sources": sources,
+            "provider": reply.provider,
+            "search_query": crafted_query,
+            "intent": analysis.get("intent", ""),
+            "target_lang": target_lang,
+        }
     finally:
         hub.set_phase("standby")

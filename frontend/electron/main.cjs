@@ -45,6 +45,7 @@ let mainWindow = null;
 let edgeGlowWindow = null;
 let edgeGlowDestroyTimer = null;
 let orbWindow = null;
+let lastOrbDims = { width: 380, height: 68 };
 let silentAskWindow = null;
 let confirmWindow = null;
 let cropWindow = null;
@@ -548,17 +549,25 @@ function createEdgeGlowWindow() {
 function createOrbWindow() {
   if (orbWindow && !orbWindow.isDestroyed()) return orbWindow;
   const primary = screen.getPrimaryDisplay().workArea;
-  const w = 360;
-  const h = 62;
+  const w = Math.max(360, lastOrbDims.width || 380);
+  const h = Math.max(66, lastOrbDims.height || 68);
+  lastOrbDims = { width: w, height: h };
   orbWindow = new BrowserWindow({
     x: Math.round(primary.x + (primary.width - w) / 2),
     y: primary.y + 8,
     width: w,
     height: h,
+    minWidth: 220,
+    maxWidth: 520,
+    minHeight: 48,
+    maxHeight: 260,
     transparent: true,
     frame: false,
     skipTaskbar: true,
-    resizable: false,
+    resizable: true,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
     hasShadow: false,
     alwaysOnTop: true,
     show: currentSettings.dynamic_island !== false,
@@ -637,6 +646,29 @@ function updateEdgeGlowForPhase(phase) {
   }
 }
 
+function applyOrbWindowBounds(targetX, targetY, targetW, targetH) {
+  if (!orbWindow || orbWindow.isDestroyed()) return;
+  const w = Math.max(220, Math.min(520, Math.round(targetW)));
+  const h = Math.max(48, Math.min(260, Math.round(targetH)));
+  const x = Math.round(targetX);
+  const y = Math.round(targetY);
+  try {
+    if (!orbWindow.isResizable()) {
+      orbWindow.setResizable(true);
+    }
+    orbWindow.setMinimumSize(220, 48);
+    orbWindow.setMaximumSize(520, 260);
+    orbWindow.setBounds({ x, y, width: w, height: h }, false);
+    orbWindow.setContentSize(w, h);
+  } catch {
+    try {
+      orbWindow.setBounds({ x, y, width: w, height: h });
+    } catch {
+      // ignore
+    }
+  }
+}
+
 function updateOrbLayout(settings) {
   if (!orbWindow || orbWindow.isDestroyed()) return;
   const showOrb = settings.dynamic_island !== false;
@@ -644,21 +676,25 @@ function updateOrbLayout(settings) {
     orbWindow.hide();
     return;
   }
-  const display = screen.getPrimaryDisplay().workArea;
+  const cur = orbWindow.getBounds();
+  const display = screen.getDisplayMatching(cur).workArea || screen.getPrimaryDisplay().workArea;
   if (settings.gaming_mode) {
-    const hudW = 230;
+    const hudW = 248;
+    const hudH = 56;
     const hudX =
       settings.hud_position === "top-right"
         ? display.x + display.width - hudW - 14
         : display.x + 14;
-    orbWindow.setBounds({ x: Math.round(hudX), y: display.y + 14, width: hudW, height: 50 });
+    applyOrbWindowBounds(hudX, display.y + 14, hudW, hudH);
   } else {
-    orbWindow.setBounds({
-      x: Math.round(display.x + (display.width - 310) / 2),
-      y: display.y + 8,
-      width: 310,
-      height: 62,
-    });
+    const w = Math.max(380, Math.min(520, lastOrbDims.width || 380));
+    const h = Math.max(68, Math.min(260, lastOrbDims.height || 68));
+    const nx = Math.max(
+      display.x + 8,
+      Math.min(display.x + display.width - w - 8, Math.round(display.x + (display.width - w) / 2))
+    );
+    const ny = Math.max(display.y + 4, Math.min(display.y + display.height - h - 8, cur.y || display.y + 8));
+    applyOrbWindowBounds(nx, ny, w, h);
   }
   if (!orbWindow.isVisible()) orbWindow.showInactive();
 }
@@ -987,15 +1023,21 @@ if (!gotLock) {
 
     ipcMain.on("orb:resize", (_ev, dims) => {
       if (!orbWindow || orbWindow.isDestroyed() || currentSettings.gaming_mode) return;
-      const w = Math.max(240, Math.min(460, Math.round(Number(dims?.width) || 310)));
-      const h = Math.max(54, Math.min(180, Math.round(Number(dims?.height) || 62)));
-      const display = screen.getPrimaryDisplay().workArea;
+      const w = Math.max(260, Math.min(520, Math.round(Number(dims?.width) || 380)));
+      const h = Math.max(60, Math.min(260, Math.round(Number(dims?.height) || 68)));
       const cur = orbWindow.getBounds();
+      const display = screen.getDisplayMatching(cur).workArea || screen.getPrimaryDisplay().workArea;
+      const centerX = cur.x + cur.width / 2;
       const nx = Math.max(
-        display.x,
-        Math.min(display.x + display.width - w, Math.round(cur.x + (cur.width - w) / 2))
+        display.x + 8,
+        Math.min(display.x + display.width - w - 8, Math.round(centerX - w / 2))
       );
-      orbWindow.setBounds({ x: nx, y: cur.y, width: w, height: h });
+      const ny = Math.max(
+        display.y + 4,
+        Math.min(display.y + display.height - h - 8, cur.y)
+      );
+      lastOrbDims = { width: w, height: h };
+      applyOrbWindowBounds(nx, ny, w, h);
     });
     ipcMain.on("settings:sync", (_ev, next) => {
       syncRuntimeSettings(next);

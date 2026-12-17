@@ -157,8 +157,8 @@ export function HomeView({
   const lastUpdatedText = formatArabicTime(lastUpdatedAt);
 
   return (
-    <div className="h-full overflow-y-auto px-4 md:px-6 py-3 view-enter" dir="rtl">
-      <div className="max-w-5xl mx-auto flex flex-col gap-5 card-stagger">
+    <div className="h-full overflow-y-auto px-4 md:px-6 pt-3 pb-6 view-enter" dir="rtl">
+      <div className="max-w-5xl mx-auto flex flex-col gap-6 card-stagger">
         <OrbHeroCard
           settings={settings}
           health={health}
