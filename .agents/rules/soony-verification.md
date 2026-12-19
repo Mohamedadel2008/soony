@@ -1,4 +1,5 @@
 ---
+trigger: always_on
 description: Core correctness, media/file validation, cache invalidation, and build invariants for the Soony desktop assistant.
 ---
 

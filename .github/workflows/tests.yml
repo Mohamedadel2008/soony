@@ -1,0 +1,61 @@
+# GitHub Actions Workflow: Run Soony backend tests on every push
+name: Soony Backend Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: windows-latest  # Soony is a Windows desktop app; use latest Windows runner
+    timeout-minutes: 30
+
+    steps:
+      # --- Checkout repo ---
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # --- Set up Python ---
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      # --- Install dependencies ---
+      - name: Install backend dependencies
+        run: |
+          cd backend
+          python -m pip install --upgrade pip
+          pip install -r uv.lock  # or requirements.txt if preferred
+
+      # --- Install test dependencies ---
+      - name: Install test tooling
+        run: |
+          cd backend
+          pip install pytest pytest-asyncio httpx fastapi[all]  # deps needed for tests
+
+      # --- Run critical unit tests ---
+      - name: Run critical backend tests
+        run: |
+          cd backend
+          python -m pytest tests/critical_tests.py -v --tb=short --disable-warnings
+
+      # --- Run full test suite ---
+      - name: Run full backend test suite
+        run: |
+          cd backend
+          python -m pytest tests/ -v --tb=short --disable-warnings
+
+      # --- Archive test results as artifact ---
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ github.run_id }}
+          path: backend/tests/
+          retention-days: 7
