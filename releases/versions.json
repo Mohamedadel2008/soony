@@ -1,12 +1,5 @@
 [
     {
-        "version":  "v1.4.23",
-        "message":  "feat(ui): v1.4.23 studio espresso-matte redesign, zero-lag adaptive governor, anti-hallucination grounding \u0026 language lock",
-        "details":  "Collapsible studio sidebar + wave divider + fire orange void theme; \u003c=1% CPU idle / \u003c1GB RAM adaptive governor; search-first understanding; strict full-name wake; 100 cloud_online codes.",
-        "source_zip":  "releases/soony-src-v1.4.23.zip",
-        "created_at":  "2026-12-19T18:27:22.7238831+02:00"
-    },
-    {
         "version":  "v1.4.22",
         "message":  "chore(soony): incremental update and release",
         "details":  "",
