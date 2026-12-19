@@ -317,10 +317,12 @@ function extractInlineMediaPaths(content: string): { path: string; kind: "image"
 function MessageContent({
   content,
   isDark,
+  isVoid = false,
   onShowToast,
 }: {
   content: string;
   isDark: boolean;
+  isVoid?: boolean;
   onShowToast?: (msg: string) => void;
 }) {
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
@@ -334,7 +336,13 @@ function MessageContent({
             <div
               key={i}
               className={`my-1.5 rounded-xl border ${
-                isDark ? "bg-slate-950/60 border-white/15" : "bg-white/90 border-sky-200"
+                isVoid
+                  ? isDark
+                    ? "bg-[#120d0a]/95 border-[#ff9442]/20"
+                    : "bg-[#120d0a]/90 border-[#ff9442]/25"
+                  : isDark
+                  ? "bg-slate-950/60 border-white/15"
+                  : "bg-white/90 border-sky-200"
               }`}
             >
               <MermaidBlock code={seg.code} isDark={isDark} onShowToast={onShowToast} />
@@ -343,8 +351,8 @@ function MessageContent({
         }
         if (seg.type === "code") {
           return (
-            <div key={i} className="my-1.5 rounded-xl overflow-hidden border border-white/10">
-              <div className="flex items-center justify-between px-3 py-1 bg-slate-950/90 text-[10px] font-mono text-slate-400 border-b border-white/10">
+            <div key={i} className="my-1.5 rounded-xl overflow-hidden border border-current/10">
+              <div className="flex items-center justify-between px-3 py-1 bg-[#120d0a]/90 text-[10px] font-mono text-[#ff9b42] border-b border-[#ff9442]/20">
                 <span>{seg.lang || "كود"}</span>
                 <button
                   type="button"
@@ -356,7 +364,7 @@ function MessageContent({
                     }
                   }}
                   aria-label="نسخ الكود"
-                  className="inline-flex items-center gap-1 hover:text-white transition-colors"
+                  className="inline-flex items-center gap-1 hover:text-[#ff9b42] transition-colors"
                 >
                   {copiedIdx === i ? <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" /> : <Copy className="w-3 h-3" aria-hidden="true" />}
                   {copiedIdx === i ? "تم النسخ" : "نسخ"}
@@ -365,7 +373,13 @@ function MessageContent({
               <pre
                 dir="ltr"
                 className={`p-3 text-xs font-mono overflow-x-auto ${
-                  isDark ? "bg-slate-950/80 text-sky-200" : "bg-slate-900 text-sky-100"
+                  isVoid
+                    ? isDark
+                      ? "bg-[#120d0a]/80 text-[#ff9b42]"
+                      : "bg-[#120d0a]/90 text-[#ff9b42]"
+                    : isDark
+                    ? "bg-slate-950/80 text-sky-200"
+                    : "bg-slate-900 text-sky-100"
                 }`}
               >
                 {seg.code}
@@ -388,7 +402,13 @@ function MessageContent({
                 <div
                   key={m.path}
                   className={`rounded-xl overflow-hidden border p-1.5 ${
-                    isDark ? "bg-slate-950/70 border-white/15" : "bg-white/90 border-slate-200"
+                    isVoid
+                      ? isDark
+                        ? "bg-[#120d0a]/70 border-[#ff9442]/15"
+                        : "bg-[#120d0a]/80 border-[#ff9442]/20"
+                      : isDark
+                      ? "bg-slate-950/70 border-white/15"
+                      : "bg-white/90 border-slate-200"
                   }`}
                 >
                   <video
@@ -407,7 +427,13 @@ function MessageContent({
               <div
                 key={m.path}
                 className={`rounded-xl overflow-hidden border p-1.5 inline-block max-w-md ${
-                  isDark ? "bg-slate-950/70 border-white/15" : "bg-white/90 border-slate-200"
+                  isVoid
+                    ? isDark
+                      ? "bg-[#120d0a]/70 border-[#ff9442]/15"
+                      : "bg-[#120d0a]/80 border-[#ff9442]/20"
+                    : isDark
+                    ? "bg-slate-950/70 border-white/15"
+                    : "bg-white/90 border-slate-200"
                 }`}
               >
                 <img
@@ -1025,7 +1051,7 @@ export function ChatView({
                     }`}
                   >
                     <div className="whitespace-pre-wrap">
-                      <MessageContent content={m.content} isDark={isDark} onShowToast={onShowToast} />
+                      <MessageContent content={m.content} isDark={isDark} isVoid={isVoid} onShowToast={onShowToast} />
                     </div>
                     {m.role === "assistant" && !m.id.startsWith("temp-") && (
                       <div className="mt-3 pt-2.5 border-t border-current/10 space-y-2">

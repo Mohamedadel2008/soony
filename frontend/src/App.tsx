@@ -383,6 +383,7 @@ export default function App() {
       : "theme-aurora-light";
 
   const isDark = isDarkTheme(theme);
+  const isSuperdesignVoid = theme === "superdesign-void";
   const quickAdminMinutesLeft = Math.max(
     1,
     Math.ceil((licenseStatus?.admin_remaining_sec ?? 3600) / 60)
@@ -394,8 +395,8 @@ export default function App() {
           label: "متصل",
           textCls: isDark ? "text-emerald-400" : "text-emerald-700",
           dotCls: "bg-emerald-400",
-          boxCls: isVoid
-            ? "bg-[#0d1410]/90 border-emerald-400/20"
+          boxCls: isSuperdesignVoid
+            ? "bg-[#120d0a]/90 border-[#ff9442]/20"
             : isDark
             ? "bg-slate-900/75 border-white/15"
             : "bg-white/80 border-white",
@@ -511,7 +512,7 @@ export default function App() {
                 }
               }}
               aria-label="إخفاء سوني إلى شريط المهام"
-              className="w-7 h-7 rounded-full border border-white/12 hover:bg-rose-500/20 hover:text-rose-400 flex items-center justify-center transition-colors shrink-0"
+              className="w-7 h-7 rounded-full border border-[#ff9442]/30 hover:bg-[#ff9442]/20 hover:text-[#ff9b42] flex items-center justify-center transition-colors shrink-0"
               title="إخفاء للعمل في الخلفية"
             >
               <X className="w-3 h-3" aria-hidden="true" />
@@ -534,7 +535,7 @@ export default function App() {
                 }
               }}
               aria-label="تكبير أو استعادة النافذة"
-              className="w-7 h-7 rounded-full border border-white/12 hover:bg-white/10 flex items-center justify-center transition-colors shrink-0"
+              className="w-7 h-7 rounded-full border border-[#ff9442]/30 hover:bg-[#ff9442]/20 flex items-center justify-center transition-colors shrink-0"
               title="تكبير"
             >
               <Square className="w-2.5 h-2.5" aria-hidden="true" />
@@ -549,7 +550,7 @@ export default function App() {
                 }
               }}
               aria-label="تصغير النافذة"
-              className="w-7 h-7 rounded-full border border-white/12 hover:bg-white/10 flex items-center justify-center transition-colors shrink-0"
+              className="w-7 h-7 rounded-full border border-[#ff9442]/30 hover:bg-[#ff9442]/20 flex items-center justify-center transition-colors shrink-0"
               title="تصغير"
             >
               <Minus className="w-3 h-3" aria-hidden="true" />
@@ -592,7 +593,7 @@ export default function App() {
           onClick={() => (store.phase === "standby" ? store.triggerWake() : store.triggerCancel())}
           title={store.phase === "standby" ? "اضغط للتحدث مع سوني" : "إيقاف الجلسة الحالية"}
           className={`no-drag h-8 px-3.5 rounded-full border flex items-center gap-1.5 text-xs font-extrabold transition-all min-w-0 max-w-[260px] shrink ${
-            isVoid
+            isSuperdesignVoid
               ? "bg-gradient-to-l from-[#321807]/95 via-[#1c1008]/95 to-[#321807]/95 border-[#ff7a18]/50 text-white shadow-[0_0_22px_rgba(255,95,0,0.42)] hover:shadow-[0_0_30px_rgba(255,115,0,0.62)]"
               : isDark
               ? "bg-slate-900/80 border-white/20 text-white hover:bg-slate-800"
@@ -629,9 +630,11 @@ export default function App() {
             <div
               data-testid="header-admin-badge"
               className={`h-7 px-2 rounded-full border inline-flex items-center gap-1 text-[10.5px] font-extrabold shrink-0 ${
-                isDark
-                  ? "border-amber-400/45 bg-amber-500/15 text-amber-300"
-                  : "border-amber-500/50 bg-amber-100 text-amber-900"
+                isSuperdesignVoid
+                  ? "border-[#ff9442]/30 bg-[#231912] text-[#ff9b42]"
+                  : isDark
+                    ? "border-amber-400/45 bg-amber-500/15 text-amber-300"
+                    : "border-amber-500/50 bg-amber-100 text-amber-900"
               }`}
             >
               <button
@@ -692,8 +695,8 @@ export default function App() {
                 1
               )} م.ب`}
               className={`h-7 px-2.5 rounded-full border inline-flex items-center gap-1.5 text-[10.5px] font-bold whitespace-nowrap shrink-0 ${
-                isVoid
-                  ? "bg-[#120d0a]/92 border-[#ff9442]/22 text-slate-200"
+                isSuperdesignVoid
+                  ? "bg-[#120d0a]/92 border-[#ff9442]/22 text-[#ff9b42]"
                   : isDark
                   ? "bg-slate-900/75 border-white/15 text-slate-200"
                   : "bg-white/80 border-white text-slate-700"

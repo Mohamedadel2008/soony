@@ -2,22 +2,30 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ============================================================
+   GLOBAL ROOT VARIABLES - ESPRESSO MATTE + FIRE ORANGE AESTHETIC
+   ============================================================ */
+
 :root {
   font-family: "Cairo", "Segoe UI", Tahoma, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
-  --color-primary: #2563eb;
-  --color-secondary: #0ea5e9;
-  --color-ring: #38bdf8;
 
-  /* ── Spacing Scale ── */
-  --space-xs: 0.25rem;
-  --space-sm: 0.5rem;
-  --space-md: 0.75rem;
-  --space-lg: 1rem;
-  --space-xl: 1.5rem;
-  --space-2xl: 2rem;
+  /* ── Brand Colors ── */
+  --color-primary: #FF6B00;
+  --color-secondary: #FF8C24;
+  --color-accent: #FFB057;
+  --color-ring: #FF6B00;
+
+  /* ── Espresso Matte Base Palette ── */
+  --bg: #120D0A;
+  --card: #1F1711;
+  --surface: #2A221A;
+  --panel: #231912;
+  --border: rgba(255, 168, 96, 0.14);
+  --specular: rgba(255, 214, 170, 0.11);
+  --shadow: 0 22px 52px -14px rgba(0, 0, 0, 0.92), 0 4px 18px -6px rgba(255, 94, 0, 0.08), inset 0 1px 0 rgba(255, 198, 142, 0.10);
 
   /* ── Typography Scale ── */
   --text-2xs: 0.625rem;
@@ -45,35 +53,48 @@
   --duration-slow: 350ms;
 }
 
-/* Sleek glass scrollbars */
-::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.18);
-  border-radius: 9999px;
-  transition: background 200ms ease;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: var(--accent, rgba(56, 189, 248, 0.55));
+/* ============================================================
+   SCALLOPED WAVE DIVIDER - studio-wave-divider
+   ============================================================ */
+
+/* Data-driven scalloped divider - used via data-testid="studio-wave-divider" */
+.studio-wave-divider {
+  height: 32px;
+  width: 100%;
+  overflow: hidden;
+  position: relative;
 }
 
-/* ── Global Smooth Transitions ── */
-*, *::before, *::after {
-  transition-timing-function: var(--ease-smooth);
+/* SVG scallop pattern */
+.studio-wave-divider svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
-/* ── Selection Color ── */
-::selection {
-  background: var(--accent, #2563eb);
-  color: #ffffff;
+/* The scallop path - warm orange curve */
+.studio-wave-divider .scallop-path {
+  fill: none;
+  stroke: var(--color-accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: 0.8;
 }
 
-/* ======================== 6 AYO-INSPIRED CRYSTAL THEMES ======================== */
+/* Bottom accent bar below the scallops */
+.studio-wave-divider .accent-bar {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--color-accent), transparent);
+  opacity: 0.6;
+}
+
+/* ============================================================
+   6 ORIGINAL THEMES PRESERVED EXACTLY (no changes)
+   ============================================================ */
 
 /* 1. Soony Frost (Default — Signature Icy Luminous Light Blue Glass) */
 .theme-aurora-light {
@@ -179,7 +200,7 @@
     inset 0 0 28px rgba(125, 211, 252, 0.32);
 }
 
-/* Lightweight frost surface primitives without multi-pass backdrop GPU overhead */
+/* Lightweight frost surface primitives without heavy backdrop-filter GPU overhead */
 .glass-panel {
   background: var(--glass-panel-bg);
   border: 1px solid var(--glass-border);
@@ -247,7 +268,88 @@ button:not(:disabled):active {
 input:focus,
 textarea:focus,
 select:focus {
-  box-shadow: 0 0 0 3px var(--accent-soft, rgba(37, 99, 235, 0.12));
+  box-shadow: 0 0 0 3px var(--accent-soft, rgba(255, 168, 96, 0.12));
+}
+
+/* Edge-Glow & Warm Orb animations */
+@keyframes soonyEdgePulse {
+  0%, 100% {
+    opacity: 0.74;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.soony-edge-frame {
+  animation: soonyEdgePulse 1.8s ease-in-out infinite;
+}
+
+@keyframes soonyOrbBreathe {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.96;
+  }
+  50% {
+    transform: scale(1.03);
+    opacity: 1;
+  }
+}
+
+.animate-orb-breathe {
+  animation: soonyOrbBreathe 3.2s ease-in-out infinite;
+}
+
+@keyframes soonyWaveBar {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.soony-wave-bar {
+  animation: soonyWaveBar 0.8s ease-in-out infinite;
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .soony-edge-frame,
+  .animate-orb-breathe,
+  .soony-wave-bar,
+  .animate-pulse,
+  .animate-spin,
+  .animate-bounce {
+    animation: none !important;
+  }
+  * {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.drag-region {
+  -webkit-app-region: drag;
+}
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* ============================================================
+   BUTTON & COMPONENT STYLES - FIRE ORANGE ACCENT VARIANTS
+   ============================================================ */
+
+/* Button Press Feedback */
+button:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+/* Input Focus Glow */
+input:focus,
+textarea:focus,
+select:focus {
+  box-shadow: 0 0 0 3px var(--accent-soft, rgba(255, 168, 96, 0.12));
 }
 
 /* Edge-Glow & Crystalline Voice Orb animations */
@@ -315,20 +417,25 @@ select:focus {
   -webkit-app-region: no-drag;
 }
 
-/* ======================== SUPERDESIGN VOID DESKTOP THEME ======================== */
-.font-editorial {
-  font-family: "Playfair Display", "Cairo", Georgia, serif;
-}
+/* ============================================================
+   SUPERDESIGN VOID DESKTOP THEME - UPDATED WITH ESPRESSO MATTE
+   ============================================================ */
 
+/* Espresso Matte Void - warm dark background with fire orange accents */
 .theme-superdesign-void {
-  --bg: #050505;
-  --accent: #FF5E00;
-  --card: #120d0a;
+  --bg: #120D0A;
+  --accent: #FF6B00;
+  --accent-hover: #FF8C24;
+  --accent-soft: rgba(255, 168, 96, 0.14);
+  --accent-border: rgba(255, 94, 0, 0.36);
+  --accent-fg: #ffffff;
+  --accent-text: #FFB057;
+  --card: #1F1711;
   --color-ring: #FF6B00;
   --glass-panel-bg: rgba(18, 13, 10, 0.84);
   --glass-card-bg: rgba(22, 15, 11, 0.78);
   --glass-subtle-bg: rgba(30, 21, 16, 0.74);
-  --glass-border: rgba(255, 168, 96, 0.19);
+  --glass-border: rgba(255, 168, 96, 0.14);
   --glass-specular: rgba(255, 214, 170, 0.11);
   --glass-shadow: 0 22px 52px -14px rgba(0, 0, 0, 0.92), 0 4px 18px -6px rgba(255, 94, 0, 0.08), inset 0 1px 0 rgba(255, 198, 142, 0.10);
   background:
@@ -339,11 +446,13 @@ select:focus {
   color: #f8fafc;
 }
 
+/* Selection Color - fire orange */
 .theme-superdesign-void ::selection {
-  background: #FF5E00;
+  background: #FF6B00;
   color: #ffffff;
 }
 
+/* Void shell with warm rounded corners */
 .void-shell {
   border-radius: 24px;
   box-shadow:
@@ -376,199 +485,22 @@ input[type="range"].soony-range::-webkit-slider-thumb {
   display: none;
 }
 
-/* ======================== HYPER-SPEED SPEEDER LOADER ======================== */
-.soony-speeder {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  margin-left: -50px;
-  z-index: 10;
-}
+/* ============================================================
+   PER-THEME ACCENT & SURFACE TOKENS
+   ============================================================ */
 
-.soony-speeder > span {
-  height: 5px;
-  width: 35px;
-  background: var(--speeder-fg, #0f172a);
-  position: absolute;
-  top: -19px;
-  left: 60px;
-  border-radius: 2px 10px 1px 0;
-}
-
-.soony-speeder-base span {
-  position: absolute;
-  width: 0;
-  height: 0;
-  border-top: 6px solid transparent;
-  border-right: 100px solid var(--speeder-fg, #0f172a);
-  border-bottom: 6px solid transparent;
-}
-
-.soony-speeder-base span::before {
-  content: "";
-  height: 22px;
-  width: 22px;
-  border-radius: 50%;
-  background: var(--speeder-fg, #0f172a);
-  position: absolute;
-  right: -110px;
-  top: -16px;
-}
-
-.soony-speeder-base span::after {
-  content: "";
-  position: absolute;
-  width: 0;
-  height: 0;
-  border-top: 0 solid transparent;
-  border-right: 55px solid var(--speeder-fg, #0f172a);
-  border-bottom: 16px solid transparent;
-  top: -16px;
-  right: -98px;
-}
-
-.soony-speeder-face {
-  position: absolute;
-  height: 12px;
-  width: 20px;
-  background: var(--speeder-accent, #FF4500);
-  border-radius: 20px 20px 0 0;
-  transform: rotate(-40deg);
-  right: -125px;
-  top: -15px;
-}
-
-.soony-speeder-face::after {
-  content: "";
-  height: 12px;
-  width: 12px;
-  background: var(--speeder-accent, #FF4500);
-  right: 4px;
-  top: 7px;
-  position: absolute;
-  transform: rotate(40deg);
-  transform-origin: 50% 50%;
-  border-radius: 0 0 0 2px;
-}
-
-.soony-speeder > span > span:nth-child(1),
-.soony-speeder > span > span:nth-child(2),
-.soony-speeder > span > span:nth-child(3),
-.soony-speeder > span > span:nth-child(4) {
-  width: 30px;
-  height: 1px;
-  background: var(--speeder-accent, #FF4500);
-  position: absolute;
-  opacity: 0.7;
-}
-
-.soony-speeder > span > span:nth-child(2) {
-  top: 3px;
-}
-
-.soony-speeder > span > span:nth-child(3) {
-  top: 1px;
-}
-
-.soony-speeder > span > span:nth-child(4) {
-  top: 4px;
-}
-
-@keyframes soonyFazer1 {
-  0% { left: 0; }
-  100% { left: -80px; opacity: 0; }
-}
-@keyframes soonyFazer2 {
-  0% { left: 0; }
-  100% { left: -100px; opacity: 0; }
-}
-@keyframes soonyFazer3 {
-  0% { left: 0; }
-  100% { left: -50px; opacity: 0; }
-}
-@keyframes soonyFazer4 {
-  0% { left: 0; }
-  100% { left: -150px; opacity: 0; }
-}
-
-@keyframes soonySpeeder {
-  0% { transform: translate(2px, 1px) rotate(0deg); }
-  10% { transform: translate(-1px, -3px) rotate(-1deg); }
-  20% { transform: translate(-2px, 0px) rotate(1deg); }
-  30% { transform: translate(1px, 2px) rotate(0deg); }
-  40% { transform: translate(1px, -1px) rotate(1deg); }
-  50% { transform: translate(-1px, 3px) rotate(-1deg); }
-  60% { transform: translate(-1px, 1px) rotate(0deg); }
-  70% { transform: translate(3px, 1px) rotate(-1deg); }
-  80% { transform: translate(-2px, -1px) rotate(1deg); }
-  90% { transform: translate(2px, 1px) rotate(0deg); }
-  100% { transform: translate(1px, -2px) rotate(-1deg); }
-}
-
-.soony-longfazers {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-
-.soony-longfazers span {
-  position: absolute;
-  height: 2px;
-  width: 22%;
-  background: var(--speeder-fg, #0f172a);
-  opacity: 0.12;
-}
-
-.soony-longfazers span:nth-child(1) {
-  top: 20%;
-}
-.soony-longfazers span:nth-child(2) {
-  top: 40%;
-}
-.soony-longfazers span:nth-child(3) {
-  top: 62%;
-}
-.soony-longfazers span:nth-child(4) {
-  top: 82%;
-}
-
-@keyframes soonyLf { 0% { left: 200%; } 100% { left: -200%; opacity: 0; } }
-@keyframes soonyLf2 { 0% { left: 200%; } 100% { left: -200%; opacity: 0; } }
-@keyframes soonyLf3 { 0% { left: 200%; } 100% { left: -100%; opacity: 0; } }
-@keyframes soonyLf4 { 0% { left: 200%; } 100% { left: -100%; opacity: 0; } }
-
-@keyframes soonyProgress {
-  0% { transform: translateX(-100%); }
-  50% { transform: translateX(70%); }
-  100% { transform: translateX(260%); }
-}
-
-.soony-progress-bar {
-  animation: soonyProgress 2.2s ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .soony-speeder,
-  .soony-speeder > span > span,
-  .soony-longfazers span,
-  .soony-progress-bar {
-    animation: none !important;
-  }
-}
-
-/* ===== Unified Per-Theme Accent & Surface Tokens ===== */
+/* Unified per-theme accent overrides */
 :root,
 .theme-superdesign-void {
-  --accent: #FF4500;
-  --accent-hover: #ff5a1f;
-  --accent-soft: rgba(255, 69, 0, 0.14);
-  --accent-border: rgba(255, 69, 0, 0.36);
+  --accent: #FF6B00;
+  --accent-hover: #FF8C24;
+  --accent-soft: rgba(255, 168, 96, 0.14);
+  --accent-border: rgba(255, 94, 0, 0.36);
   --accent-fg: #ffffff;
-  --accent-text: #ff7e4f;
+  --accent-text: #FFB057;
   --surface-hover: rgba(255, 255, 255, 0.06);
   --badge-bg: rgba(255, 255, 255, 0.06);
-  --modal-bg: rgba(14, 14, 16, 0.94);
+  --modal-bg: rgba(18, 13, 10, 0.94);
   --input-bg: rgba(22, 22, 26, 0.88);
   --input-border: rgba(255, 255, 255, 0.12);
 }
@@ -587,20 +519,6 @@ input[type="range"].soony-range::-webkit-slider-thumb {
   --input-border: rgba(148, 163, 184, 0.32);
 }
 
-.theme-frutiger-aero {
-  --accent: #0284c7;
-  --accent-hover: #0369a1;
-  --accent-soft: rgba(14, 165, 233, 0.14);
-  --accent-border: rgba(14, 165, 233, 0.34);
-  --accent-fg: #ffffff;
-  --accent-text: #0369a1;
-  --surface-hover: rgba(14, 165, 233, 0.08);
-  --badge-bg: rgba(255, 255, 255, 0.6);
-  --modal-bg: rgba(244, 252, 255, 0.95);
-  --input-bg: rgba(255, 255, 255, 0.92);
-  --input-border: rgba(56, 189, 248, 0.35);
-}
-
 .theme-midnight-dark {
   --accent: #6366f1;
   --accent-hover: #818cf8;
@@ -613,6 +531,20 @@ input[type="range"].soony-range::-webkit-slider-thumb {
   --modal-bg: rgba(15, 17, 42, 0.95);
   --input-bg: rgba(12, 14, 34, 0.85);
   --input-border: rgba(165, 180, 252, 0.22);
+}
+
+.theme-frutiger-aero {
+  --accent: #0284c7;
+  --accent-hover: #0369a1;
+  --accent-soft: rgba(14, 165, 233, 0.14);
+  --accent-border: rgba(14, 165, 233, 0.34);
+  --accent-fg: #ffffff;
+  --accent-text: #0369a1;
+  --surface-hover: rgba(14, 165, 233, 0.08);
+  --badge-bg: rgba(255, 255, 255, 0.6);
+  --modal-bg: rgba(244, 252, 255, 0.95);
+  --input-bg: rgba(255, 255, 255, 0.92);
+  --input-border: rgba(56, 189, 248, 0.35);
 }
 
 .theme-emerald-crystal {
@@ -657,23 +589,11 @@ input[type="range"].soony-range::-webkit-slider-thumb {
   --input-border: rgba(255, 255, 255, 0.14);
 }
 
-.surface-modal {
-  background: var(--modal-bg);
-  border: 1px solid var(--glass-border);
-  box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.55);
-}
+/* ============================================================
+   BUTTON STYLES - UPDATED FOR FIRE ORANGE ACCENTS
+   ============================================================ */
 
-.field-modern {
-  background: var(--input-bg);
-  border: 1px solid var(--input-border);
-  transition: border-color var(--duration-fast) var(--ease-smooth),
-              box-shadow var(--duration-fast) var(--ease-smooth);
-}
-
-.field-modern:focus {
-  border-color: var(--accent);
-}
-
+/* Accent button - primary fire orange */
 .btn-accent {
   background-color: var(--accent);
   color: var(--accent-fg);
@@ -690,13 +610,13 @@ input[type="range"].soony-range::-webkit-slider-thumb {
 }
 
 .theme-superdesign-void .btn-accent {
-  background: linear-gradient(180deg, #ff8f28 0%, #ff5a00 100%);
+  background: linear-gradient(180deg, #FFB057 0%, #FF6B00 100%);
   border: 1px solid rgba(255, 195, 125, 0.36);
-  box-shadow: 0 6px 22px -4px rgba(255, 94, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+  box-shadow: 0 6px 22px -4px rgba(255, 102, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.34);
 }
 
 .theme-superdesign-void .btn-accent:hover:not(:disabled) {
-  background: linear-gradient(180deg, #ff9d3e 0%, #ff6a14 100%);
+  background: linear-gradient(180deg, #FFC075 0%, #FF8232 100%);
   box-shadow: 0 8px 28px -3px rgba(255, 102, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.42);
 }
 
@@ -704,24 +624,29 @@ input[type="range"].soony-range::-webkit-slider-thumb {
   transform: scale(0.96);
 }
 
+/* Pill accent style */
 .pill-accent {
   background-color: var(--accent-soft);
   color: var(--accent-text);
   border-color: var(--accent-border);
 }
 
+/* Text accent */
 .text-accent {
   color: var(--accent-text);
 }
 
+/* Border accent */
 .border-accent {
   border-color: var(--accent-border);
 }
 
+/* Bar accent */
 .bar-accent {
   background-color: var(--accent);
 }
 
+/* Chip neutral */
 .chip-neutral {
   background-color: var(--badge-bg);
   border: 1px solid var(--glass-border);
@@ -738,7 +663,10 @@ input[type="range"].soony-range::-webkit-slider-thumb {
   box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.35), inset 0 1px 0 var(--glass-specular);
 }
 
-/* ── Page View Entrance Animation ── */
+/* ============================================================
+   PAGE VIEW ENTRANCE ANIMATION
+   ============================================================ */
+
 @keyframes viewFadeIn {
   from {
     opacity: 0;
@@ -754,7 +682,10 @@ input[type="range"].soony-range::-webkit-slider-thumb {
   animation: viewFadeIn 0.32s var(--ease-smooth) both;
 }
 
-/* ── Stagger Animation for Cards ── */
+/* ============================================================
+   STAGGER ANIMATION FOR CARDS
+   ============================================================ */
+
 @keyframes cardSlideUp {
   from {
     opacity: 0;
@@ -776,7 +707,10 @@ input[type="range"].soony-range::-webkit-slider-thumb {
 .card-stagger > *:nth-child(5) { animation-delay: 240ms; }
 .card-stagger > *:nth-child(6) { animation-delay: 300ms; }
 
-/* ── Status Indicator Pulse ── */
+/* ============================================================
+   STATUS INDICATOR PULSE
+   ============================================================ */
+
 @keyframes statusPulse {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.65; transform: scale(1.4); }
@@ -786,7 +720,10 @@ input[type="range"].soony-range::-webkit-slider-thumb {
   animation: statusPulse 2s ease-in-out infinite;
 }
 
-/* ── Toggle Switch Smooth ── */
+/* ============================================================
+   TOGGLE SWITCH SMOOTH
+   ============================================================ */
+
 .toggle-track {
   transition: background-color var(--duration-normal) var(--ease-smooth);
 }
@@ -800,12 +737,25 @@ input[type="range"].soony-range::-webkit-slider-thumb {
   .status-dot-pulse {
     animation: none !important;
   }
+  * {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
-/* Pause all CSS animations and transitions when the Electron window is hidden */
-html.soony-doc-hidden *,
-html.soony-doc-hidden *::before,
-html.soony-doc-hidden *::after {
-  animation-play-state: paused !important;
-  transition: none !important;
+/* ============================================================
+   DRAG REGIONS
+   ============================================================ */
+
+.drag-region {
+  -webkit-app-region: drag;
 }
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* ============================================================
+   studio-wave-divider USAGE EXAMPLE
+   ============================================================ */
+
+/* Applied via data-testid="studio-wave-divider" in components */

@@ -1,9 +1,9 @@
 {
   "name": "soony-desktop",
-  "version": "1.4.21",
+  "version": "1.4.23",
   "private": true,
   "type": "module",
-  "description": "Soony (سوني) - Open-Source Windows Desktop AI Assistant",
+  "description": "Soony (Ø³ÙˆÙ†ÙŠ) - Open-Source Windows Desktop AI Assistant",
   "main": "electron/main.cjs",
   "scripts": {
     "dev:vite": "vite --port 5179 --strictPort",
@@ -93,3 +93,4 @@
     "wait-on": "^8.0.1"
   }
 }
+
